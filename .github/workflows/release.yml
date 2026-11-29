@@ -175,6 +175,28 @@ jobs:
             throw 'etchy-gui.exe has no icon resource'
           }
 
+      # Every shortcut the installer makes must carry the MSI's own icon. A
+      # shortcut without one is drawn from the icon cache for the exe path, so
+      # an upgrade over an old build keeps the old blank desktop icon.
+      - name: Check every installer shortcut has an icon
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path 'target/packager/*.msi').Path
+          $wi = New-Object -ComObject WindowsInstaller.Installer
+          $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @($msi, 0))
+          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Shortcut, Icon_, Target FROM Shortcut"))
+          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+          $bad = @()
+          while ($rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
+            $name = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1)
+            $icon = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 2)
+            $target = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 3)
+            Write-Host "shortcut $name icon='$icon' target=$target"
+            # The uninstall shortcut points at msiexec and keeps its own icon.
+            if (-not $icon -and $target -notmatch 'msiexec') { $bad += $name }
+          }
+          if ($bad) { throw "shortcuts without an icon: $($bad -join ', ')" }
+
       # A clean Windows install has no VC++ runtime, so .cargo/config.toml links
       # it statically. Fail here if either binary still needs the DLL (#415).
       - name: Check the binaries need no VC++ runtime
