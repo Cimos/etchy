@@ -29,6 +29,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   pair that does not fit even at 72 DPI still fails loud (#223).
 
 ### Fixed
+- Windows installer: the desktop shortcut now carries the etchy icon, like the
+  Start menu shortcut. Before, it borrowed the exe's icon through Windows' icon
+  cache, so upgrading over an old build kept a blank desktop icon. The release
+  build now fails if any installer shortcut has no icon.
 - Site download links and release status now point to the published v0.3.0 release (#483).
 - A pick-and-place file with a line holding only a quoted field (such as
   `""`) now fails with a parse error instead of crashing.
