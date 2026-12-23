@@ -197,8 +197,44 @@ above applies unchanged except:
 - **Becoming a diff**: opening or dropping an old revision diffs it against the
   set and returns to Overlay; a second set that can't be diffed fails loud and
   leaves the single set on screen. Opening a new revision replaces the set.
-- **Welcome screen**: with exactly one set loaded, a `View this set alone`
+- **Opening window**: with exactly one set loaded, a `View this set alone`
   button opens it as a single set (native and web). A lone PDF fails loud.
+
+## 3b. Opening window (#389)
+
+With nothing loaded, the whole window is the picker: no rail, bars or canvas,
+and no splash. The logo and version sit at the top.
+
+- **Size**: 600 x 460, centred. Once a comparison or single set is on screen the
+  window grows around its centre to 1100 x 760, or to the size (or maximized
+  state) the viewer last had, never over 90% of the screen. With paths on the
+  command line it opens at the viewer's size.
+- **Slots**: Old and New, each with one `Browse...` button. System dialogs pick
+  either files or folders, never both, so it picks a file: a `.zip` or `.pdf`
+  opens itself, any other file opens the folder it is in. The dialog title says
+  so. The viewer's Open menu works the same way. One slot is always outlined in copper and says the next drop goes
+  there: the one last clicked, else the first empty one, else New. `<>` between
+  them swaps the two.
+- **Two packs dropped together** fill both slots. A name with the word `old` or
+  `before` goes before one with `new` or `after`; otherwise names sort with
+  numbers by value (`rev9` before `rev10`).
+- **Neighbours** (native): with one side loaded from a folder, zip or PDF, up to
+  three of the same sort from the same place are offered for the empty side,
+  nearest in name order first. A folder is offered only if it holds a file named
+  like a board layer.
+- **Compare** (or Enter) starts the diff. Filling both slots does not.
+- **Recent** (native): pairs compared before, newest first, eight kept and four
+  shown. A click loads and compares. If a path is gone, the message names it and
+  the entry stays until removed with its `x`.
+- **Loading** (native) runs off the UI thread. A slot shows its own progress and
+  Cancel. In the viewer a load shows a box with Cancel after 0.2 s and blocks
+  other input. Cancel, or any failure, leaves the sources and the view as they
+  were; the error shows under Compare, or in the banner in the viewer.
+- **Drops in the viewer**: a pair replaces both sides, and a single pack beside a
+  single set becomes its old side. A single pack on a full comparison asks
+  `Replace old` or `Replace new`.
+- **Open menu**: also has `Swap old and new` (keeps the camera and layer choices)
+  and `Recent`.
 
 ## 4. Hotkeys
 

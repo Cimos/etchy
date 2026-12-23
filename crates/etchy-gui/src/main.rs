@@ -16,8 +16,12 @@ mod dropbatch;
 mod exportio;
 #[cfg(feature = "gpu-transform")]
 mod gpu;
+// Background loading: native only, the web viewer has no threads or paths.
+#[cfg(not(target_arch = "wasm32"))]
+mod jobs;
 mod loader;
 mod lod;
+mod opening;
 // Without the `pdf` feature the view model can't be constructed, so most of the
 // module is (deliberately) dead — the pure helpers stay compiled + unit-tested.
 #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
@@ -37,7 +41,7 @@ use pdfview::PdfView;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::ExitCode;
 
     /// WSLg's GPU OpenGL path (ZINK/Vulkan-on-GL) commonly fails to initialize, and
@@ -77,32 +81,31 @@ mod native {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let owd = std::env::var_os("OWD").map(PathBuf::from);
         let arg_path = |a: &str| resolve_arg(owd.as_deref(), a);
-        // 0 args → start on the welcome screen; 1 arg → one set on its own
-        // (#466); 2 args → load both up front (keeps the `etchy-gui <old> <new>`
-        // contract). Either load fails loud on a bad path.
-        let loaded = match parse_cli_args(&args) {
-            CliArgs::Welcome => Ok(None),
-            CliArgs::Single(p) => load_single_seed(&arg_path(&p)).map(Some),
-            CliArgs::Pair(o, n) => load_seed(&arg_path(&o), &arg_path(&n)).map(Some),
+        // 0 args → the picker (#389); 1 arg → one set on its own (#466); 2 args →
+        // compare them. The window opens first and loads behind itself, so a slow
+        // load shows progress and a bad path shows its error on screen.
+        let args = parse_cli_args(&args);
+        let start = match args {
+            CliArgs::Picker => Start::Picker,
+            CliArgs::Single(p) => Start::Single(arg_path(&p)),
+            CliArgs::Pair(o, n) => Start::Pair(arg_path(&o), arg_path(&n)),
             CliArgs::Usage => {
                 eprintln!("{CLI_USAGE}");
                 return ExitCode::from(2);
             }
         };
-        let seed = match loaded {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("etchy-gui: error: {e:#}");
-                return ExitCode::from(2);
-            }
-        };
+        let picker = matches!(start, Start::Picker);
         // OS-level window icon (#271): the etchy app mark in the title bar,
         // taskbar, alt-tab and dock. This is a different job from the in-app
         // wordmark (#18) — that stays the on-screen brand; this is the binary's
         // identity at the desktop level. A decode failure falls back to no icon
         // (the OS default) rather than panicking — see `window_icon`.
         let mut viewport = egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 760.0])
+            .with_inner_size(if picker {
+                opening::COMPACT_SIZE
+            } else {
+                opening::VIEWER_SIZE
+            })
             .with_title("etchy — PCB diff viewer");
         if let Some(icon) = window_icon() {
             viewport = viewport.with_icon(icon);
@@ -128,14 +131,16 @@ mod native {
         let native_options = eframe::NativeOptions {
             viewport,
             multisampling,
+            centered: picker,
+            // eframe would reopen the picker at the viewer's last size, and the
+            // viewer at the picker's. The viewer's size is in our own settings.
+            persist_window: false,
             ..Default::default()
         };
-        // Move the labels + diff into the creation closure so persisted settings
-        // (#52) restore from `cc.storage` before the first frame.
         match eframe::run_native(
             "etchy",
             native_options,
-            Box::new(move |cc| Ok(Box::new(build_app(cc, seed)))),
+            Box::new(move |cc| Ok(Box::new(build_app(cc, start)))),
         ) {
             Ok(()) => ExitCode::from(0),
             Err(e) => {
@@ -145,104 +150,24 @@ mod native {
         }
     }
 
-    fn label(p: &Path) -> String {
-        derive_label(p)
+    /// What to open first.
+    enum Start {
+        Picker,
+        Single(PathBuf),
+        Pair(PathBuf, PathBuf),
     }
 
-    /// What the command line loaded before the window opens.
-    enum Seed {
-        /// Two revisions and their computed diff, at the PDF DPI used, plus
-        /// where they came from (watched for reloads, #423).
-        Pair(
-            LoadedSource,
-            LoadedSource,
-            ComputedDiff,
-            f32,
-            [SeedOrigin; 2],
-        ),
-        /// One Gerber set on its own (#466), its single-set view and origin.
-        Single(LoadedSource, BoardDiff, SeedOrigin),
-    }
-
-    /// A CLI path and the state of its files just before the load read
-    /// them (#423). The watcher starts from that state, so a re-export
-    /// landing during a slow startup load still triggers a reload.
-    type SeedOrigin = (SourceOrigin, watch::Snapshot);
-
-    fn seed_origin(path: &Path) -> SeedOrigin {
-        let origin = SourceOrigin::Path(path.to_path_buf());
-        let baseline = origin.snapshot();
-        (origin, baseline)
-    }
-
-    /// Load one Gerber directory or `.zip` for the single-set view (#466),
-    /// through the same loader as either side of a diff.
-    fn load_single_seed(path: &Path) -> anyhow::Result<Seed> {
-        let origin = seed_origin(path);
-        let src = load_source_any(path, label(path))?;
-        let view = single_from_source(&src)?;
-        Ok(Seed::Single(src, view, origin))
-    }
-
-    /// Load both revisions from CLI paths — Gerber dirs/zips or schematic PDFs
-    /// (#63) — into sources + their computed diff.
-    fn load_seed(old_path: &Path, new_path: &Path) -> anyhow::Result<Seed> {
-        let origins = [seed_origin(old_path), seed_origin(new_path)];
-        let old = load_source_any(old_path, label(old_path))?;
-        let new = load_source_any(new_path, label(new_path))?;
-        // Persisted settings aren't restored yet at this point — seed a PDF pair
-        // at the default DPI; `build_app` re-rasterizes if the restored setting
-        // differs (#223). A pair that breaches the raster caps at the default
-        // is rendered at the highest DPI that fits, with a warning (the view
-        // records the DPI it was actually built at).
-        let diff = compute_diff(&old, &new, PDF_DPI_DEFAULT)?;
-        Ok(Seed::Pair(old, new, diff, PDF_DPI_DEFAULT, origins))
-    }
-
-    /// Construct the app, restoring persisted settings. With a pair seed, both
-    /// sources are set so either can be reopened; a single seed opens the
-    /// single-set view (#466); without one, the welcome screen shows (empty diff).
-    fn build_app(cc: &eframe::CreationContext<'_>, seed: Option<Seed>) -> ViewApp {
-        match seed {
-            Some(Seed::Single(src, view, (origin, baseline))) => {
-                // Built straight from the view so persisted per-board settings
-                // (visible layers, #327) restore onto it like a diff's.
-                let l = src.label().to_string();
-                let mut app = ViewApp::from_cc(cc, view, l.clone(), l);
-                app.enter_single(src);
-                app.set_origin(RevSide::New, origin, baseline);
-                app
-            }
-            Some(Seed::Pair(old, new, computed, seed_dpi, [(o_old, b_old), (o_new, b_new)])) => {
-                let (ol, nl) = (old.label().to_string(), new.label().to_string());
-                let mut app = match computed {
-                    ComputedDiff::Board(diff) => ViewApp::from_cc(cc, diff, ol, nl),
-                    ComputedDiff::Pdf(view) => {
-                        let mut app = ViewApp::from_cc(cc, empty_diff(), ol, nl);
-                        app.set_pdf_view(view);
-                        app
-                    }
-                };
-                app.src_old = Some(old);
-                app.src_new = Some(new);
-                app.set_origin(RevSide::Old, o_old, b_old);
-                app.set_origin(RevSide::New, o_new, b_new);
-                // The seed was rasterized before settings restore; honour a
-                // different persisted DPI now (#223). A DPI over the caps is
-                // lowered to fit (with a warning); if the rebuild still fails,
-                // the setting falls back to the DPI the seed was requested at.
-                // The seed may itself have been lowered to fit, so the view can
-                // sit below that setting; its DPI note says so (#223 review).
-                if app.pdf.is_some() && app.pdf_dpi != seed_dpi {
-                    app.rebuild_diff();
-                    if app.load_error.is_some() {
-                        app.pdf_dpi = seed_dpi;
-                    }
-                }
-                app
-            }
-            None => ViewApp::from_cc(cc, empty_diff(), String::new(), String::new()),
+    /// Build the app with its persisted settings and start loading what the
+    /// command line named.
+    fn build_app(cc: &eframe::CreationContext<'_>, start: Start) -> ViewApp {
+        let mut app = ViewApp::from_cc(cc, empty_diff(), String::new(), String::new());
+        app.full_size_start = !matches!(start, Start::Picker);
+        match start {
+            Start::Picker => {}
+            Start::Single(path) => app.open_single(path, &cc.egui_ctx),
+            Start::Pair(old, new) => app.open_pair(old, new, &cc.egui_ctx),
         }
+        app
     }
 
     /// The etchy app icon (#271), embedded at compile time so a bare binary
@@ -301,17 +226,6 @@ mod native {
         #[test]
         fn garbage_png_yields_no_icon_without_panicking() {
             assert!(decode_icon_rgba(b"not a png").is_none());
-        }
-
-        // #466: `etchy-gui <dir>` on a missing path fails loud before the
-        // window opens, exactly like the two-path form.
-        #[test]
-        fn single_seed_fails_loud_on_a_bad_path() {
-            let missing =
-                std::env::temp_dir().join(format!("etchy-no-such-set-{}", std::process::id()));
-            assert!(super::load_single_seed(&missing).is_err());
-            let pair = super::load_seed(&missing, &missing);
-            assert!(pair.is_err(), "the two-path form fails the same way");
         }
 
         #[test]
@@ -1366,6 +1280,7 @@ struct LoadedBoard {
 
 /// One loaded schematic PDF revision (#63): the raw bytes, rasterized when both
 /// sides are present (the diff needs both, and DPI/pairing are pair-level).
+#[derive(Clone)]
 struct LoadedPdf {
     label: String,
     bytes: Vec<u8>,
@@ -1373,6 +1288,7 @@ struct LoadedPdf {
 
 /// One loaded input revision: a Gerber board or a schematic PDF (#63). The two
 /// kinds never mix — `compute_diff` fails loud on a PDF-vs-Gerber pair.
+#[derive(Clone)]
 enum LoadedSource {
     Board(LoadedBoard),
     Pdf(LoadedPdf),
@@ -1393,6 +1309,8 @@ impl LoadedSource {
 /// silently winning.
 enum DroppedSources {
     One(LoadedSource),
+    // Native loads a pair through its two origins and only ever refuses this.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Pair {
         old: LoadedSource,
         new: LoadedSource,
@@ -1425,16 +1343,6 @@ static WEB_DROP_FILE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::
 /// The page's canvas that eframe runs in (and listens for drops on).
 #[cfg(target_arch = "wasm32")]
 const WEB_CANVAS_ID: &str = "the_canvas_id";
-
-/// The welcome screen's drag-and-drop hint. The web copy never offers a folder,
-/// since a browser can't deliver one (#331).
-fn welcome_drop_hint(web: bool) -> &'static str {
-    if web {
-        "…or drag a .zip fab pack, a schematic PDF, or Gerber files onto the page."
-    } else {
-        "…or drag a folder, a .zip fab pack, or Gerber files onto the window."
-    }
-}
 
 /// The Open menu's drag-and-drop hint, per surface (#331).
 fn open_menu_drop_hint(web: bool) -> &'static str {
@@ -1535,10 +1443,26 @@ fn compute_diff(
 
 /// Which revision a load targets: the old (A) or new (B) side. (Distinct from
 /// `Side` above, which is the split-view Left/Right.)
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RevSide {
     Old,
     New,
+}
+
+/// A pack dropped on a full comparison. Native still has to read it; a web drop
+/// arrives with its bytes, so it is already loaded.
+#[cfg(not(target_arch = "wasm32"))]
+type DroppedPack = SourceOrigin;
+#[cfg(target_arch = "wasm32")]
+type DroppedPack = LoadedSource;
+
+/// The per-layer choices in the saved settings and the board they were made on
+/// (#327), held until that board is opened.
+#[derive(Clone)]
+struct SavedView {
+    board_key: String,
+    visible_layers: Vec<usize>,
+    base_overrides: Vec<(usize, [u8; 4])>,
 }
 
 /// Result of a web async file pick, delivered back to the UI thread over a
@@ -1672,10 +1596,6 @@ struct ViewApp {
     warning_expanded: bool,
     /// `ctx.input().time` when the warning was first shown / last re-expanded.
     warning_shown_at: Option<f64>,
-    /// Startup splash (brand logo screen): the time of the first frame, and whether
-    /// the splash has finished/been dismissed. `None` until the first frame.
-    splash_start: Option<f64>,
-    splash_done: bool,
     /// Index of the board-outline layer (Edge.Cuts/GKO), drawn faintly on every layer
     /// for orientation (G10); None if the board has no outline layer. It's a normal
     /// layer row now (#157) — its `visible_layers` bit drives the faint reference, so
@@ -1720,11 +1640,33 @@ struct ViewApp {
     /// resets it (and vice versa — `adopt_pdf` clears the board state).
     pdf: Option<PdfView>,
     /// Retained sources (#120) so either side can be reopened and re-diffed.
-    /// `None` before a board is chosen (the welcome screen shows in that state).
+    /// `None` before a board is chosen (the opening window shows in that state).
     src_old: Option<LoadedSource>,
     src_new: Option<LoadedSource>,
     /// The last load/diff error, surfaced in the UI (fail-loud, never silent).
     load_error: Option<String>,
+    /// The opening window's own state (#389); its slots are `src_old`/`src_new`.
+    picker: opening::Picker,
+    /// Pairs compared before, newest first (#389). Persisted; filled on native
+    /// only, but kept on both surfaces so one settings blob round-trips.
+    recent: Vec<opening::RecentPair>,
+    /// A pack dropped on a full comparison, waiting to be told its side.
+    pending_drop: Option<DroppedPack>,
+    /// The saved layer choices, waiting for a board they belong to: the
+    /// comparison now loads after the settings do.
+    saved_view: Option<SavedView>,
+    /// Loads on their own threads.
+    #[cfg(not(target_arch = "wasm32"))]
+    jobs: Vec<jobs::Job>,
+    /// The window opened at the viewer's size (paths on the command line).
+    #[cfg(not(target_arch = "wasm32"))]
+    full_size_start: bool,
+    /// The viewer has set its window size this run.
+    #[cfg(not(target_arch = "wasm32"))]
+    window_sized: bool,
+    /// The size the user last gave the viewer's window. Persisted.
+    viewer_size: Option<[f32; 2]>,
+    viewer_maximized: bool,
     /// The directory of the last board opened, so the next "Open" dialog starts
     /// there (revisions A and B usually live side by side) (#120 polish). Native
     /// only — the web file picker has no directory concept.
@@ -1871,8 +1813,6 @@ impl ViewApp {
             applied_theme: None,
             warning_expanded: false,
             warning_shown_at: None,
-            splash_start: None,
-            splash_done: false,
             outline,
             cache: None,
             measure_mode: false,
@@ -1893,6 +1833,18 @@ impl ViewApp {
             src_old: None,
             src_new: None,
             load_error: None,
+            picker: opening::Picker::default(),
+            recent: Vec::new(),
+            pending_drop: None,
+            saved_view: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            jobs: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            full_size_start: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            window_sized: false,
+            viewer_size: None,
+            viewer_maximized: false,
             #[cfg(not(target_arch = "wasm32"))]
             last_dir: None,
             #[cfg(target_arch = "wasm32")]
@@ -2348,13 +2300,6 @@ impl DiffPalette {
 /// Brand "board dark" — the canvas (PCB) background.
 const C_CANVAS: Color32 = Color32::from_rgb(0x0b, 0x0f, 0x0e); // #0b0f0e
 
-/// Startup splash (the brand logo screen): hold the wordmark at full opacity for
-/// `HOLD`, then fade over `FADE`. Deliberately brief — a launch-time brand moment,
-/// and any click/key/scroll dismisses it instantly so `etchy-gui old new` lands on
-/// the diff fast.
-const SPLASH_HOLD_SECS: f64 = 0.9;
-const SPLASH_FADE_SECS: f64 = 0.6;
-
 /// The git short sha this binary was built from (#213), stamped by `build.rs`
 /// at compile time — so it works identically on native and wasm, and a browser
 /// tab can prove which build it runs (the stale-wasm confusion). Shown in the
@@ -2627,6 +2572,12 @@ struct Settings {
     /// Reload when an opened input changes (#423). Missing in older configs →
     /// on, the default.
     watch_inputs: bool,
+    /// Pairs compared before (#389), as paths, newest first.
+    recent: Vec<opening::RecentPair>,
+    /// The viewer window's last size and whether it was maximized (#389). The
+    /// opening window always starts small.
+    viewer_size: Option<[f32; 2]>,
+    viewer_maximized: bool,
 }
 
 impl Default for Settings {
@@ -2652,6 +2603,9 @@ impl Default for Settings {
             rail_side: RailSide::default(),
             keymap: Keymap::default(),
             watch_inputs: true,
+            recent: Vec::new(),
+            viewer_size: None,
+            viewer_maximized: false,
         }
     }
 }
@@ -2785,17 +2739,23 @@ impl ViewApp {
 
     /// Snapshot the user-tunable state for persistence (#52).
     fn to_settings(&self) -> Settings {
+        // Closed without opening a board: keep the choices saved for the last
+        // one, not those of an empty view.
+        let saved = self.saved_view.as_ref().filter(|_| self.picking());
         Settings {
             theme: self.theme,
             base_opacity: self.base_opacity,
             base_level: None, // legacy field is read-only; new configs store base_opacity
             focus: self.focus,
             pdf_dpi: self.pdf_dpi,
-            base_overrides: self
-                .base_overrides
-                .iter()
-                .map(|(i, c)| (*i, color_to_rgba(*c)))
-                .collect(),
+            base_overrides: match saved {
+                Some(v) => v.base_overrides.clone(),
+                None => self
+                    .base_overrides
+                    .iter()
+                    .map(|(i, c)| (*i, color_to_rgba(*c)))
+                    .collect(),
+            },
             min_area_mm2: self.min_area_mm2,
             col_added: color_to_rgba(self.col_added),
             col_removed: color_to_rgba(self.col_removed),
@@ -2804,12 +2764,21 @@ impl ViewApp {
             grid_dark: color_to_rgba(self.grid_dark),
             grid_light: color_to_rgba(self.grid_light),
             input_preset: self.input_preset,
-            visible_layers: visible_indices(&self.visible_layers),
-            board_key: Some(board_key(&self.diff)),
+            visible_layers: match saved {
+                Some(v) => v.visible_layers.clone(),
+                None => visible_indices(&self.visible_layers),
+            },
+            board_key: Some(match saved {
+                Some(v) => v.board_key.clone(),
+                None => board_key(&self.diff),
+            }),
             swipe_frac: self.swipe_frac,
             rail_side: self.rail_side,
             keymap: self.keymap,
             watch_inputs: self.watch_inputs,
+            recent: self.recent.clone(),
+            viewer_size: self.viewer_size,
+            viewer_maximized: self.viewer_maximized,
         }
     }
 
@@ -2832,6 +2801,15 @@ impl ViewApp {
         // from (#327): a different stack gets the on-load defaults instead of
         // another board's indices landing on the wrong layers (or on none).
         let same_board = s.board_key.as_deref() == Some(board_key(&self.diff).as_str());
+        // Nothing is open yet: hold them until a board is (#389).
+        self.saved_view = match (&s.board_key, self.picking()) {
+            (Some(key), true) if !same_board => Some(SavedView {
+                board_key: key.clone(),
+                visible_layers: s.visible_layers.clone(),
+                base_overrides: s.base_overrides.clone(),
+            }),
+            _ => None,
+        };
         if same_board {
             self.base_overrides = s
                 .base_overrides
@@ -2864,6 +2842,33 @@ impl ViewApp {
         self.rail_side = s.rail_side;
         self.keymap = s.keymap;
         self.watch_inputs = s.watch_inputs;
+        self.recent = s.recent;
+        self.recent.truncate(opening::RECENT_MAX);
+        self.viewer_size = s.viewer_size;
+        self.viewer_maximized = s.viewer_maximized;
+    }
+
+    /// Put the saved layer choices onto the first board opened, if it is the one
+    /// they were made on (#327).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn restore_saved_view(&mut self) {
+        if self.diff.layers.is_empty() {
+            return;
+        }
+        let Some(v) = self.saved_view.take() else {
+            return;
+        };
+        if v.board_key != board_key(&self.diff) {
+            return;
+        }
+        self.base_overrides = v
+            .base_overrides
+            .iter()
+            .map(|(i, c)| (*i, rgba_to_color(*c)))
+            .collect();
+        if !v.visible_layers.is_empty() {
+            self.visible_layers = restore_visibility(&v.visible_layers, self.visible_layers.len());
+        }
     }
 }
 
@@ -2949,7 +2954,7 @@ impl ViewApp {
         self.navigating_change = false;
     }
 
-    /// The loaded source to show alone from the welcome screen (#466), when
+    /// The loaded source to show alone from the opening window (#466), when
     /// exactly one side holds a Gerber set and the other is empty.
     fn lone_board_source(&self) -> Option<&LoadedSource> {
         match (&self.src_old, &self.src_new) {
@@ -2996,6 +3001,7 @@ impl ViewApp {
     /// labels, layer list and export on screen still describe the previous
     /// pair, so the stored sources must too. The error stays visible; the
     /// rejected file is dropped rather than silently kept for the next load.
+    #[cfg(any(target_arch = "wasm32", test))]
     fn set_side(&mut self, side: RevSide, loaded: LoadedSource) {
         let slot = match side {
             RevSide::Old => &mut self.src_old,
@@ -3014,6 +3020,7 @@ impl ViewApp {
 
     /// Place what a drop or pick resolved to (#325): one source goes to `side`;
     /// a pair fills old and new together and re-diffs once.
+    #[cfg(any(target_arch = "wasm32", test))]
     fn adopt_sources(&mut self, side: RevSide, sources: DroppedSources) {
         match sources {
             DroppedSources::One(src) => self.set_side(side, src),
@@ -3026,6 +3033,51 @@ impl ViewApp {
                     self.src_old = prev_old;
                 }
             }
+        }
+    }
+
+    /// Web: put loaded sources where they belong. The picker only holds them;
+    /// on a full comparison a single pack with no `side` waits to be asked about.
+    #[cfg(target_arch = "wasm32")]
+    fn place_sources(&mut self, side: Option<RevSide>, sources: DroppedSources) {
+        self.load_error = None;
+        if self.picking() {
+            match sources {
+                DroppedSources::One(src) => {
+                    match side.unwrap_or_else(|| self.picker_slot()) {
+                        RevSide::Old => self.src_old = Some(src),
+                        RevSide::New => self.src_new = Some(src),
+                    }
+                    self.picker.target = None;
+                }
+                DroppedSources::Pair { old, new } => {
+                    self.src_old = Some(old);
+                    self.src_new = Some(new);
+                }
+            }
+            return;
+        }
+        match (side.or_else(|| self.drop_side()), sources) {
+            (None, DroppedSources::One(src)) => self.pending_drop = Some(src),
+            (side, sources) => self.adopt_sources(side.unwrap_or(RevSide::Old), sources),
+        }
+    }
+
+    /// Web: compare the picker's two sides. There are no threads here.
+    #[cfg(target_arch = "wasm32")]
+    fn compare(&mut self, _ctx: &egui::Context) {
+        self.load_error = None;
+        self.rebuild_diff();
+    }
+
+    /// Web: swap old and new and compare again.
+    #[cfg(target_arch = "wasm32")]
+    fn swap_shown(&mut self, _ctx: &egui::Context) {
+        self.swap_slots();
+        self.load_error = None;
+        self.rebuild_diff();
+        if self.load_error.is_some() {
+            self.swap_slots();
         }
     }
 
@@ -3132,65 +3184,25 @@ impl ViewApp {
     fn poll_file_picks(&mut self) {
         while let Ok(pick) = self.file_rx.try_recv() {
             match pick.result {
-                Ok(loaded) => self.adopt_sources(pick.side, loaded),
+                Ok(loaded) => self.place_sources(Some(pick.side), loaded),
                 Err(e) => self.load_error = Some(format!("{e:#}")),
             }
         }
     }
 
-    /// Native: open a folder picker for `side`.
+    /// Native: browse for `side`. System dialogs pick either files or folders,
+    /// never both, so this one picks a file: a `.zip`, a `.pdf`, or any file of
+    /// a Gerber folder, which opens the whole folder.
     #[cfg(not(target_arch = "wasm32"))]
-    fn pick_folder(&mut self, side: RevSide) {
-        let title = match side {
-            RevSide::Old => "Open old revision — folder",
-            RevSide::New => "Open new revision — folder",
-        };
+    fn browse(&mut self, side: RevSide, ctx: &egui::Context) {
+        let title = format!("Open {} revision: {}", side.word(), opening::BROWSE_HINT);
         let mut dialog = rfd::FileDialog::new().set_title(title);
         if let Some(d) = &self.last_dir {
             dialog = dialog.set_directory(d);
         }
-        if let Some(dir) = dialog.pick_folder() {
-            self.load_side_path(side, &dir);
-        }
-    }
-
-    /// Native: open a file picker for `side` — a `.zip` fab pack or a schematic
-    /// `.pdf` (#63).
-    #[cfg(not(target_arch = "wasm32"))]
-    fn pick_zip(&mut self, side: RevSide) {
-        let title = match side {
-            RevSide::Old => "Open old revision — .zip fab pack or schematic PDF",
-            RevSide::New => "Open new revision — .zip fab pack or schematic PDF",
-        };
-        let mut dialog = rfd::FileDialog::new()
-            .set_title(title)
-            .add_filter("fab pack / schematic PDF", &["zip", "pdf"]);
-        if let Some(d) = &self.last_dir {
-            dialog = dialog.set_directory(d);
-        }
         if let Some(file) = dialog.pick_file() {
-            self.load_side_path(side, &file);
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn load_side_path(&mut self, side: RevSide, path: &std::path::Path) {
-        // Next dialog starts from this board's parent, so opening the other
-        // revision lands on its sibling (#120 polish).
-        if let Some(parent) = path.parent() {
-            self.last_dir = Some(parent.to_path_buf());
-        }
-        // Snapshot before the read (#423): any change after it reloads.
-        let origin = SourceOrigin::Path(path.to_path_buf());
-        let baseline = origin.snapshot();
-        match load_source_any(path, derive_label(path)) {
-            Ok(src) => {
-                self.set_side(side, src);
-                if self.load_error.is_none() {
-                    self.set_origin(side, origin, baseline);
-                }
-            }
-            Err(e) => self.load_error = Some(format!("{e:#}")),
+            let path = opening::picked_input(&file);
+            self.load_side(side, SourceOrigin::Path(path), ctx);
         }
     }
 
@@ -3303,6 +3315,25 @@ impl ViewApp {
         if fresh_old.is_none() && fresh_new.is_none() {
             return;
         }
+        if self.picking() {
+            // Held in the picker: swap in the new contents, compare nothing.
+            let mut names = Vec::new();
+            for (slot, fresh) in [
+                (&mut self.src_old, fresh_old),
+                (&mut self.src_new, fresh_new),
+            ] {
+                if let Some(src) = fresh {
+                    names.push(src.label().to_string());
+                    *slot = Some(src);
+                }
+            }
+            self.load_error = None;
+            self.reload_note = Some((
+                format!("reloaded {} after a file change", names.join(" and ")),
+                now,
+            ));
+            return;
+        }
         let kept = self.keep_view();
         let prev_old = fresh_old.map(|s| self.src_old.replace(s));
         let prev_new = fresh_new.map(|s| self.src_new.replace(s));
@@ -3342,25 +3373,37 @@ impl ViewApp {
         ));
     }
 
-    /// The primary toolbar "Open" action for a side: a folder on native, the
-    /// browser file picker on web.
-    fn open_primary(&mut self, side: RevSide, _ctx: &egui::Context) {
+    /// Browse for a side: the system file dialog on native, the browser's on web.
+    fn open_primary(&mut self, side: RevSide, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.pick_folder(side);
+        self.browse(side, ctx);
         #[cfg(target_arch = "wasm32")]
-        self.pick_files_web(side, _ctx);
+        self.pick_files_web(side, ctx);
     }
 
-    /// Handle files dropped onto the window (both surfaces). Fills the first empty
-    /// side (A then B); if both are already loaded, a drop replaces A.
+    /// Handle files dropped onto the window. Two packs fill both sides; one goes
+    /// to the picker's highlighted slot, or in the viewer to the empty side. On
+    /// a full comparison the user is asked, so a side is never replaced unasked.
     #[cfg(not(target_arch = "wasm32"))]
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
+        let paths: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if paths.is_empty() {
             return;
         }
-        let side = self.drop_side();
-        self.load_dropped(side, dropped);
+        self.pending_drop = None;
+        match drop_origins(&paths) {
+            DroppedOrigins::Pair { old, new } => self.load_both(old, new, ctx),
+            DroppedOrigins::One(origin) => match self.drop_side() {
+                Some(side) => self.load_side(side, origin, ctx),
+                None => self.pending_drop = Some(origin),
+            },
+        }
     }
 
     /// Web: eframe reads each dropped file in its own task, so one drop's files
@@ -3380,8 +3423,7 @@ impl ViewApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
             DropPoll::Ready(files) => {
-                let side = self.drop_side();
-                self.load_dropped(side, files);
+                self.load_dropped(files);
             }
             DropPoll::Incomplete { got, expected } => {
                 self.load_error = Some(dropbatch::incomplete_message(got, expected));
@@ -3389,50 +3431,22 @@ impl ViewApp {
         }
     }
 
-    /// The side a drop loads into: the first empty one (A then B), else A.
-    fn drop_side(&self) -> RevSide {
-        if self.src_old.is_none() {
-            RevSide::Old
+    /// The side a single drop loads into, or `None` to ask: both sides of the
+    /// comparison on screen are taken.
+    fn drop_side(&self) -> Option<RevSide> {
+        if self.picking() {
+            Some(self.picker_slot())
+        } else if self.src_old.is_none() {
+            Some(RevSide::Old)
         } else if self.src_new.is_none() {
-            RevSide::New
+            Some(RevSide::New)
         } else {
-            RevSide::Old
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn load_dropped(&mut self, side: RevSide, files: Vec<egui::DroppedFile>) {
-        let paths: Vec<std::path::PathBuf> = files.iter().filter_map(|f| f.path.clone()).collect();
-        if paths.is_empty() {
-            return;
-        }
-        // Snapshot before the read (#423): any change after it reloads.
-        let origins = drop_origins(&paths);
-        let mut baselines = match &origins {
-            DroppedOrigins::One(o) => vec![o.snapshot()],
-            DroppedOrigins::Pair { old, new } => vec![old.snapshot(), new.snapshot()],
-        }
-        .into_iter();
-        match load_dropped_paths(&paths) {
-            Ok(loaded) => {
-                self.adopt_sources(side, loaded);
-                if self.load_error.is_none() {
-                    let mut next = || baselines.next().unwrap_or_default();
-                    match origins {
-                        DroppedOrigins::One(o) => self.set_origin(side, o, next()),
-                        DroppedOrigins::Pair { old, new } => {
-                            self.set_origin(RevSide::Old, old, next());
-                            self.set_origin(RevSide::New, new, next());
-                        }
-                    }
-                }
-            }
-            Err(e) => self.load_error = Some(format!("{e:#}")),
+            None
         }
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn load_dropped(&mut self, side: RevSide, files: Vec<egui::DroppedFile>) {
+    fn load_dropped(&mut self, files: Vec<egui::DroppedFile>) {
         // Web drops carry bytes; the shared classifier routes a `.zip` (or a
         // pair of them, #325), a schematic `.pdf` (#63), or loose Gerber layers.
         let had_entries = !files.is_empty();
@@ -3450,7 +3464,10 @@ impl ViewApp {
             return;
         }
         match files_to_sources(byte_files) {
-            Ok(src) => self.adopt_sources(side, src),
+            Ok(sources) => {
+                self.pending_drop = None;
+                self.place_sources(None, sources);
+            }
             Err(e) => self.load_error = Some(format!("{e:#}")),
         }
     }
@@ -3512,102 +3529,9 @@ impl ViewApp {
             ctx.request_repaint();
         });
     }
-
-    /// The welcome / empty-state screen shown when no board is loaded (#120).
-    fn welcome_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(56.0);
-                ui.label(
-                    egui::RichText::new("etchy")
-                        .size(40.0)
-                        .strong()
-                        .color(C_COPPER),
-                );
-                ui.label(
-                    egui::RichText::new("PCB visual + geometric diff")
-                        .size(15.0)
-                        .color(C_CREAM),
-                );
-                ui.add_space(22.0);
-                ui.label("Open two revisions of a board's fab output to compare them.");
-                ui.add_space(18.0);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(440.0);
-                    self.side_open_row(ui, RevSide::Old, "Old revision");
-                    ui.add_space(10.0);
-                    self.side_open_row(ui, RevSide::New, "New revision");
-                });
-                // #466: one set is enough to look at; a second one turns it
-                // into a diff later (drop it, or Open › Old revision).
-                if self.lone_board_source().is_some() {
-                    ui.add_space(10.0);
-                    if ui
-                        .button("View this set alone")
-                        .on_hover_text(
-                            "Show the loaded Gerber set on its own, without a diff. \
-                             Loading a second set later turns it into a diff.",
-                        )
-                        .clicked()
-                    {
-                        self.view_alone();
-                    }
-                }
-                ui.add_space(12.0);
-                ui.label(
-                    egui::RichText::new(welcome_drop_hint(cfg!(target_arch = "wasm32")))
-                        .weak()
-                        .small(),
-                );
-                if let Some(err) = self.load_error.clone() {
-                    ui.add_space(16.0);
-                    ui.colored_label(C_REMOVED, format!("[!] {err}"));
-                }
-            });
-        });
-    }
-
-    /// One "Revision X: [status] [Open…]" row for the welcome screen.
-    fn side_open_row(&mut self, ui: &mut egui::Ui, side: RevSide, label: &str) {
-        let status = match side {
-            RevSide::Old => &self.src_old,
-            RevSide::New => &self.src_new,
-        }
-        .as_ref()
-        .map(|l| l.label().to_string());
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(label).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.open_buttons(ui, side);
-                match status {
-                    Some(s) => ui.label(egui::RichText::new(s).color(C_ADDED)),
-                    None => ui.label(egui::RichText::new("not loaded").weak()),
-                };
-            });
-        });
-    }
-
-    /// The Open button(s) for a side, platform-appropriate.
-    fn open_buttons(&mut self, ui: &mut egui::Ui, side: RevSide) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if ui.button("Folder…").clicked() {
-                self.pick_folder(side);
-            }
-            if ui.button("Zip…").clicked() {
-                self.pick_zip(side);
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if ui.button("Open…").clicked() {
-                self.pick_files_web(side, ui.ctx());
-            }
-        }
-    }
 }
 
-/// The initial empty diff shown before any board is loaded (the welcome screen),
+/// The initial empty diff shown before any board is loaded (the opening window),
 /// and the board-state blank underneath PDF mode (#63, both surfaces).
 fn empty_diff() -> BoardDiff {
     BoardDiff {
@@ -3660,8 +3584,8 @@ fn single_from_source(src: &LoadedSource) -> anyhow::Result<BoardDiff> {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 enum CliArgs {
-    /// No arguments: the welcome screen.
-    Welcome,
+    /// No arguments: the opening window.
+    Picker,
     /// One Gerber directory or `.zip`, shown on its own.
     Single(String),
     /// Two revisions, diffed.
@@ -3676,7 +3600,7 @@ const CLI_USAGE: &str = "usage: etchy-gui [<dir|zip> | <old-dir> <new-dir>]";
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn parse_cli_args(args: &[String]) -> CliArgs {
     match args {
-        [] => CliArgs::Welcome,
+        [] => CliArgs::Picker,
         [one] if one.starts_with('-') => CliArgs::Usage,
         [one] => CliArgs::Single(one.clone()),
         [old, new] => CliArgs::Pair(old.clone(), new.clone()),
@@ -3856,7 +3780,7 @@ fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<DroppedSour
         (2, true) => {
             // Two packs at once fill both sides (#325); name order decides
             // which is old so the same drop always lands the same way.
-            zips.sort_by(|a, b| a.0.cmp(&b.0));
+            zips.sort_by(|a, b| opening::revision_cmp(&a.0, &b.0));
             let (new_name, new_bytes) = zips.pop().expect("len checked above");
             let (old_name, old_bytes) = zips.pop().expect("len checked above");
             let old = loader::load_zip(old_bytes)?;
@@ -4020,7 +3944,7 @@ fn drop_shape(paths: &[std::path::PathBuf]) -> DropShape<'_> {
         // Order by file name (#325); label the same way Open does (#329).
         let mut pair: Vec<(String, &std::path::PathBuf)> =
             paths.iter().map(|p| (path_label(p), p)).collect();
-        pair.sort_by(|a, b| a.0.cmp(&b.0));
+        pair.sort_by(|a, b| opening::revision_cmp(&a.0, &b.0).then_with(|| a.1.cmp(b.1)));
         return DropShape::Pair(pair[0].1, pair[1].1);
     }
     DropShape::Loose
@@ -4039,6 +3963,17 @@ enum SourceOrigin {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SourceOrigin {
+    /// The name shown for it before it is loaded.
+    fn label(&self) -> String {
+        match self {
+            SourceOrigin::Path(p) => derive_label(p),
+            SourceOrigin::Files(ps) => {
+                let names: Vec<String> = ps.iter().map(|p| path_label(p)).collect();
+                loose_files_label(names.iter().map(String::as_str))
+            }
+        }
+    }
+
     /// The paths to watch for this side.
     fn roots(&self) -> Vec<std::path::PathBuf> {
         match self {
@@ -4169,52 +4104,6 @@ impl ViewApp {
             ctx.load_texture("etchy-brand-icon", pixels, egui::TextureOptions::LINEAR)
         })
     }
-
-    /// Startup splash — the etchy wordmark over the board-dark, held briefly then
-    /// faded out to reveal the app. Painted on the foreground layer so it covers
-    /// every panel; any pointer press or key skips it, and it's time-based so it
-    /// clears itself even if the window never gets focus.
-    fn splash_ui(&mut self, ui: &egui::Ui, now: f64) {
-        if self.splash_done {
-            return;
-        }
-        let start = *self.splash_start.get_or_insert(now);
-        let elapsed = now - start;
-        let dismiss = ui.input(|i| i.pointer.any_pressed() || !i.keys_down.is_empty());
-        if dismiss || elapsed >= SPLASH_HOLD_SECS + SPLASH_FADE_SECS {
-            self.splash_done = true;
-            return;
-        }
-        let alpha = if elapsed <= SPLASH_HOLD_SECS {
-            1.0
-        } else {
-            1.0 - ((elapsed - SPLASH_HOLD_SECS) / SPLASH_FADE_SECS) as f32
-        }
-        .clamp(0.0, 1.0);
-        let screen = ui.ctx().content_rect();
-        let p = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("etchy-splash"),
-        ));
-        // Board-dark curtain fading to reveal the app underneath.
-        p.rect_filled(screen, 0.0, with_alpha(C_CANVAS, alpha));
-        let c = screen.center();
-        p.text(
-            c - egui::vec2(0.0, 14.0),
-            egui::Align2::CENTER_CENTER,
-            "etchy",
-            egui::FontId::proportional(64.0),
-            with_alpha(C_COPPER, alpha),
-        );
-        p.text(
-            c + egui::vec2(0.0, 34.0),
-            egui::Align2::CENTER_CENTER,
-            "PCB visual + geometric diff",
-            egui::FontId::proportional(17.0),
-            with_alpha(C_CREAM, alpha * 0.85),
-        );
-        ui.ctx().request_repaint(); // keep the fade animating
-    }
 }
 
 impl eframe::App for ViewApp {
@@ -4231,14 +4120,17 @@ impl eframe::App for ViewApp {
         // Reload on change (#423): native only.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let now = ui.ctx().input(|i| i.time);
-            self.poll_watchers(ui.ctx(), now);
+            self.poll_jobs();
+            // A comparison in progress was started from the sources as they are;
+            // a file change waits in the watcher until it is on screen.
+            if !self.showing() {
+                let now = ui.ctx().input(|i| i.time);
+                self.poll_watchers(ui.ctx(), now);
+            }
+            if self.full_size_start || !self.picking() {
+                self.size_viewer_window(ui.ctx());
+            }
         }
-
-        // Startup splash (foreground overlay; skipped once done). Drawn before the
-        // panels so it covers the welcome screen too, but composited on top.
-        let now = ui.ctx().input(|i| i.time);
-        self.splash_ui(ui, now);
 
         // Keyboard shortcuts. Suppressed while a text field has focus (the numeric
         // noise-filter / grid-spacing DragValue) so typing digits doesn't switch mode
@@ -4469,6 +4361,17 @@ impl eframe::App for ViewApp {
             ui.ctx().set_visuals(brand_visuals(self.theme));
             self.applied_theme = Some(self.theme);
         }
+
+        // Nothing to show yet: the picker is the whole window (#389). Returning
+        // here skips the bars, layer list and canvas, which assume content.
+        if self.picking() {
+            self.picker_ui(ui);
+            return;
+        }
+        self.drop_question_ui(ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.progress_ui(ui.ctx());
+
         egui::Panel::top("top").show_inside(ui, |ui| {
             // Title row: the etchy brand icon (#191, the real mark from
             // assets/brand — replaces the painter-drawn box-E monogram), the
@@ -4578,7 +4481,8 @@ impl eframe::App for ViewApp {
             // Native file pick (.zip fab pack or schematic .pdf, #63); web's one
             // picker already takes every kind.
             #[cfg(not(target_arch = "wasm32"))]
-            let mut open_file_side: Option<RevSide> = None;
+            let mut open_recent: Option<usize> = None;
+            let mut swap = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().button_padding = egui::vec2(12.0, 8.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -4624,16 +4528,33 @@ impl eframe::App for ViewApp {
                                     open_side = Some(RevSide::New);
                                     ui.close();
                                 }
-                                #[cfg(not(target_arch = "wasm32"))]
+                                if ui
+                                    .add_enabled(
+                                        !self.single_set,
+                                        egui::Button::new("Swap old and new"),
+                                    )
+                                    .clicked()
                                 {
-                                    if ui.button("Open old file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::Old);
-                                        ui.close();
-                                    }
-                                    if ui.button("Open new file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::New);
-                                        ui.close();
-                                    }
+                                    swap = true;
+                                    ui.close();
+                                }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if !self.recent.is_empty() {
+                                    ui.menu_button("Recent", |ui| {
+                                        for (i, pair) in self.recent.iter().enumerate() {
+                                            if ui
+                                                .button(opening::recent_label(pair))
+                                                .on_hover_text(format!(
+                                                    "{}\n{}",
+                                                    pair.old, pair.new
+                                                ))
+                                                .clicked()
+                                            {
+                                                open_recent = Some(i);
+                                                ui.close();
+                                            }
+                                        }
+                                    });
                                 }
                                 ui.separator();
                                 if ui.button("Fit view").clicked() {
@@ -4654,16 +4575,33 @@ impl eframe::App for ViewApp {
                                     open_side = Some(RevSide::New);
                                     ui.close();
                                 }
-                                #[cfg(not(target_arch = "wasm32"))]
+                                if ui
+                                    .add_enabled(
+                                        !self.single_set,
+                                        egui::Button::new("Swap old and new"),
+                                    )
+                                    .clicked()
                                 {
-                                    if ui.button("Old file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::Old);
-                                        ui.close();
-                                    }
-                                    if ui.button("New file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::New);
-                                        ui.close();
-                                    }
+                                    swap = true;
+                                    ui.close();
+                                }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if !self.recent.is_empty() {
+                                    ui.menu_button("Recent", |ui| {
+                                        for (i, pair) in self.recent.iter().enumerate() {
+                                            if ui
+                                                .button(opening::recent_label(pair))
+                                                .on_hover_text(format!(
+                                                    "{}\n{}",
+                                                    pair.old, pair.new
+                                                ))
+                                                .clicked()
+                                            {
+                                                open_recent = Some(i);
+                                                ui.close();
+                                            }
+                                        }
+                                    });
                                 }
                                 ui.separator();
                                 ui.label(
@@ -4694,20 +4632,16 @@ impl eframe::App for ViewApp {
                 self.open_primary(side, ui.ctx());
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(side) = open_file_side {
-                self.pick_zip(side);
+            if let Some(i) = open_recent {
+                self.open_recent(i, ui.ctx());
+            }
+            if swap {
+                self.swap_shown(ui.ctx());
             }
         });
 
-        // No board (or PDF pair, #63) loaded yet → welcome / open screen.
-        // Returning here skips the layer list + canvas, which assume content.
-        if self.diff.layers.is_empty() && self.pdf.is_none() {
-            self.welcome_ui(ui);
-            return;
-        }
-
         // A reopen that failed while a board is already shown: banner it (the
-        // welcome screen shows the same error inline in the empty state).
+        // picker shows the same error under its Compare button).
         if let Some(err) = self.load_error.clone() {
             egui::Panel::top("load_error").show_inside(ui, |ui| {
                 ui.colored_label(C_REMOVED, format!("[!] load failed — {err}"));
@@ -8775,11 +8709,11 @@ mod tests {
 
     #[test]
     fn cli_args_pick_welcome_single_pair_or_usage() {
-        // #466: 0 args is the welcome screen, 1 a single set, 2 a diff; any
+        // #466: 0 args is the opening window, 1 a single set, 2 a diff; any
         // other count, or a lone flag, prints the usage text.
         use super::{parse_cli_args, CliArgs};
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_cli_args(&args(&[])), CliArgs::Welcome);
+        assert_eq!(parse_cli_args(&args(&[])), CliArgs::Picker);
         assert_eq!(
             parse_cli_args(&args(&["gerbers"])),
             CliArgs::Single("gerbers".into())
@@ -8833,7 +8767,7 @@ mod tests {
         assert!(app.src_old.is_none());
         assert_eq!(app.src_new.as_ref().map(|s| s.label()), Some("gerbers"));
         assert_eq!(app.new_label, "gerbers");
-        assert!(!app.diff.layers.is_empty(), "not the welcome screen");
+        assert!(!app.diff.layers.is_empty(), "not the opening window");
     }
 
     #[test]
@@ -8887,13 +8821,13 @@ mod tests {
 
     #[test]
     fn view_alone_shows_the_one_loaded_side() {
-        // #466: from the welcome screen, one loaded set (either side) can be
+        // #466: from the opening window, one loaded set (either side) can be
         // shown on its own; it moves to the new side.
         use super::{RevSide, ViewApp};
         let mut app = ViewApp::new(empty_diff(), "x".into(), "y".into());
         assert!(app.lone_board_source().is_none());
         app.set_side(RevSide::Old, single_board("only", Vec::new()));
-        assert!(app.diff.layers.is_empty(), "still the welcome screen");
+        assert!(app.diff.layers.is_empty(), "still the opening window");
         assert!(app.lone_board_source().is_some());
         app.view_alone();
         assert!(app.single_set);
@@ -9165,15 +9099,15 @@ mod tests {
     // offer one; native keeps the folder hint.
     #[test]
     fn web_drop_hints_never_offer_a_folder() {
-        use super::{open_menu_drop_hint, welcome_drop_hint, WEB_FOLDER_DROP_ERROR};
-        for web_hint in [welcome_drop_hint(true), open_menu_drop_hint(true)] {
-            assert!(!web_hint.contains("drag a folder"), "web copy: {web_hint}");
+        use super::{open_menu_drop_hint, opening::picker_drop_hint, WEB_FOLDER_DROP_ERROR};
+        for web_hint in [picker_drop_hint(true), open_menu_drop_hint(true)] {
+            assert!(!web_hint.contains(" a folder "), "web copy: {web_hint}");
             assert!(
                 web_hint.contains(".zip"),
                 "web copy names the zip: {web_hint}"
             );
         }
-        assert!(welcome_drop_hint(false).contains("drag a folder"));
+        assert!(picker_drop_hint(false).contains("a folder"));
         assert!(open_menu_drop_hint(false).contains("drag a folder"));
         assert!(WEB_FOLDER_DROP_ERROR.contains("zip the fab pack"));
     }
@@ -9282,6 +9216,74 @@ mod tests {
                 outline_effective: false,
             },
             items,
+        }
+    }
+
+    /// Where the time goes on a real pair: loading, comparing, building the
+    /// triangles for every layer, and one frame of panning. The demo pair unless
+    /// `ETCHY_BENCH_OLD` and `ETCHY_BENCH_NEW` name another.
+    #[test]
+    #[ignore = "manual speed test; run with --release -- --ignored --nocapture bench_real_pair"]
+    fn bench_real_pair() {
+        use std::time::Instant;
+        let side = |var: &str, demo: &str| {
+            std::env::var_os(var).map_or_else(
+                || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(demo),
+                std::path::PathBuf::from,
+            )
+        };
+        let old = side("ETCHY_BENCH_OLD", "assets/demo/old");
+        let new = side("ETCHY_BENCH_NEW", "assets/demo/new");
+        // Best of five: the least disturbed run.
+        fn best<T>(name: &str, mut f: impl FnMut() -> T) -> T {
+            let mut out = None;
+            let mut ms = f64::MAX;
+            for _ in 0..5 {
+                let t = Instant::now();
+                out = Some(f());
+                ms = ms.min(t.elapsed().as_secs_f64() * 1e3);
+            }
+            println!("{name:<24} {ms:>9.2} ms");
+            out.unwrap()
+        }
+        let load = |p: &std::path::Path| super::load_source_any(p, String::new()).unwrap();
+        let o = best("load old", || load(&old));
+        let n = best("load new", || load(&new));
+        let diff = match best("compare", || super::compute_diff(&o, &n, 200.0).unwrap()) {
+            super::ComputedDiff::Board(d) => d,
+            super::ComputedDiff::Pdf(_) => panic!("needs a Gerber pair"),
+        };
+        let all: Vec<usize> = (0..diff.layers.len()).collect();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1140.0, 760.0));
+        for (name, visible) in [("one layer", &all[..1]), ("all layers", &all[..])] {
+            let key = super::build_geom_key(visible, super::Mode::Overlay, 0.4, false, None);
+            let cache = best(&format!("triangles, {name}"), || {
+                super::build_cache(&diff, &key, None)
+            });
+            let tris: usize = cache.items.iter().map(|i| i.tris.len()).sum();
+            let mut cam = super::Camera::default();
+            super::fit(&mut cam, super::board_bbox(&diff.layers).unwrap(), rect);
+            for (zoom, scale) in [("fit", 1.0), ("4x", 4.0)] {
+                let mut cam = cam.clone();
+                cam.scale *= scale;
+                best(&format!("frame, {name}, {zoom}"), || {
+                    super::transform_cache(
+                        &cache,
+                        &cam,
+                        rect,
+                        0.4,
+                        0,
+                        |_| super::C_COPPER,
+                        super::C_CANVAS,
+                        super::C_ADDED,
+                        super::C_REMOVED,
+                        0.0,
+                        false,
+                        0.25,
+                    )
+                });
+            }
+            println!("  {tris} triangles");
         }
     }
 
@@ -10692,6 +10694,12 @@ mod tests {
             rail_side: RailSide::Right,
             keymap,
             watch_inputs: false,
+            recent: vec![crate::opening::RecentPair {
+                old: "/b/rev1".into(),
+                new: "/b/rev2".into(),
+            }],
+            viewer_size: Some([1280.0, 800.0]),
+            viewer_maximized: true,
         };
         let json = serde_json::to_string(&s).expect("serialize");
         let back: Settings = serde_json::from_str(&json).expect("deserialize");
