@@ -8,6 +8,7 @@ compile_error!("etchy-convert runs other programs, so it can't be built for the 
 
 mod error;
 mod kicad;
+mod names;
 mod netlist;
 mod opening;
 mod sheets;

@@ -545,6 +545,56 @@ fn odd_sheet_names_give_the_right_sheet() {
     }
 }
 
+/// The name of the copy is new on each run. It must not get into the result, also not
+/// through KiCad 10's calculations.
+#[test]
+fn names_of_the_copy_do_not_show() {
+    let Some(tool) = kicad() else { return };
+    let load = |text: &str| {
+        let folder = copy_of(&corpus().join("sub-sheet/old"));
+        for (file, part) in [("main", "R1"), ("psu", "R4")] {
+            let path = folder.path().join(format!("{file}.kicad_sch"));
+            let old = fs::read_to_string(&path).unwrap();
+            let reference = format!("(property \"Reference\" \"{part}\"");
+            let text = text.replace('"', "\\\"");
+            let more = format!("(property \"X\" \"{text}\" (at 0 0 0)) {reference}");
+            let new = old.replacen(&reference, &more, 1);
+            assert_ne!(old, new);
+            fs::write(path, new).unwrap();
+        }
+        let loaded = load_schematic(
+            &folder.path().join("main.kicad_sch"),
+            &tool,
+            &Cancel::default(),
+        );
+        let loaded = loaded.map_err(|e| e.to_string())?;
+        let field = |part: &str| loaded.circuit.parts()[part].fields["X"].clone();
+        let shown = (field("R1"), field("R4"));
+        Ok::<_, String>((shown, loaded.circuit, loaded.warnings))
+    };
+    let all = "${FILENAME} ${FILEPATH} ${SHEETFILE} ${PROJECTNAME} etchy-s00001";
+    let (first, second) = (load(all).unwrap(), load(all).unwrap());
+    assert_eq!(first.1, second.1);
+    assert_eq!(first.2, second.2);
+    let (main, psu) = &first.0;
+    for text in [main, psu] {
+        assert!(text.ends_with(" main etchy-s00001"), "{text}");
+        assert!(text.contains(".kicad_sch "), "{text}");
+    }
+    assert!(main.starts_with("main.kicad_sch main.kicad_sch "), "{main}");
+    assert!(psu.contains("psu.kicad_sch"), "{psu}");
+
+    let changed = "@{upper(\"${FILENAME}\")}";
+    if has_variants(&tool) {
+        assert!(load(changed).unwrap_err().contains("calculation"));
+    } else {
+        let (shown, ..) = load(changed).unwrap();
+        assert_eq!(shown.0, "@{upper(\"main.kicad_sch\")}");
+    }
+    // A calculation alone is fine.
+    assert!(load("@{1+1}").is_ok());
+}
+
 /// A sheet given by its whole path, as KiCad writes for one on another drive. KiCad
 /// gets the way to etchy's copy instead and reads the same.
 #[test]

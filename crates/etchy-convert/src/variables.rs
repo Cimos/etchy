@@ -175,6 +175,25 @@ fn has_variables(text: &str) -> bool {
     text.contains("${") || text.contains("@{")
 }
 
+pub(crate) fn calculates(text: &str) -> bool {
+    text.contains("@{")
+}
+
+/// Whether text has a variable that KiCad fills in with the name of a file or project,
+/// or one within another, which can be any.
+pub(crate) fn uses_file_name(text: &str) -> bool {
+    let mut parts = text.split("${");
+    parts.next();
+    parts.any(|after| match after.split_once('}') {
+        Some((name, _)) => {
+            let name = name.to_uppercase();
+            let known = ["FILENAME", "FILEPATH", "SHEETFILE", "PROJECTNAME"];
+            known.iter().any(|known| name.contains(known))
+        }
+        None => true,
+    })
+}
+
 /// The name in each `${name}`. Nothing if there is anything else to it: one inside
 /// another, a calculation, or a backslash, which can mean "not a variable".
 fn names(text: &str) -> Option<Vec<&str>> {
@@ -223,6 +242,21 @@ mod tests {
             (r"a\b", r"a\b"),
         ] {
             assert_eq!(fill(text), (want.to_string(), true), "{text}");
+        }
+    }
+
+    #[test]
+    fn variables_for_file_names_are_known() {
+        for text in [
+            "${FILENAME}",
+            "a ${filepath}",
+            "${R1:SHEETFILE}",
+            "${${A}NAME}",
+        ] {
+            assert!(uses_file_name(text), "{text}");
+        }
+        for text in ["FILENAME", "${RV}", "${SHEETNAME} FILENAME", "@{1+1}"] {
+            assert!(!uses_file_name(text), "{text}");
         }
     }
 
