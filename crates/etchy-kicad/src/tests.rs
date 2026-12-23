@@ -474,3 +474,20 @@ fn footprint_properties_are_kept_for_the_text_decoder() {
         Disposition::KnownForLater { .. }
     ));
 }
+
+#[test]
+fn parse_tree_accepts_any_root() {
+    let input = b"(kicad_sch (version 20250114) \"a b\")";
+    assert!(matches!(parse(input), Err(Error::InvalidRoot { .. })));
+    let root = parse_tree(input, Limits::default()).unwrap();
+    let children = root.as_list().unwrap();
+    assert_eq!(children[0].as_atom(), Some("kicad_sch"));
+    assert_eq!(children[2].text(), Some("a b"));
+    // The limits and the checks on the text itself still apply.
+    let small = Limits {
+        max_nesting_depth: 1,
+        ..Limits::default()
+    };
+    assert!(parse_tree(input, small).is_err());
+    assert!(parse_tree(b"(kicad_sch) x", Limits::default()).is_err());
+}

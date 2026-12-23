@@ -8,6 +8,8 @@ compile_error!("etchy-convert runs other programs, so it can't be built for the 
 
 mod error;
 mod netlist;
+mod sheets;
 
 pub use error::ConvertError;
 pub use netlist::{read_kicad_netlist, Netlist};
+pub use sheets::{read_sheets, schematic_root, SheetTree};

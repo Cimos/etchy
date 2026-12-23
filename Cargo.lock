@@ -891,7 +891,10 @@ name = "etchy-convert"
 version = "0.3.1"
 dependencies = [
  "etchy-circuit",
+ "etchy-kicad",
  "quick-xml",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 
