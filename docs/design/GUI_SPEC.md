@@ -305,7 +305,7 @@ shown as a list of circuit changes in place of the canvas.
   offered are the same file in the folders beside this one, then other projects in
   the same folder, never a sub-sheet. One schematic alone asks for a second.
 - **KiCad:** Settings has the full path of `kicad-cli`; empty means etchy looks for
-  it. A program inside either design's folder is refused. Cancel stops KiCad.
+  it. A program inside a folder of either design is refused, also through a link. Cancel stops KiCad.
 - **Reload:** every sheet and the project file are watched. KiCad runs in the
   background, and the search, folds and open net are kept. If it fails, the old
   list stays with the error above it.

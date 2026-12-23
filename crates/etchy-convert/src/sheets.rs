@@ -9,7 +9,6 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use etchy_circuit::{Warning, WarningKind};
 use etchy_kicad::{parse_tree, Limits, Node};
 
 use crate::ConvertError;
@@ -37,13 +36,50 @@ pub struct SheetTree {
     /// Every design variant named in the sheets or the project, including those
     /// that change nothing.
     pub variants: BTreeSet<String>,
-    /// For each variant, the parts it changes in a way that KiCad's netlist
-    /// should show.
-    pub changed_in_variants: BTreeMap<String, BTreeSet<String>>,
-    /// For each variant, the parts it puts on the board (`true`) or takes off it.
-    /// KiCad 10.0.9 leaves this out of its netlist.
-    pub on_board_in_variants: BTreeMap<String, BTreeMap<String, bool>>,
-    pub warnings: Vec<Warning>,
+    /// Every symbol of every part, by designator and unit number. KiCad's netlist
+    /// gives one answer for a part, whatever its other units say.
+    pub units: BTreeMap<String, BTreeMap<u64, Unit>>,
+    /// Parts whose number starts with `#` though they are not power symbols, with
+    /// the sheet they are on. KiCad leaves them out of its netlist.
+    pub hidden_parts: BTreeMap<String, String>,
+    /// The name on every label and power symbol, as the files write it.
+    pub labels: BTreeSet<String>,
+}
+
+/// One symbol of a part as its sheet has it, before KiCad fills in any text
+/// variables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unit {
+    /// Every field but the designator, under KiCad's names.
+    pub fields: BTreeMap<String, String>,
+    pub settings: Settings,
+    /// The library symbol.
+    pub symbol: String,
+    /// What each variant says about it. A variant is here if it says anything
+    /// about this symbol or a sheet above it.
+    pub variants: BTreeMap<String, UnitVariant>,
+    /// The path of its sheet.
+    pub sheet: String,
+    /// The sheet has an area that takes parts off the board or out of a list.
+    pub near_rule_area: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitVariant {
+    /// Only the fields that the variant gives.
+    pub fields: BTreeMap<String, String>,
+    pub settings: Settings,
+}
+
+/// `A` for unit 1, as KiCad shows it, and `AA` after `Z`.
+pub(crate) fn unit_letters(mut unit: u64) -> String {
+    let mut letters = Vec::new();
+    while unit > 0 {
+        unit -= 1;
+        letters.push(char::from(b'A' + (unit % 26) as u8));
+        unit /= 26;
+    }
+    letters.iter().rev().collect()
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -115,6 +151,29 @@ pub fn schematic_root(path: &Path) -> Result<PathBuf, ConvertError> {
         }
     }
     Ok(path)
+}
+
+/// How many folders up to look for a project that uses a sheet.
+const FOLDERS_UP: usize = 4;
+
+/// The root of a project in a folder above that uses this file as a sheet. Opened
+/// by itself, the file is only a part of that design. The search ends at the first
+/// folder that has a project.
+pub(crate) fn larger_design(path: &Path) -> Option<PathBuf> {
+    let path = tidy(path).ok()?;
+    for folder in path.ancestors().skip(1).take(FOLDERS_UP + 1) {
+        let entries = fs::read_dir(folder).into_iter().flatten();
+        let mut projects: Vec<PathBuf> = entries
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|p| has_extension(p, "kicad_pro"))
+            .collect();
+        if !projects.is_empty() {
+            projects.sort();
+            let mut roots = projects.iter().map(|p| p.with_extension("kicad_sch"));
+            return roots.find(|root| *root != path && uses_sheet(root, &path));
+        }
+    }
+    None
 }
 
 /// Whether `sheet` is below `root`. Files that can't be read are passed over:
@@ -229,12 +288,15 @@ struct Place {
     variants: BTreeMap<String, Settings>,
 }
 
-/// Whether a part, or every part on a sheet, is fitted and on the board. A part
-/// is only if every sheet above it is too.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Settings {
-    fitted: bool,
-    on_board: bool,
+/// The switches of a symbol, or of every symbol on a sheet. A part is fitted, on
+/// the board and so on only if every sheet above it is too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub fitted: bool,
+    pub on_board: bool,
+    pub in_bom: bool,
+    pub in_sim: bool,
+    pub in_pos_files: bool,
 }
 
 impl Default for Settings {
@@ -242,6 +304,9 @@ impl Default for Settings {
         Self {
             fitted: true,
             on_board: true,
+            in_bom: true,
+            in_sim: true,
+            in_pos_files: true,
         }
     }
 }
@@ -257,6 +322,9 @@ impl Settings {
         Self {
             fitted: yes("dnp").map_or(self.fitted, |dnp| !dnp),
             on_board: yes("on_board").unwrap_or(self.on_board),
+            in_bom: yes("in_bom").unwrap_or(self.in_bom),
+            in_sim: yes("exclude_from_sim").map_or(self.in_sim, |out| !out),
+            in_pos_files: yes("in_pos_files").unwrap_or(self.in_pos_files),
         }
     }
 
@@ -264,6 +332,9 @@ impl Settings {
         Self {
             fitted: self.fitted && other.fitted,
             on_board: self.on_board && other.on_board,
+            in_bom: self.in_bom && other.in_bom,
+            in_sim: self.in_sim && other.in_sim,
+            in_pos_files: self.in_pos_files && other.in_pos_files,
         }
     }
 }
@@ -278,12 +349,12 @@ struct Walk {
     sheets: usize,
     /// Designators from the root of a KiCad 6 schematic, by symbol path.
     root_instances: BTreeMap<String, (String, u64)>,
-    /// For each designator, the library symbol, unit and sheet of each symbol.
-    placed: BTreeMap<String, Vec<(String, u64, String)>>,
+    /// For each designator, the unit and sheet of each symbol.
+    placed: BTreeMap<String, Vec<(u64, String)>>,
+    units: BTreeMap<String, BTreeMap<u64, Unit>>,
+    hidden_parts: BTreeMap<String, String>,
     unnumbered: BTreeSet<String>,
     variants: BTreeSet<String>,
-    changed_in_variants: BTreeMap<String, BTreeSet<String>>,
-    on_board_in_variants: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 impl Walk {
@@ -321,7 +392,7 @@ impl Walk {
             .entry(place.path.clone())
             .or_insert_with(|| path.into());
         for symbol in &file.symbols {
-            self.symbol(symbol, &place, path);
+            self.symbol(symbol, &place, path, file.has_rule_area);
         }
 
         above.push(path.into());
@@ -357,7 +428,7 @@ impl Walk {
         Ok(())
     }
 
-    fn symbol(&mut self, symbol: &Symbol, place: &Place, file: &Path) {
+    fn symbol(&mut self, symbol: &Symbol, place: &Place, file: &Path, near_rule_area: bool) {
         let here = symbol.instances.get(&place.id_path);
         let old_style = || {
             self.root_instances
@@ -368,10 +439,16 @@ impl Walk {
             .cloned()
             .unwrap_or_else(|| (symbol.reference.clone(), symbol.unit));
         let on_sheet = self.designators.entry(place.path.clone()).or_default();
+        let shown = format!("sheet {} ({})", place.shown, file.display());
         if reference.starts_with('#') {
+            if !symbol.is_power {
+                // Only the file's name, so that the warning is the same for a copy.
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                self.hidden_parts
+                    .insert(reference, format!("sheet {} ({name})", place.shown));
+            }
             return;
         }
-        let shown = format!("sheet {} ({})", place.shown, file.display());
         if reference.is_empty() || reference.ends_with('?') {
             self.unnumbered.insert(format!("{reference} on {shown}"));
         }
@@ -379,34 +456,35 @@ impl Walk {
         let ids = self.symbols.entry(place.path.clone()).or_default();
         let ids = ids.entry(reference.clone()).or_default();
         ids.insert(symbol.uuid.clone());
-        self.symbol_variants(symbol, place, &reference);
+        let variants = self.symbol_variants(symbol, place);
+        self.variants.extend(variants.keys().cloned());
+        let record = Unit {
+            fields: symbol.fields.clone(),
+            settings: place.base.and(symbol.base),
+            symbol: symbol.library.clone(),
+            variants,
+            sheet: place.path.clone(),
+            near_rule_area,
+        };
+        let units = self.units.entry(reference.clone()).or_default();
+        units.insert(unit, record);
         let placed = self.placed.entry(reference).or_default();
-        placed.push((symbol.library.clone(), unit, shown));
+        placed.push((unit, shown));
     }
 
-    fn symbol_variants(&mut self, symbol: &Symbol, place: &Place, reference: &str) {
+    fn symbol_variants(&self, symbol: &Symbol, place: &Place) -> BTreeMap<String, UnitVariant> {
         let own = symbol.variants.get(&place.id_path);
-        let names: BTreeSet<&String> = own
-            .into_iter()
-            .flat_map(BTreeMap::keys)
+        let names = own.into_iter().flat_map(BTreeMap::keys);
+        names
             .chain(place.variants.keys())
-            .collect();
-        let base = place.base.and(symbol.base);
-        for name in names {
-            let above = place.variants.get(name).copied().unwrap_or(place.base);
-            let own = own.and_then(|v| v.get(name));
-            let now = above.and(own.map_or(symbol.base, |v| v.settings));
-            self.variants.insert(name.clone());
-            if now.fitted != base.fitted || own.is_some_and(|v| v.changes_a_field) {
-                let changed = self.changed_in_variants.entry(name.clone()).or_default();
-                changed.insert(reference.into());
-            }
-            if now.on_board != base.on_board {
-                let parts = self.on_board_in_variants.entry(name.clone()).or_default();
-                // If the units of one part disagree, the part is off the board.
-                *parts.entry(reference.into()).or_insert(true) &= now.on_board;
-            }
-        }
+            .map(|name| {
+                let above = place.variants.get(name).copied().unwrap_or(place.base);
+                let own = own.and_then(|v| v.get(name));
+                let settings = above.and(own.map_or(symbol.base, |v| v.settings));
+                let fields = own.map(|v| v.fields.clone()).unwrap_or_default();
+                (name.clone(), UnitVariant { fields, settings })
+            })
+            .collect()
     }
 
     fn finish(self) -> Result<SheetTree, ConvertError> {
@@ -418,23 +496,11 @@ impl Walk {
                 list.join(", ")
             ));
         }
-        let mut warnings = Vec::new();
         let mut duplicates = Vec::new();
         for (reference, symbols) in &self.placed {
-            let units: BTreeSet<u64> = symbols.iter().map(|(_, unit, _)| *unit).collect();
-            let libraries: BTreeSet<&String> = symbols.iter().map(|(lib, ..)| lib).collect();
-            if libraries.len() > 1 {
-                // KiCad joins them into one part and gives the fields of one symbol.
-                let libraries: Vec<&str> = libraries.into_iter().map(String::as_str).collect();
-                let text = format!(
-                    "the units of {reference} come from different library symbols ({}); \
-                     only the fields of one of them are compared",
-                    libraries.join(", ")
-                );
-                warnings.push(Warning::new(WarningKind::MixedSymbols, reference, text));
-            }
+            let units: BTreeSet<u64> = symbols.iter().map(|(unit, _)| *unit).collect();
             if units.len() < symbols.len() {
-                let sheets: BTreeSet<&str> = symbols.iter().map(|(.., s)| s.as_str()).collect();
+                let sheets: BTreeSet<&str> = symbols.iter().map(|(_, s)| s.as_str()).collect();
                 let sheets: Vec<&str> = sheets.into_iter().collect();
                 duplicates.push(format!("{reference} on {}", sheets.join(" and ")));
             }
@@ -464,9 +530,13 @@ impl Walk {
             format_version: self.read.values().map(|f| f.version).max().unwrap_or(0),
             saved_by,
             variants: self.variants,
-            changed_in_variants: self.changed_in_variants,
-            on_board_in_variants: self.on_board_in_variants,
-            warnings,
+            units: self.units,
+            hidden_parts: self.hidden_parts,
+            labels: self
+                .read
+                .values()
+                .flat_map(|f| f.labels.iter().cloned())
+                .collect(),
         })
     }
 }
@@ -479,6 +549,8 @@ struct SheetFile {
     symbols: Vec<Symbol>,
     subs: Vec<Sub>,
     root_instances: BTreeMap<String, (String, u64)>,
+    labels: BTreeSet<String>,
+    has_rule_area: bool,
 }
 
 struct Symbol {
@@ -491,13 +563,10 @@ struct Symbol {
     /// Designator and unit by sheet path, with the root's id.
     instances: BTreeMap<String, (String, u64)>,
     base: Settings,
+    fields: BTreeMap<String, String>,
+    is_power: bool,
     /// By sheet path, then variant name.
-    variants: BTreeMap<String, BTreeMap<String, SymbolVariant>>,
-}
-
-struct SymbolVariant {
-    settings: Settings,
-    changes_a_field: bool,
+    variants: BTreeMap<String, BTreeMap<String, UnitVariant>>,
 }
 
 struct Sub {
@@ -517,6 +586,11 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
             "is from KiCad 5 or earlier; open and save it in a newer KiCad first",
         ));
     }
+    if bytes.starts_with(b"\xef\xbb\xbf") {
+        return Err(wrong(
+            "starts with a byte order mark, which KiCad does not accept; save it as UTF-8 without one",
+        ));
+    }
     let root =
         parse_tree(&bytes, Limits::default()).map_err(|e| wrong(&format!("can't be read: {e}")))?;
     if head(&root) != Some("kicad_sch") {
@@ -530,7 +604,14 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
         symbols: vec![],
         subs: vec![],
         root_instances: BTreeMap::new(),
+        labels: BTreeSet::new(),
+        has_rule_area: false,
     };
+    let libraries = lists(&root, "lib_symbols").flat_map(|n| lists(n, "symbol"));
+    let power: BTreeSet<&str> = libraries
+        .filter(|n| is_power_symbol(n))
+        .filter_map(|n| n.as_list()?.get(1)?.text())
+        .collect();
     for node in root.as_list().unwrap_or_default() {
         match head(node) {
             Some("symbol") => {
@@ -542,24 +623,38 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
                     let Some((path, reference)) = instance(place) else {
                         continue;
                     };
-                    let here = named_variants(place, |v| SymbolVariant {
+                    let here = named_variants(place, |v| UnitVariant {
                         settings: base.changed_by(v),
-                        changes_a_field: lists(v, "field").any(|field| {
-                            let (name, text) = (value(field, "name"), value(field, "value"));
-                            let base = name.and_then(|name| property(node, name));
-                            base.unwrap_or_default() != text.unwrap_or_default()
-                        }),
+                        fields: lists(v, "field")
+                            .filter_map(|field| {
+                                let text = value(field, "value").unwrap_or_default();
+                                Some((value(field, "name")?.into(), text.into()))
+                            })
+                            .collect(),
                     });
                     variants.insert(path.clone(), here);
                     instances.insert(path, reference);
                 }
+                let library = value(node, "lib_id").unwrap_or_default();
+                // A symbol edited in this schematic has a library entry of its own.
+                let entry = value(node, "lib_name").unwrap_or(library);
+                let is_power = power.contains(entry);
+                let fields: BTreeMap<String, String> = properties(node)
+                    .filter(|(name, _)| *name != "Reference")
+                    .map(|(name, text)| (name.into(), text.into()))
+                    .collect();
+                if is_power {
+                    file.labels.extend(fields.get("Value").cloned());
+                }
                 file.symbols.push(Symbol {
                     uuid: uuid.into(),
-                    library: value(node, "lib_id").unwrap_or_default().into(),
+                    library: library.into(),
                     reference: property(node, "Reference").unwrap_or_default().into(),
                     unit: number(node, "unit").unwrap_or(1),
                     instances,
                     base,
+                    fields,
+                    is_power,
                     variants,
                 });
             }
@@ -584,6 +679,13 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
                     variants,
                 });
             }
+            Some("label" | "global_label" | "hierarchical_label") => {
+                let text = node.as_list().and_then(|n| n.get(1)?.text());
+                file.labels.extend(text.map(String::from));
+            }
+            Some("rule_area") => {
+                file.has_rule_area |= Settings::read(node) != Settings::default();
+            }
             Some("symbol_instances") => {
                 file.root_instances = lists(node, "path").filter_map(instance).collect();
             }
@@ -591,6 +693,18 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
         }
     }
     Ok(file)
+}
+
+/// A symbol that names a net and is no part. Older libraries have such symbols
+/// without the mark: a single pin that takes or gives power.
+fn is_power_symbol(library: &Node) -> bool {
+    let units = lists(library, "symbol");
+    let mut pins = units.flat_map(|unit| lists(unit, "pin"));
+    let single = match (pins.next(), pins.next()) {
+        (Some(pin), None) => pin.as_list().and_then(|p| p.get(1)?.as_atom()),
+        _ => None,
+    };
+    lists(library, "power").next().is_some() || matches!(single, Some("power_in" | "power_out"))
 }
 
 /// The records of where a symbol or sheet is used:
@@ -638,11 +752,18 @@ fn number(node: &Node, name: &str) -> Option<u64> {
 
 /// `b` from `(property "name" "b" ...)` directly inside `node`.
 fn property<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
-    let mut texts = lists(node, "property").filter_map(|p| {
+    let mut found = properties(node).filter(|(n, _)| *n == name);
+    found.next().map(|(_, text)| text)
+}
+
+/// The name and text of every property. `(property private "name" "text")` is one
+/// that KiCad leaves out of its netlist.
+fn properties(node: &Node) -> impl Iterator<Item = (&str, &str)> {
+    lists(node, "property").filter_map(|p| {
         let p = p.as_list()?;
-        Some((p.get(1)?.text()?, p.get(2)?.text()?))
-    });
-    texts.find(|(n, _)| *n == name).map(|(_, text)| text)
+        let first = 1 + usize::from(p.get(1)?.as_atom() == Some("private"));
+        Some((p.get(first)?.text()?, p.get(first + 1)?.text()?))
+    })
 }
 
 #[cfg(test)]
@@ -690,6 +811,13 @@ mod tests {
                     (lib_symbols (symbol "x")) {symbols} {subs})"#
                 ),
             )
+        }
+
+        /// Makes the library symbol of every test symbol a power symbol.
+        fn power_library(&self) {
+            let text = fs::read_to_string(self.path("main.kicad_sch")).unwrap();
+            let text = text.replace(r#"(symbol "x")"#, r#"(symbol "L:R" (power))"#);
+            self.write("main.kicad_sch", &text);
         }
 
         fn read(&self) -> Result<SheetTree, ConvertError> {
@@ -898,11 +1026,8 @@ mod tests {
         // KiCad takes units from different symbols too, as one of its demos has.
         let other = symbol("t", 2, &[(&place, "R1")]).replace("L:R", "L:C");
         d.sheet("x.kicad_sch", &[], &other);
-        let warnings = d.read().unwrap().warnings;
-        assert!(
-            warnings[0].text.contains("R1") && warnings[0].text.contains("L:C, L:R"),
-            "{warnings:?}"
-        );
+        let units = &d.read().unwrap().units["R1"];
+        assert_eq!((&*units[&1].symbol, &*units[&2].symbol), ("L:R", "L:C"));
     }
 
     #[test]
@@ -918,7 +1043,24 @@ mod tests {
         let d = Design::new();
         let power = symbol("s", 1, &[(ROOT, "#PWR01")]);
         d.sheet("main.kicad_sch", &[], &power.repeat(2));
-        assert!(d.read().unwrap().designators["/"].is_empty());
+        d.power_library();
+        let t = d.read().unwrap();
+        assert!(t.designators["/"].is_empty() && t.hidden_parts.is_empty());
+        // Old power symbols have one power pin and no mark.
+        let old = |pins: &str| {
+            d.sheet("main.kicad_sch", &[], &power);
+            let text = fs::read_to_string(d.path("main.kicad_sch")).unwrap();
+            let library = format!(r#"(symbol "L:R" (symbol "R_1_1" {pins}))"#);
+            d.write("main.kicad_sch", &text.replace(r#"(symbol "x")"#, &library));
+            d.read().unwrap().hidden_parts.len()
+        };
+        assert_eq!(old("(pin power_in line)"), 0);
+        assert_eq!(old("(pin passive line)"), 1);
+        assert_eq!(old("(pin power_in line) (pin power_in line)"), 1);
+        // The number alone does not make a power symbol.
+        d.sheet("main.kicad_sch", &[], &power);
+        let t = d.read().unwrap();
+        assert!(t.hidden_parts["#PWR01"].contains("main.kicad_sch"));
     }
 
     #[test]
@@ -941,28 +1083,35 @@ mod tests {
         assert_eq!(d.read().unwrap().designators["/a/"], names(&["R99"]));
     }
 
-    /// Variant, part, and what `parts` says about it.
-    fn on_board(t: &SheetTree) -> Vec<(&str, &str, bool)> {
-        let parts = t.on_board_in_variants.iter();
-        parts
-            .flat_map(|(v, parts)| parts.iter().map(move |(p, on)| (&**v, &**p, *on)))
-            .collect()
+    /// Variant, part, and the settings that are not what they are in the base.
+    fn variants(t: &SheetTree) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (part, units) in &t.units {
+            for unit in units.values() {
+                for (name, v) in &unit.variants {
+                    let mut what = Vec::new();
+                    if v.settings.fitted != unit.settings.fitted {
+                        what.push(format!("fitted {}", v.settings.fitted));
+                    }
+                    if v.settings.on_board != unit.settings.on_board {
+                        what.push(format!("on board {}", v.settings.on_board));
+                    }
+                    what.extend(v.fields.iter().map(|(f, text)| format!("{f} {text}")));
+                    out.push((name.clone(), format!("{part}: {}", what.join(", "))));
+                }
+            }
+        }
+        out.sort();
+        out
     }
 
     #[test]
     fn variants_are_read_from_the_files() {
         let d = Design::new();
-        let with = |place: &str, variants: &str| {
-            symbol("s", 1, &[(place, "R1")])
-                .replace("(unit 1)))))", &format!("(unit 1) {variants}))))"))
-        };
-        let r = with(
-            ROOT,
-            r#"(variant (name "Value") (field (name "Reference") (value "R1x")))
-            (variant (name "Same") (dnp no) (field (name "Reference") (value "R99")))
-            (variant (name "Off") (on_board no))
-            (variant (name "Dnp") (dnp yes))"#,
-        );
+        let extra = r#"(variant (name "Value") (field (name "Value") (value "2k")))
+            (variant (name "Off") (on_board no)) (variant (name "Dnp") (dnp yes))"#;
+        let r = symbol("s", 1, &[(ROOT, "R1")])
+            .replace("(unit 1)))))", &format!("(unit 1) {extra}))))"));
         assert!(r.contains("Dnp"));
         d.sheet("main.kicad_sch", &[], &r);
         d.write(
@@ -970,13 +1119,13 @@ mod tests {
             r#"{"schematic": {"variants": [{"name": "Unused"}]}}"#,
         );
         let t = d.read().unwrap();
-        assert_eq!(
-            t.variants,
-            names(&["Dnp", "Off", "Same", "Unused", "Value"])
-        );
-        let changed: Vec<_> = t.changed_in_variants.keys().map(String::as_str).collect();
-        assert_eq!(changed, ["Dnp", "Value"]);
-        assert_eq!(on_board(&t), [("Off", "R1", false)]);
+        assert_eq!(t.variants, names(&["Dnp", "Off", "Unused", "Value"]));
+        let expected = [
+            ("Dnp", "R1: fitted false"),
+            ("Off", "R1: on board false"),
+            ("Value", "R1: Value 2k"),
+        ];
+        assert_eq!(variants(&t), expected.map(|(a, b)| (a.into(), b.into())));
     }
 
     #[test]
@@ -1000,12 +1149,81 @@ mod tests {
             &symbol("t", 1, &[(&format!("{ROOT}/a"), "R1")]),
         );
         let t = d.read().unwrap();
-        assert_eq!(t.variants, names(&["NoPsu", "OnBoard"]));
-        assert_eq!(
-            t.changed_in_variants,
-            [("NoPsu".into(), names(&["R1"]))].into()
+        assert!(!t.units["R1"][&1].settings.on_board);
+        let expected = [
+            ("NoPsu", "R1: fitted false"),
+            ("OnBoard", "R1: on board true"),
+        ];
+        assert_eq!(variants(&t), expected.map(|(a, b)| (a.into(), b.into())));
+    }
+
+    #[test]
+    fn every_unit_is_read() {
+        let d = Design::new();
+        let a = symbol("s", 1, &[(ROOT, "U1")]);
+        let b = symbol("t", 2, &[(ROOT, "U1")]).replace(
+            "(property",
+            r#"(dnp yes) (exclude_from_sim yes) (in_bom no) (in_pos_files no)
+            (property private "Note" "x") (property "MPN" "Z") (property"#,
         );
-        assert_eq!(on_board(&t), [("OnBoard", "R1", true)]);
+        d.sheet("main.kicad_sch", &[], &(a + &b));
+        let units = &d.read().unwrap().units["U1"];
+        assert_eq!(units[&1].settings, Settings::default());
+        let b = &units[&2];
+        let on = (
+            b.settings.fitted,
+            b.settings.in_sim,
+            b.settings.in_bom,
+            b.settings.in_pos_files,
+        );
+        assert_eq!(on, (false, false, false, false));
+        assert_eq!((&*b.fields["Note"], &*b.fields["MPN"]), ("x", "Z"));
+        assert!(!b.fields.contains_key("Reference"));
+        assert_eq!(
+            [1, 2, 26, 27, 52, 53].map(unit_letters),
+            ["A", "B", "Z", "AA", "AZ", "BA"]
+        );
+    }
+
+    #[test]
+    fn labels_and_power_names_are_read() {
+        let d = Design::new();
+        let power = symbol("s", 1, &[(ROOT, "#PWR01")])
+            .replace("(property", r#"(property "Value" "VDD") (property"#);
+        let symbols =
+            format!(r#"(label "A") (global_label "Net-(B)") (hierarchical_label "C") {power}"#);
+        d.sheet("main.kicad_sch", &[], &symbols);
+        d.power_library();
+        assert_eq!(
+            d.read().unwrap().labels,
+            names(&["A", "C", "Net-(B)", "VDD"])
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_refused_as_kicad_does() {
+        let d = Design::new();
+        d.sheet("main.kicad_sch", &[], "");
+        let text = fs::read_to_string(d.path("main.kicad_sch")).unwrap();
+        d.write("main.kicad_sch", &format!("\u{feff}{text}"));
+        assert!(d.error().contains("byte order mark"), "{}", d.error());
+    }
+
+    #[test]
+    fn a_sheet_used_from_a_folder_above_is_found() {
+        let d = Design::new();
+        d.sheet("main.kicad_sch", &[("a", "x/y/psu.kicad_sch")], "")
+            .write("main.kicad_pro", "{}");
+        d.sheet("x/y/psu.kicad_sch", &[], "");
+        d.sheet("x/y/other.kicad_sch", &[], "");
+        let found = |name: &str| larger_design(&d.path(name));
+        assert_eq!(found("x/y/psu.kicad_sch"), Some(d.path("main.kicad_sch")));
+        assert_eq!(found("x/y/other.kicad_sch"), None);
+        assert_eq!(found("main.kicad_sch"), None);
+        // It can still be opened. The nearest project ends the search.
+        assert!(schematic_root(&d.path("x/y/psu.kicad_sch")).is_ok());
+        d.write("x/near.kicad_pro", "{}");
+        assert_eq!(found("x/y/psu.kicad_sch"), None);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! Comparing two schematics as circuits.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use etchy_convert::{
-    compare_schematics, find_kicad, load_schematic, not_supported_yet, Cancel, FindOptions,
+    compare_schematics, design_folders, find_kicad, load_schematic, not_supported_yet, Cancel,
+    FindOptions,
 };
 
 pub(crate) use etchy_convert::is_schematic;
@@ -43,17 +44,15 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
         );
     }
 
-    let folder = |file: &Path| -> Result<PathBuf> {
-        let file = std::path::absolute(file)
-            .with_context(|| format!("finding the folder of {}", file.display()))?;
-        Ok(file.parent().unwrap_or(&file).to_path_buf())
-    };
     let kicad = find_kicad(&FindOptions {
         explicit: None,
-        forbidden: vec![folder(&cli.old)?, folder(&cli.new)?],
+        forbidden: [design_folders(&cli.old), design_folders(&cli.new)].concat(),
     })?;
     // Both sides always use the same KiCad.
-    let load = |file: &Path| load_schematic(file, &kicad, &Cancel::default());
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    ctrlc::set_handler(move || stop.cancel()).context("setting up Ctrl+C")?;
+    let load = |file: &Path| load_schematic(file, &kicad, &cancel);
     let (old, new) = both(|| load(&cli.old), || load(&cli.new));
     let old = old.with_context(|| format!("loading old revision {}", cli.old.display()))?;
     let new = new.with_context(|| format!("loading new revision {}", cli.new.display()))?;

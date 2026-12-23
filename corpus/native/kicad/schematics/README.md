@@ -8,8 +8,11 @@ written by hand from the edit and never copied from etchy's output. If it starts
 with `ERROR`, the comparison has to fail with a message containing each of the
 lines below.
 
-`variant` is in KiCad 10's format, because earlier versions have no design
-variants. The rest are in KiCad 9's.
+Three cases are in KiCad 10's format, because they need design variants or its rule
+areas. The rest are in KiCad 9's.
+
+A second test uses the same schematics: it changes every field and setting of every
+symbol, one at a time, and each change has to be listed.
 
 Run them against a real KiCad 9 or 10:
 

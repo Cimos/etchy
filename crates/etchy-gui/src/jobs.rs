@@ -133,7 +133,13 @@ pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
             )),
         };
     }
-    let how = &req.how;
+    let mut how = req.how;
+    let folders = how
+        .designs
+        .iter()
+        .flat_map(|d| etchy_convert::design_folders(d));
+    how.find.forbidden.extend(folders);
+    let how = &how;
     // Both sides at once. Old is checked first, so when both fail the same
     // error shows every time.
     let (old, new) = std::thread::scope(|s| {
@@ -331,19 +337,18 @@ impl ViewApp {
     ) -> Request {
         // Neither design may bring its own kicad-cli, whichever side is loading.
         let origins = [&old, &new, &self.origin_old, &self.origin_new];
-        let forbidden = origins.into_iter().flatten().filter_map(|o| match o {
-            SourceOrigin::Path(p) => {
-                let full = std::path::absolute(p).ok()?;
-                Some(full.parent()?.to_path_buf())
-            }
-            SourceOrigin::Files(_) => None,
+        let designs = origins.into_iter().flatten().filter_map(|o| match o {
+            SourceOrigin::Path(p) if etchy_convert::is_schematic(p) => Some(p.clone()),
+            _ => None,
         });
         let kicad = self.kicad_path.trim();
         let how = ReadHow {
             find: etchy_convert::FindOptions {
                 explicit: (!kicad.is_empty()).then(|| kicad.into()),
-                forbidden: forbidden.collect(),
+                // Filled in on the job's thread, because it reads the sheets.
+                forbidden: vec![],
             },
+            designs: designs.collect(),
             cancel: etchy_convert::Cancel::default(),
         };
         Request {
@@ -944,6 +949,7 @@ mod tests {
         app.kicad_path = " /opt/kicad-cli ".into();
         let how = app.load_request(None, new).how;
         assert_eq!(how.find.explicit, Some("/opt/kicad-cli".into()));
-        assert_eq!(how.find.forbidden.len(), 2);
+        let designs = ["/b/new/main.kicad_sch", "/b/old/main.kicad_sch"];
+        assert_eq!(how.designs, designs.map(std::path::PathBuf::from));
     }
 }

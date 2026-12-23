@@ -47,16 +47,16 @@ def part(ref, symbol, value, nets, **more):
     """`nets` holds the net on each pin in order; None leaves the pin open with a
     no-connect mark, and False leaves it open with no mark."""
     return dict(ref=ref, symbol=symbol, value=value, nets=nets, key=ref, unit=1,
-                footprint="", fields={}, dnp=False, on_board=True, at=None,
+                footprint="", fields={}, private={}, dnp=False, on_board=True, sim=True, at=None,
                 variants={}, sheet_refs=None) | more
 
 
 def sheet(name, file, parts, sheets=(), **more):
     return dict(name=name, file=file, parts=parts, sheets=list(sheets), key=name,
-                write=True) | more
+                write=True, pin_types={}, areas=[]) | more
 
 
-def write_symbol_library(out):
+def write_symbol_library(out, pin_types):
     out.append("\t(lib_symbols")
     for name, units in SYMBOLS.items():
         out.append(f'\t\t(symbol "test:{name}" (exclude_from_sim no) (in_bom yes) (on_board yes)')
@@ -67,7 +67,7 @@ def write_symbol_library(out):
             out.append(f'\t\t\t(symbol "{name}_{i}_1"')
             for number, pin, x, y in pins:
                 angle = (0 if x < 0 else 180) if x else (270 if y > 0 else 90)
-                out.append(f'\t\t\t\t(pin passive line (at {x} {y} {angle}) (length 1.27)'
+                out.append(f'\t\t\t\t(pin {pin_types.get((name, number), "passive")} line (at {x} {y} {angle}) (length 1.27)'
                            f' (name "{pin}" (effects (font (size 1.27 1.27))))'
                            f' (number "{number}" (effects (font (size 1.27 1.27)))))')
             out.append("\t\t\t)")
@@ -79,12 +79,14 @@ def write_part(out, p, project, paths, spot):
     x, y = p["at"] or spot
     key = p["key"] if p["unit"] == 1 else f"{p['key']}#{p['unit']}"
     out.append(f'\t(symbol (lib_id "test:{p["symbol"]}") (at {x} {y} 0) (unit {p["unit"]})')
-    out.append(f'\t\t(exclude_from_sim no) (in_bom yes) (on_board {yes(p["on_board"])}) (dnp {yes(p["dnp"])})')
+    out.append(f'\t\t(exclude_from_sim {yes(not p["sim"])}) (in_bom yes) (on_board {yes(p["on_board"])}) (dnp {yes(p["dnp"])})')
     out.append(f'\t\t(uuid "{uid("part " + key)}")')
     fields = {"Reference": p["ref"], "Value": p["value"], "Footprint": p["footprint"],
               "Datasheet": "", "Description": ""} | p["fields"]
     for name, value in fields.items():
         out.append(f'\t\t(property {text(name)} {text(value)} (at {x} {y} 0) (effects (font (size 1.27 1.27))))')
+    for name, value in p["private"].items():
+        out.append(f'\t\t(property private {text(name)} {text(value)} (at {x} {y} 0) (effects (font (size 1.27 1.27))))')
     out.append(f'\t\t(instances (project {text(project)}')
     for path in paths:
         ref = (p["sheet_refs"] or {}).get(path, p["ref"])
@@ -113,9 +115,14 @@ def write_sheet(folder, sh, project, root, paths, version, seen):
     """`paths` are all the places this file is used."""
     out = [f'(kicad_sch (version {version[0]}) (generator "eeschema") (generator_version "{version[1]}")',
            f'\t(uuid "{root if len(paths[0]) == 37 else uid("file " + sh["file"])}")', '\t(paper "A4")']
-    write_symbol_library(out)
+    write_symbol_library(out, sh["pin_types"])
     for i, p in enumerate(sh["parts"]):
         write_part(out, p, project, paths, (50.8 + 38.1 * (i % 5), 50.8 + 25.4 * (i // 5)))
+    for i, (x1, y1, x2, y2) in enumerate(sh["areas"]):
+        corners = " ".join(f"(xy {x} {y})" for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2), (x1, y1)))
+        out.append('\t(rule_area (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp yes)')
+        out.append(f'\t\t(polyline (pts {corners}) (stroke (width 0) (type solid)) (fill (type none))'
+                   f' (uuid "{uid(f"area {i}")}")))')
     children = {}
     for i, child in enumerate(sh["sheets"]):
         x, y = 50.8 + 38.1 * i, 152.4
@@ -334,6 +341,85 @@ def _(d):
     d["sheets"][0]["parts"][0]["nets"][1] = "SCK"
 
 
+def with_equal_units():
+    root = with_two_units()
+    same = dict(footprint="lib:SO8", fields={"MPN": "A1"})
+    find(root, "U5").update(same)
+    root["sheets"][0]["parts"][0].update(copy.deepcopy(same))
+    return root
+
+
+@case("unit-fields", with_equal_units)
+def _(d):
+    # Only the second unit changes. KiCad's netlist gives the first one's fields.
+    d["sheets"][0]["parts"][0].update(value="LM2903", footprint="lib:DIP8", fields={"MPN": "B2"},
+                                      dnp=True, on_board=False)
+
+
+@case("no-simulation")
+def _(d):
+    find(d, "R1")["sim"] = False
+
+
+def with_private_field():
+    root = base()
+    find(root, "R1")["private"] = {"Note": "checked"}
+    return root
+
+
+@case("private-field", with_private_field)
+def _(d):
+    find(d, "R1")["private"]["Note"] = "not checked"
+
+
+def with_hidden_part():
+    root = base()
+    root["parts"].append(part("#X1", "R", "1M", ["INT", "GND"]))
+    return root
+
+
+@case("number-sign", with_hidden_part)
+def _(d):
+    # KiCad leaves out a part with this number, whatever symbol it is.
+    find(d, "#X1")["value"] = "2M"
+
+
+def with_made_up_looking_label():
+    root = base()
+    for p in root["parts"]:
+        p["nets"] = ["Net-(A)" if n == "SCK_MCU" else n for n in p["nets"]]
+    return root
+
+
+@case("label-like-made-up", with_made_up_looking_label)
+def _(d):
+    for p in d["parts"]:
+        p["nets"] = ["Net-(B)" if n == "Net-(A)" else n for n in p["nets"]]
+
+
+def with_file_path():
+    root = base()
+    find(root, "R1")["fields"] = {"Source": "${FILEPATH}"}
+    return root
+
+
+@case("file-path", with_file_path)
+def _(d):
+    # Nothing changes. KiCad fills in the path of the copy it reads.
+    pass
+
+
+@case("pin-type")
+def _(d):
+    d["pin_types"][("IMU", "3")] = "input"
+
+
+@case("space-at-end")
+def _(d):
+    # KiCad 10 drops the space in its netlist.
+    find(d, "R2")["value"] = "33R "
+
+
 def with_variants():
     root = base()
     find(root, "R1")["variants"] = {"Lite": {"dnp": True}, "Pro": {"Value": "4k7"}}
@@ -351,6 +437,27 @@ def _(d):
     find(d, "R3")["variants"]["Lite"] = {"Value": "3k3"}
     find(d, "C1")["variants"]["Pro"] = {"dnp": True}
     find(d, "R2")["variants"]["Pro"] = {"on_board": False}
+
+
+def with_unit_variants():
+    root = base()
+    lite = {"Lite": {"Value": "LM1"}}
+    root["parts"] += [part("U5", "DUAL", "LM393", ["OUTA", "INT"], variants=lite),
+                      part("U5", "DUAL", "LM393", ["OUTB", "INT"], unit=2, variants=copy.deepcopy(lite))]
+    return root
+
+
+@case("unit-variant", with_unit_variants, version=V10["version"], variants=["Lite", "Solo"])
+def _(d):
+    # Only the second unit changes: another value in Lite, and not fitted in Solo.
+    second = d["parts"][-1]
+    second["variants"] = {"Lite": {"Value": "LM2"}, "Solo": {"dnp": True}}
+
+
+@case("unit-in-rule-area", with_two_units, version=V10["version"])
+def _(d):
+    # An area on the second sheet leaves out the second unit of U5.
+    d["sheets"][0]["areas"].append((40.64, 40.64, 60.96, 60.96))
 
 
 def main():

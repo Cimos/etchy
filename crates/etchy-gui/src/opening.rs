@@ -870,8 +870,10 @@ pub(crate) fn picked_input(file: &std::path::Path) -> std::path::PathBuf {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("pdf"))
         || etchy_convert::is_schematic(file)
-        // Opened itself, it says why it can't be opened yet.
-        || etchy_convert::not_supported_yet(file).is_some();
+        // Opened itself, it says why it can't be opened yet. A board opens the
+        // folder it is in like any other file, for the Gerbers beside it.
+        || (etchy_convert::not_supported_yet(file).is_some()
+            && !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb")));
     match file.parent() {
         Some(dir) if !whole => dir.to_path_buf(),
         _ => file.to_path_buf(),
@@ -899,6 +901,9 @@ mod tests {
             let path = std::path::Path::new("/b/revA").join(name);
             assert_eq!(picked_input(&path), path);
         }
+        // The Gerbers are often beside the board file.
+        let board = std::path::Path::new("/b/revA/main.kicad_pcb");
+        assert_eq!(picked_input(board), std::path::Path::new("/b/revA"));
         let label = |p: &str| input_label(std::path::Path::new(p));
         assert_eq!(label("/b/revA/main.kicad_sch"), "revA/main.kicad_sch");
         assert_eq!(label("/b/revA"), "revA");

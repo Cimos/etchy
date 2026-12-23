@@ -4,9 +4,12 @@
 //! - `version 10.0.5`: what `version` prints
 //! - `print TEXT`, `complain TEXT`: written to output and to error output
 //! - `flood N`: writes N bytes to both
+//! - `start PROGRAM`: runs another program and waits for it, as a script would
 //! - `sleep SECONDS`, `exit CODE`
 //! - `copy FILE`: writes FILE's content to the path after `--output`
 //! - `copy-beside NAME`: the same, for the file NAME beside the input
+//! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
+//!   INPUT and its folder in place of FOLDER
 //! - `record FILE`: writes the arguments and the current folder to FILE
 //! - `litter FILE`: writes FILE beside the input, as KiCad does
 
@@ -39,6 +42,10 @@ fn main() {
                 std::io::stdout().write_all(&block).expect("output");
             }
             "sleep" => thread::sleep(Duration::from_secs(value.parse().expect("seconds"))),
+            "start" => {
+                let status = process::Command::new(value).arg("run").status();
+                status.expect("start the program");
+            }
             "exit" => process::exit(value.parse().expect("a code")),
             "copy" | "copy-beside" => {
                 let at = args.iter().position(|a| a == "--output");
@@ -49,6 +56,15 @@ fn main() {
                     _ => input.with_file_name(value),
                 };
                 fs::copy(from, to).expect("copy the output");
+            }
+            "copy-filled" => {
+                let at = args.iter().position(|a| a == "--output");
+                let to = &args[at.expect("--output is given") + 1];
+                let input = Path::new(args.last().expect("an input"));
+                let folder = input.parent().expect("a folder").display().to_string();
+                let text = fs::read_to_string(value).expect("the netlist");
+                let text = text.replace("INPUT", &input.display().to_string());
+                fs::write(to, text.replace("FOLDER", &folder)).expect("write the output");
             }
             "record" => {
                 let folder = env::current_dir().expect("current folder");

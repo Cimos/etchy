@@ -17,8 +17,12 @@ pub enum WarningKind {
     PinOnSeveralNets,
     /// A net is named as unconnected but has several pins.
     UnconnectedNetWithPins,
-    /// The units of one part come from different library symbols.
-    MixedSymbols,
+    /// The units of one part have different fields or settings.
+    UnitsDisagree,
+    /// Something is in the design that is not in the comparison.
+    NotCompared,
+    /// The file is a sheet of a larger schematic.
+    PartOfLargerSchematic,
     /// Something the design tool itself said.
     ToolMessage,
 }
@@ -60,10 +64,12 @@ pub fn grouped(warnings: &[Warning]) -> Vec<String> {
             WarningKind::UnconnectedNetWithPins => {
                 "nets are named as unconnected but have several pins"
             }
-            WarningKind::MixedSymbols => {
-                "parts have units from different library symbols, \
-                 and only the fields of one are compared"
+            WarningKind::UnitsDisagree => {
+                "parts have units that do not agree on their fields or settings, \
+                 and each unit is compared"
             }
+            WarningKind::NotCompared => "parts or units are not fully compared",
+            WarningKind::PartOfLargerSchematic => "files belong to a larger schematic",
             WarningKind::ToolMessage => "messages from the design tool",
         };
         let names: Vec<&str> = all

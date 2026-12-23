@@ -64,7 +64,12 @@ fn outcome(tool: &Tool, case: &Path) -> Result<String, String> {
     let read_with = format!("Read with KiCad {}\n", tool.version);
     let text = report.summary();
     assert!(text.contains(&read_with), "{text}");
-    Ok(text.replace(&read_with, ""))
+    // KiCad 9 says this when the units of one part differ, and KiCad 10 does not.
+    let units = "KiCad: Warning: schematic has annotation errors";
+    let lines = text
+        .lines()
+        .filter(|l| !l.contains(units) && **l != *read_with.trim_end());
+    Ok(lines.map(|l| format!("{l}\n")).collect())
 }
 
 #[test]
@@ -80,8 +85,9 @@ fn every_fixture_gives_the_expected_list() {
         };
         cases += 1;
         let mut expected = expected.replace("\r\n", "\n");
-        if case.ends_with("variant") && !has_variants(&tool) {
-            // This one can only be saved by KiCad 10.
+        let text = fs::read_to_string(case.join("new/main.kicad_sch")).unwrap();
+        if text.contains("(generator_version \"10.0\")") && !has_variants(&tool) {
+            // KiCad 9 can't open a file from KiCad 10.
             expected = "ERROR\nwas saved by KiCad 10.0\n".into();
         }
         let got = outcome(&tool, &case);
@@ -95,20 +101,251 @@ fn every_fixture_gives_the_expected_list() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
-    assert_eq!(cases, 19);
+    assert_eq!(cases, 29);
     // KiCad writes beside what it opens, so this shows it only saw the copy.
     assert!(contents(&corpus()) == before, "the fixtures were changed");
 }
 
-/// Runs KiCad on a copy of a fixture, without any of etchy's checks.
-fn raw(tool: &Tool, case: &str, more: &[&str]) -> (Output, tempfile::TempDir) {
+/// A symbol in a fixture: its text, and where that is in the file.
+struct Symbol {
+    part: String,
+    start: usize,
+    text: String,
+}
+
+/// The symbols of a sheet, as `make_fixtures.py` lays them out.
+fn symbols(sheet: &str) -> Vec<Symbol> {
+    let mut found = Vec::new();
+    for (start, _) in sheet.match_indices("\t(symbol (lib_id") {
+        let length = sheet[start..].find("\n\t)").unwrap() + 3;
+        let text = &sheet[start..start + length];
+        let part = text.split("(reference \"").nth(1).unwrap();
+        found.push(Symbol {
+            part: part.split('"').next().unwrap().to_string(),
+            start,
+            text: text.to_string(),
+        });
+    }
+    found
+}
+
+/// Every way to change one field or switch of a symbol, with a name for it.
+fn edits(symbol: &str, kicad_10: bool) -> Vec<(String, String)> {
+    let mut edits = Vec::new();
+    // Each property, the ones KiCad always has and the user's.
+    for (at, _) in symbol.match_indices("(property ") {
+        let line = &symbol[at..at + symbol[at..].find('\n').unwrap()];
+        let mut quoted = line.split('"');
+        let (name, value) = (quoted.nth(1).unwrap(), quoted.nth(1).unwrap());
+        if name == "Reference" {
+            continue; // See `what_an_edit_does_not_change`.
+        }
+        for new in [format!("{value}x"), format!("{value} ")] {
+            let line_now = line.replacen(&format!("\"{value}\" (at"), &format!("\"{new}\" (at"), 1);
+            assert_ne!(line, line_now);
+            let now = format!("{}{line_now}{}", &symbol[..at], &symbol[at + line.len()..]);
+            edits.push((format!("{name} to {new:?}"), now));
+        }
+        if !["Value", "Footprint", "Datasheet", "Description"].contains(&name) {
+            let now = symbol.replacen(&format!("{line}\n"), "", 1);
+            edits.push((format!("without {name}"), now));
+        }
+    }
+    let first = symbol.find("(property ").unwrap();
+    for kind in ["", "private "] {
+        let field = format!("(property {kind}\"Extra\" \"1\" (at 0 0 0))\n\t\t");
+        let now = format!("{}{field}{}", &symbol[..first], &symbol[first..]);
+        edits.push((format!("a new {kind}field"), now));
+    }
+    // Each switch of the symbol itself, which come before the first property.
+    for switch in ["exclude_from_sim", "in_bom", "on_board", "dnp"] {
+        let (yes, no) = (format!("({switch} yes)"), format!("({switch} no)"));
+        let (head, rest) = symbol.split_at(first);
+        let now = if head.contains(&yes) {
+            head.replacen(&yes, &no, 1)
+        } else {
+            head.replacen(&no, &yes, 1)
+        };
+        assert_ne!(head, now);
+        edits.push((switch.into(), now + rest));
+    }
+    if kicad_10 {
+        let now = symbol.replacen("(in_bom", "(in_pos_files no) (in_bom", 1);
+        edits.push(("in_pos_files".into(), now));
+        // What a variant says, added to those that are there.
+        let settings = [
+            "(dnp yes)",
+            "(exclude_from_sim yes)",
+            "(in_bom no)",
+            "(on_board no)",
+            "(in_pos_files no)",
+            "(field (name \"Value\") (value \"other\"))",
+            "(field (name \"Extra\") (value \"other\"))",
+        ];
+        for setting in settings {
+            let at = symbol.find("(reference ").unwrap();
+            let at = at + symbol[at..].find('\n').unwrap();
+            let variant = format!(" (variant (name \"Added\") {setting})");
+            let now = format!("{}{variant}{}", &symbol[..at], &symbol[at..]);
+            edits.push((format!("variant with {setting}"), now));
+        }
+        for (at, _) in symbol.match_indices("(variant ") {
+            let line = &symbol[at..at + symbol[at..].find('\n').unwrap()];
+            edits.push((format!("without {line}"), symbol.replacen(line, "", 1)));
+        }
+    }
+    let library = symbol.split('"').nth(1).unwrap();
+    let now = symbol.replacen(library, &library.replace("test:", "other:"), 1);
+    edits.push(("another library symbol".into(), now));
+    edits
+}
+
+/// Edits each field and each switch of each symbol in the fixtures, one at a time.
+/// Every edit has to be listed, on the part it was made to.
+#[test]
+fn no_edit_to_a_symbol_goes_unlisted() {
+    let Some(tool) = kicad() else { return };
+    let mut seen = BTreeSet::new();
+    let mut work = Vec::new();
+    for entry in fs::read_dir(corpus()).unwrap() {
+        let old = entry.unwrap().path().join("old");
+        let Ok(main) = fs::read_to_string(old.join("main.kicad_sch")) else {
+            continue;
+        };
+        let kicad_10 = main.contains("(generator_version \"10.0\")");
+        if kicad_10 && !has_variants(&tool) {
+            continue;
+        }
+        for sheet in contents(&old).into_keys() {
+            if sheet.extension() != Some(OsStr::new("kicad_sch")) {
+                continue;
+            }
+            let text = fs::read_to_string(&sheet).unwrap().replace("\r\n", "\n");
+            for symbol in symbols(&text) {
+                // Many cases start from the same symbols. A part with two units is
+                // done in each case, since what the other unit has matters.
+                let twice = symbol.part.starts_with('U') && text.contains("DUAL\") (at");
+                let key = (kicad_10, symbol.text.clone(), twice.then(|| old.clone()));
+                // KiCad leaves this one out, and etchy says so.
+                if symbol.part.starts_with('#') || !seen.insert(key) {
+                    continue;
+                }
+                let path = sheet.strip_prefix(&old).unwrap().to_path_buf();
+                for (what, now) in edits(&symbol.text, kicad_10) {
+                    let end = symbol.start + symbol.text.len();
+                    let edited = format!("{}{now}{}", &text[..symbol.start], &text[end..]);
+                    // The other library has the same symbols.
+                    let library = text.find("\t(lib_symbols").unwrap();
+                    let library_end = library + text[library..].find("\n\t)").unwrap();
+                    let symbols = &text[library + "\t(lib_symbols".len()..library_end];
+                    let other = symbols.replace("(symbol \"test:", "(symbol \"other:");
+                    let edited = edited.replacen(symbols, &format!("{symbols}{other}"), 1);
+                    work.push((old.clone(), path.clone(), symbol.part.clone(), what, edited));
+                }
+            }
+        }
+    }
+    eprintln!("{} edits", work.len());
+    assert!(work.len() > 300, "{}", work.len());
+
+    let load = |file: &Path| load_schematic(file, &tool, &Cancel::default());
+    let designs: BTreeSet<PathBuf> = work.iter().map(|w| w.0.clone()).collect();
+    let before: BTreeMap<PathBuf, _> = designs
+        .into_iter()
+        .map(|d| (d.clone(), load(&d.join("main.kicad_sch")).unwrap()))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong = std::sync::Mutex::new(Vec::new());
+    let one = || {
+        while let Some((old, path, part, what, edited)) =
+            work.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            let folder = copy_of(old);
+            fs::write(folder.path().join(path), edited).unwrap();
+            let result = load(&folder.path().join("main.kicad_sch"))
+                .and_then(|new| compare_schematics(&before[old], &new));
+            let case = format!("{} {part}: {what}", old.display());
+            let problem = match result {
+                Err(e) => format!("{case}: {e}"),
+                Ok(r) if !r.any_changes() => format!("{case}: not listed"),
+                Ok(r) if !r.summary().contains(part.as_str()) => format!("{case}: on another part"),
+                Ok(_) => continue,
+            };
+            wrong.lock().unwrap().push(problem);
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism()
+            .map_or(4, usize::from)
+            .min(8)
+        {
+            s.spawn(one);
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(
+        wrong.is_empty(),
+        "{} edits:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The exceptions, which docs/TRUST.md lists. Each of these really does not change
+/// the circuit that KiCad reads.
+#[test]
+fn what_an_edit_does_not_change() {
+    let Some(tool) = kicad() else { return };
+    let old = corpus().join("value/old");
+    let load = |file: &Path| load_schematic(file, &tool, &Cancel::default()).unwrap();
+    let before = load(&old.join("main.kicad_sch"));
+    type Edit = fn(&str) -> String;
+    let edits: [(&str, Edit); 3] = [
+        // The number is kept for each place a sheet is used. This is a copy of the
+        // last one shown.
+        ("the shown number", |s| {
+            s.replacen("\"Reference\" \"R1\"", "\"Reference\" \"R9\"", 1)
+        }),
+        ("a drawn position", |s| {
+            s.replacen(
+                "\"Value\" \"10k\" (at 127.0",
+                "\"Value\" \"10k\" (at 130.0",
+                1,
+            )
+        }),
+        ("an empty field", |s| {
+            s.replacen("\"Datasheet\" \"\"", "\"Datasheet\" \"~\"", 1)
+        }),
+    ];
+    for (what, edit) in edits {
+        let folder = copy_of(&old);
+        let file = folder.path().join("main.kicad_sch");
+        let text = fs::read_to_string(&file).unwrap();
+        let found = symbols(&text);
+        let r1 = &found.iter().find(|s| s.part == "R1").unwrap().text;
+        let now = edit(r1);
+        assert_ne!(*r1, now, "{what}");
+        fs::write(&file, text.replacen(r1, &now, 1)).unwrap();
+        let report = compare_schematics(&before, &load(&file)).unwrap();
+        // KiCad 9 tells `~` from an empty field.
+        let listed = what == "an empty field" && !has_variants(&tool);
+        assert_eq!(report.any_changes(), listed, "{what}: {}", report.summary());
+    }
+}
+
+fn copy_of(source: &Path) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
-    let source = corpus().join(case);
-    for (path, bytes) in contents(&source) {
-        let copy = folder.path().join(path.strip_prefix(&source).unwrap());
+    for (path, bytes) in contents(source) {
+        let copy = folder.path().join(path.strip_prefix(source).unwrap());
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
         fs::write(copy, bytes).unwrap();
     }
+    folder
+}
+
+/// Runs KiCad on a copy of a fixture, without any of etchy's checks.
+fn raw(tool: &Tool, case: &str, more: &[&str]) -> (Output, tempfile::TempDir) {
+    let folder = copy_of(&corpus().join(case));
     let output = folder.path().join("out");
     let input = folder.path().join("main.kicad_sch");
     let mut args = ["sch", "export", "netlist"].map(OsStr::new).to_vec();

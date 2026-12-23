@@ -48,14 +48,42 @@ const LIMITS: Limits = Limits {
 const MAX_DEPTH: usize = 64;
 
 pub fn read_kicad_netlist(xml: &[u8]) -> Result<Netlist, ConvertError> {
-    read_with_limits(xml, &LIMITS)
+    read_with_limits(xml, &LIMITS, &Hints::default())
+}
+
+/// What the sheet files say that the netlist can't.
+#[derive(Default)]
+pub(crate) struct Hints {
+    /// Names that a person gave a net. One of these can look made up.
+    pub labels: BTreeSet<String>,
+    /// Paths in etchy's temporary folder, and what to write in their place. The
+    /// first that fits is used.
+    pub paths: Vec<(String, String)>,
+}
+
+impl Hints {
+    /// `${FILEPATH}` gives the path of the copy that KiCad reads, which is new
+    /// each time.
+    fn plain(&self, text: &str) -> String {
+        let mut text = text.to_string();
+        for (from, to) in &self.paths {
+            if text.contains(from.as_str()) {
+                text = text.replace(from, to);
+            }
+        }
+        text
+    }
+}
+
+pub(crate) fn read_with_hints(xml: &[u8], hints: &Hints) -> Result<Netlist, ConvertError> {
+    read_with_limits(xml, &LIMITS, hints)
 }
 
 fn bad<T>(what: impl Into<String>) -> Result<T, ConvertError> {
     Err(ConvertError::Netlist(what.into()))
 }
 
-fn read_with_limits(xml: &[u8], limits: &Limits) -> Result<Netlist, ConvertError> {
+fn read_with_limits(xml: &[u8], limits: &Limits, hints: &Hints) -> Result<Netlist, ConvertError> {
     if xml.len() > limits.bytes {
         return bad(format!("it is over {} bytes", limits.bytes));
     }
@@ -63,8 +91,8 @@ fn read_with_limits(xml: &[u8], limits: &Limits) -> Result<Netlist, ConvertError
         return bad("it is not UTF-8 text");
     };
     let mut content = Content::default();
-    read_xml(xml, |event| content.take(event, limits))?;
-    content.finish()
+    read_xml(xml, hints, |event| content.take(event, limits))?;
+    content.finish(hints)
 }
 
 /// One element, with where it is and what is in it.
@@ -84,6 +112,7 @@ enum Element<'a> {
 /// Walks the XML, calling `each` at the start and end of every element.
 fn read_xml(
     xml: &str,
+    hints: &Hints,
     mut each: impl FnMut(Element<'_>) -> Result<(), ConvertError>,
 ) -> Result<(), ConvertError> {
     let mut reader = Reader::from_str(xml);
@@ -103,7 +132,7 @@ fn read_xml(
                     return bad("it is not laid out like a netlist");
                 }
                 path.push(String::from_utf8_lossy(start.name().as_ref()).into_owned());
-                attributes.push(read_attributes(&start)?);
+                attributes.push(read_attributes(&start, hints)?);
                 text.clear();
                 each(Element::Open {
                     path: &path,
@@ -116,7 +145,7 @@ fn read_xml(
                 each(Element::Close {
                     path: &path,
                     attributes: &own,
-                    text: &text,
+                    text: &hints.plain(&text),
                 })?;
                 path.pop();
                 text.clear();
@@ -148,7 +177,10 @@ fn read_xml(
     }
 }
 
-fn read_attributes(start: &BytesStart<'_>) -> Result<BTreeMap<String, String>, ConvertError> {
+fn read_attributes(
+    start: &BytesStart<'_>,
+    hints: &Hints,
+) -> Result<BTreeMap<String, String>, ConvertError> {
     let mut out = BTreeMap::new();
     for attribute in start.attributes() {
         let attribute = attribute.or_else(|e| bad(e.to_string()))?;
@@ -156,7 +188,7 @@ fn read_attributes(start: &BytesStart<'_>) -> Result<BTreeMap<String, String>, C
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
             .or_else(|e| bad(e.to_string()))?;
-        out.insert(name, value.into_owned());
+        out.insert(name, hints.plain(&value));
     }
     Ok(out)
 }
@@ -166,8 +198,8 @@ struct Content {
     tool: String,
     sheets: Vec<String>,
     comps: Vec<Comp>,
-    /// Pin names by number, for each library part.
-    libparts: BTreeMap<(String, String), BTreeMap<String, String>>,
+    /// The name and type of each pin by number, for each library part.
+    libparts: BTreeMap<(String, String), BTreeMap<String, (String, String)>>,
     libpart: (String, String),
     nets: Vec<RawNet>,
     pins: usize,
@@ -204,6 +236,8 @@ struct RawNet {
 struct Node {
     pin: Pin,
     function: String,
+    /// Such as `input`, without the note that it has a no-connect mark.
+    electrical: String,
 }
 
 impl Content {
@@ -295,7 +329,8 @@ impl Content {
                 }
                 (["export", "libparts", "libpart", "pins", "pin"], None) => {
                     let pins = self.libparts.entry(self.libpart.clone()).or_default();
-                    pins.insert(need("num")?, need("name")?);
+                    let electrical = attributes.get("type").cloned().unwrap_or_default();
+                    pins.insert(need("num")?, (need("name")?, electrical));
                     self.pins += 1;
                 }
                 (["export", "nets", "net"], None) => self.nets.push(RawNet {
@@ -307,6 +342,10 @@ impl Content {
                     let node = Node {
                         pin: Pin::new(need("ref")?, need("pin")?),
                         function,
+                        electrical: attributes
+                            .get("pintype")
+                            .map(|t| t.trim_end_matches("+no_connect").to_string())
+                            .unwrap_or_default(),
                     };
                     if let Some(net) = self.nets.last_mut() {
                         net.nodes.push(node);
@@ -322,14 +361,16 @@ impl Content {
         Ok(())
     }
 
-    fn finish(self) -> Result<Netlist, ConvertError> {
+    fn finish(self, hints: &Hints) -> Result<Netlist, ConvertError> {
         if self.tool.is_empty() {
             return bad("it does not say which tool wrote it");
         }
         let mut warnings = Vec::new();
         // From KiCad 10 a pin's name here ends in its number: `SCK_3`.
         let numbered = major_version(&self.tool).is_none_or(|v| v >= 10);
-        let mut on_nets: BTreeMap<&str, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
+        /// The names and the types that one pin has on its nets.
+        type Seen<'a> = (BTreeSet<&'a str>, BTreeSet<&'a str>);
+        let mut on_nets: BTreeMap<&str, BTreeMap<&str, Seen>> = BTreeMap::new();
         for node in self.nets.iter().flat_map(|n| &n.nodes) {
             let suffix = format!("_{}", node.pin.number);
             let name = match node.function.strip_suffix(&suffix) {
@@ -337,7 +378,9 @@ impl Content {
                 _ => &node.function,
             };
             let pins = on_nets.entry(&node.pin.part).or_default();
-            pins.entry(&node.pin.number).or_default().insert(name);
+            let (names, types) = pins.entry(&node.pin.number).or_default();
+            names.insert(name);
+            types.insert(&node.electrical);
         }
 
         let mut parts = Vec::new();
@@ -346,18 +389,22 @@ impl Content {
         for comp in &self.comps {
             let library = self.libparts.get(&comp.symbol);
             let named = |number: &String| {
-                let name = library.and_then(|l| l.get(number)).cloned();
-                (number.clone(), name.unwrap_or_default())
+                let pin = library.and_then(|l| l.get(number)).cloned();
+                (number.clone(), pin.unwrap_or_default())
             };
-            let mut pins: BTreeMap<String, String> = match (&comp.pins, library) {
+            let mut pins: BTreeMap<String, (String, String)> = match (&comp.pins, library) {
                 (Some(pins), _) => pins.iter().map(named).collect(),
                 (None, Some(library)) => library.clone(),
                 (None, None) => BTreeMap::new(),
             };
             // The names on the nets are the ones this symbol really has.
-            for (number, names) in on_nets.get(comp.reference.as_str()).into_iter().flatten() {
-                let names: Vec<&str> = names.iter().copied().collect();
-                pins.insert(number.to_string(), names.join(" / "));
+            for (number, seen) in on_nets.get(comp.reference.as_str()).into_iter().flatten() {
+                let join = |s: &BTreeSet<&str>| s.iter().copied().collect::<Vec<_>>().join(" / ");
+                pins.insert(number.to_string(), (join(&seen.0), join(&seen.1)));
+            }
+            let mut fields = comp.all_fields();
+            for (number, (_, electrical)) in &pins {
+                fields.insert(format!("pin {number} type"), electrical.clone());
             }
             for (variant, changes) in comp.all_variants() {
                 let variant = variants.entry(variant).or_default();
@@ -370,8 +417,8 @@ impl Content {
                     .iter()
                     .map(|id| format!("{}{id}", comp.sheet))
                     .collect(),
-                fields: comp.all_fields(),
-                pins,
+                fields,
+                pins: pins.into_iter().map(|(n, (name, _))| (n, name)).collect(),
             });
             parts_per_sheet
                 .entry(comp.sheet.clone())
@@ -385,7 +432,8 @@ impl Content {
             // The name after the sheet path. A slash inside a name is written
             // `{slash}`.
             let own_name = net.name.rsplit('/').next().unwrap_or_default();
-            let unconnected = own_name.starts_with("unconnected-(");
+            let is_label = hints.labels.contains(own_name);
+            let unconnected = own_name.starts_with("unconnected-(") && !is_label;
             if unconnected && pins.len() == 1 {
                 continue;
             }
@@ -403,7 +451,7 @@ impl Content {
             }
             nets.push(Net {
                 name: net.name.clone(),
-                auto_named: unconnected || own_name.starts_with("Net-("),
+                auto_named: unconnected || (own_name.starts_with("Net-(") && !is_label),
                 pins,
             });
         }
@@ -455,7 +503,7 @@ const OWN_FIELDS: [&str; 8] = [
 /// The name a field is stored under. A user's own field called `value` becomes
 /// `value (field)`, one called `value (field)` gets a second ending, and so on,
 /// so two different fields never share a name.
-fn field_name(kicad: &str) -> String {
+pub(crate) fn field_name(kicad: &str) -> String {
     match kicad {
         "Value" => return FIELD_VALUE.into(),
         "Footprint" => return FIELD_FOOTPRINT.into(),
@@ -465,11 +513,23 @@ fn field_name(kicad: &str) -> String {
     while let Some(shorter) = base.strip_suffix(" (field)") {
         base = shorter;
     }
-    if OWN_FIELDS.contains(&base) {
+    // `pin 3 type` and `value (unit B)` are etchy's as well.
+    let of_pin = base.starts_with("pin ") && base.ends_with(" type");
+    if OWN_FIELDS.contains(&base) || of_pin || is_unit_field(base) {
         format!("{kicad} (field)")
     } else {
         kicad.into()
     }
+}
+
+/// Whether a name is one that [`unit_field`] makes.
+pub(crate) fn is_unit_field(name: &str) -> bool {
+    name.ends_with(')') && name.contains(" (unit ")
+}
+
+/// The name for what one unit of a part has, where the units differ.
+pub(crate) fn unit_field(name: &str, unit: &str) -> String {
+    format!("{name} (unit {unit})")
 }
 
 impl Comp {
@@ -627,14 +687,15 @@ mod tests {
         assert_eq!(fields["Datasheet"], "a & b\nc");
         assert_eq!(fields["MPN"], "");
         assert_eq!(fields["exclude from bom"], "yes");
-        assert_eq!(fields.len(), 8, "{fields:?}");
+        assert_eq!(fields.len(), 9, "{fields:?}");
     }
 
     #[test]
     fn a_users_field_never_replaces_etchys() {
         let more = r#"<fields><field name="value">a</field><field name="value (field)">b</field>
 <field name="fitted">c</field><field name="on board">d</field><field name="symbol">e</field>
-<field name="footprint">f</field><field name="notes (field)">g</field></fields>
+<field name="footprint">f</field><field name="notes (field)">g</field>
+<field name="pin 1 type">i</field><field name="value (unit B)">j</field></fields>
 <property name="value" value="a"/><property name="dnp" value="h"/>"#;
         let n = read(&comp("R1", &["1"], more), "");
         let fields = &n.circuit.parts()["R1"].fields;
@@ -651,12 +712,60 @@ mod tests {
             ("footprint", ""),
             ("footprint (field)", "f"),
             ("notes (field)", "g"),
+            ("pin 1 type", ""),
+            ("pin 1 type (field)", "i"),
+            ("value (unit B) (field)", "j"),
             // A user's field called dnp says nothing about fitting the part.
             ("dnp", "h"),
         ] {
             assert_eq!(fields[name], value, "{name}");
         }
-        assert_eq!(fields.len(), 13, "{fields:?}");
+        assert_eq!(fields.len(), 16, "{fields:?}");
+    }
+
+    #[test]
+    fn pin_types_are_fields() {
+        let n = read_kicad_netlist(KICAD_10).unwrap();
+        assert_eq!(n.circuit.parts()["U1"].fields["pin 3 type"], "passive");
+        let xml = netlist(&comp("U1", &["1"], ""), &net("A", &[("U1", "1")]))
+            .replace(r#"pintype="passive""#, r#"pintype="input+no_connect""#);
+        let n = read_kicad_netlist(xml.as_bytes()).unwrap();
+        assert_eq!(n.circuit.parts()["U1"].fields["pin 1 type"], "input");
+    }
+
+    #[test]
+    fn a_label_that_looks_made_up_is_a_name() {
+        let nets = net("/a/Net-(A)", &[("R1", "1")]) + &net("unconnected-(B)", &[("R1", "2")]);
+        let xml = netlist(&comp("R1", &["1", "2"], ""), &nets);
+        let read = |labels: &[&str]| {
+            let hints = Hints {
+                labels: labels.iter().map(|l| l.to_string()).collect(),
+                ..Hints::default()
+            };
+            let n = read_with_hints(xml.as_bytes(), &hints).unwrap();
+            let nets = n.circuit.nets().values();
+            nets.map(|n| (n.name.clone(), n.auto_named))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(&[]), [("/a/Net-(A)".to_string(), true)]);
+        let expected = [("/a/Net-(A)", false), ("unconnected-(B)", false)];
+        assert_eq!(
+            read(&["Net-(A)", "unconnected-(B)"]),
+            expected.map(|(n, auto)| (n.to_string(), auto))
+        );
+    }
+
+    #[test]
+    fn paths_of_the_copy_are_replaced() {
+        let more = r#"<fields><field name="P">see /tmp/etchy-1/design/b/main.kicad_sch</field></fields>
+            <property name="P" value="see /tmp/etchy-1/design/b/main.kicad_sch"/>"#;
+        let xml = netlist(&comp("R1", &["1"], more), "");
+        let hints = Hints {
+            paths: vec![("/tmp/etchy-1/design/b/".into(), "".into())],
+            ..Hints::default()
+        };
+        let n = read_with_hints(xml.as_bytes(), &hints).unwrap();
+        assert_eq!(n.circuit.parts()["R1"].fields["P"], "see main.kicad_sch");
     }
 
     #[test]
@@ -948,10 +1057,10 @@ mod tests {
             "<components>",
             &format!("<components>{}", comp("R1", &["1"], "")),
         );
-        assert!(read_with_limits(two.as_bytes(), &limits).is_err());
+        assert!(read_with_limits(two.as_bytes(), &limits, &Hints::default()).is_err());
         let pins = netlist(&comp("R1", &["1", "2", "3"], ""), "");
-        assert!(read_with_limits(pins.as_bytes(), &limits).is_err());
+        assert!(read_with_limits(pins.as_bytes(), &limits, &Hints::default()).is_err());
         let long = netlist(&comp("R1", &["1"], ""), "") + &" ".repeat(10_000);
-        assert!(read_with_limits(long.as_bytes(), &limits).is_err());
+        assert!(read_with_limits(long.as_bytes(), &limits, &Hints::default()).is_err());
     }
 }

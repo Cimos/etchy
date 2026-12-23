@@ -216,11 +216,14 @@ fn it_runs_in_a_folder_of_its_own() {
     assert!(!folder.exists(), "the folder is removed afterwards");
 }
 
-/// Whether the process that wrote its record is gone. The fake tool holds its
-/// own file open while it runs, and Linux refuses to write to such a file.
-#[cfg(target_os = "linux")]
-fn is_gone(tool: &Tool) -> bool {
-    fs::OpenOptions::new().write(true).open(&tool.path).is_ok()
+/// Whether a program has stopped. Linux and Windows refuse to write to the file of
+/// one that is running. A stopped one may take a moment to let go.
+#[cfg(not(target_os = "macos"))]
+fn is_gone(program: &Path) -> bool {
+    (0..20).any(|_| {
+        thread::sleep(Duration::from_millis(50));
+        fs::OpenOptions::new().write(true).open(program).is_ok()
+    })
 }
 
 #[test]
@@ -233,8 +236,8 @@ fn a_hang_is_stopped() {
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(matches!(e, ConvertError::TimedOut { .. }), "{e}");
     assert!(e.to_string().contains("KiCad"), "{e}");
-    #[cfg(target_os = "linux")]
-    assert!(is_gone(&tool));
+    #[cfg(not(target_os = "macos"))]
+    assert!(is_gone(&tool.path));
 }
 
 #[test]
@@ -252,8 +255,8 @@ fn cancel_stops_it() {
     let e = run(&tool, &[], MINUTE, &cancel).unwrap_err();
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(matches!(e, ConvertError::Cancelled), "{e}");
-    #[cfg(target_os = "linux")]
-    assert!(is_gone(&tool));
+    #[cfg(not(target_os = "macos"))]
+    assert!(is_gone(&tool.path));
 }
 
 #[test]
@@ -264,4 +267,23 @@ fn huge_output_is_capped() {
     let out = run(&tool, &[], MINUTE, &Cancel::default()).unwrap();
     assert!(out.ok);
     assert_eq!((out.stdout.len(), out.stderr.len()), (1_000_000, 1_000_000));
+}
+
+/// A `kicad-cli` that is only a script must not leave the real one running.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn what_the_tool_started_is_stopped_too() {
+    let _one = one_at_a_time();
+    let t = tempfile::tempdir().unwrap();
+    let real = install(&t.path().join("real"), "sleep 100");
+    let tool = tool(
+        &t.path().join("script"),
+        &format!("start {}", real.display()),
+    );
+    let start = Instant::now();
+    let limit = Duration::from_secs(1);
+    let e = run(&tool, &[], limit, &Cancel::default()).unwrap_err();
+    assert!(matches!(e, ConvertError::TimedOut { .. }), "{e}");
+    assert!(is_gone(&real) && is_gone(&tool.path));
+    assert!(start.elapsed() < Duration::from_secs(5));
 }

@@ -273,3 +273,40 @@ fn altium_files_say_not_yet() {
         }
     }
 }
+
+/// Ctrl+C goes to etchy alone, so etchy has to stop KiCad and clean up.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_stops_kicad_and_cleans_up() {
+    use std::time::Duration;
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let plan = "version 10.0.5\nsleep 100\n";
+    fs::write(b.kicad().with_extension("plan"), plan).unwrap();
+    fs::create_dir(b.path("tmp")).unwrap();
+    let folders = || fs::read_dir(b.path("tmp")).unwrap().count();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_etchy"))
+        .current_dir(b.0.path())
+        .args(PAIR)
+        .env("ETCHY_KICAD_CLI", b.kicad())
+        .env("TMPDIR", b.path("tmp"))
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait = |until: &dyn Fn() -> bool| {
+        (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            until()
+        })
+    };
+    // Each side has a folder for its copy and one for KiCad to run in.
+    assert!(wait(&|| folders() == 4));
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    assert_eq!(child.wait().unwrap().code(), Some(2));
+    assert_eq!(folders(), 0);
+    // Linux refuses to write to a program that is still running.
+    let kicad = || fs::OpenOptions::new().write(true).open(b.kicad()).is_ok();
+    assert!(wait(&kicad));
+}

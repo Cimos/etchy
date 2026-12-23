@@ -363,6 +363,10 @@ fn variant_rows(changes: &[VariantChange]) -> Vec<Row> {
                 old,
                 new,
             } => {
+                let base = |text: &Option<String>| match text {
+                    None if field.contains(" (unit ") => "(as the part)".to_string(),
+                    text => base(text),
+                };
                 let text = format!("{} {} -> {}", clean(field), base(old), base(new));
                 match rows.last_mut() {
                     Some(row) if last == Some((variant, designator)) => row.main.push(text),
@@ -572,9 +576,15 @@ impl<'a> Facts<'a> {
                     new,
                     same_value,
                 } => {
+                    // `value (unit B)` belongs with the value.
+                    let (own, unit) = field.split_once(" (unit ").unwrap_or((field, ""));
+                    let shown = |text: &Option<String>| match text {
+                        None if !unit.is_empty() => "(as the part)".into(),
+                        text => shown(text),
+                    };
                     let rank = MAIN_FIELDS
                         .iter()
-                        .position(|f| f == field)
+                        .position(|f| *f == own)
                         .unwrap_or(MAIN_FIELDS.len());
                     let mut text = format!("{} {} -> {}", clean(field), shown(old), shown(new));
                     if *same_value {
@@ -1044,6 +1054,17 @@ Read with KiCad 10.0.5
             "{text}"
         );
         assert!(text.contains("1 part change."), "{text}");
+    }
+
+    #[test]
+    fn a_field_of_one_unit_says_so() {
+        let old = part("U1", "a", "X", 1);
+        let new = with(old.clone(), "value (unit B)", "Y");
+        let new = with(new, "MPN (unit B)", "");
+        let text = report(&circuit(vec![old], &[]), &circuit(vec![new], &[])).summary();
+        let expected = "~ U1         value (unit B) (as the part) -> Y\n             \
+                        MPN (unit B) (as the part) -> (empty)\n";
+        assert!(text.contains(expected), "{text}");
     }
 
     #[test]

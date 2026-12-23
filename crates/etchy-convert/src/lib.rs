@@ -11,10 +11,12 @@ mod kicad;
 mod netlist;
 mod sheets;
 mod tool;
+mod units;
 
 pub use error::ConvertError;
 pub use kicad::{
-    compare_schematics, design_files, is_schematic, load_schematic, not_supported_yet, Schematic,
+    compare_schematics, design_files, design_folders, is_schematic, load_schematic,
+    not_supported_yet, Schematic,
 };
 pub use netlist::{read_kicad_netlist, Netlist};
 pub use sheets::{read_sheets, schematic_root, SheetTree};

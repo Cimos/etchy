@@ -463,19 +463,22 @@ fn variants_kicad_can_not_export_are_an_error() {
 }
 
 #[test]
-fn a_variant_missing_from_the_netlist_is_an_error() {
+fn a_variant_missing_from_the_netlist_is_read_from_the_file() {
     let _one = one_at_a_time();
     let b = Bench::new();
-    with_variants(&b, r#"(variant (name "Lite") (dnp yes))"#);
-    let e = b.load().unwrap_err().to_string();
-    assert!(e.contains("Lite") && e.contains("R1"), "{e}");
-    let text = fs::read_to_string(b.path("netlist.xml")).unwrap();
-    let listed = r#"<variants><variant name="Lite"><property name="dnp" value="1"/></variant></variants></comp>"#;
-    b.write("netlist.xml", &text.replacen("</comp>", listed, 1));
-    assert_eq!(
-        b.load().unwrap().circuit.variants()["Lite"]["R1"]["fitted"],
-        "no"
+    with_variants(
+        &b,
+        r#"(variant (name "Lite") (dnp yes) (field (name "MPN") (value "Z")))"#,
     );
+    let from_file = b.load().unwrap().circuit.variants()["Lite"]["R1"].clone();
+    assert_eq!((&*from_file["fitted"], &*from_file["MPN"]), ("no", "Z"));
+    // What KiCad does list comes first, with its text variables filled in.
+    let text = fs::read_to_string(b.path("netlist.xml")).unwrap();
+    let listed = r#"<variants><variant name="Lite"><property name="dnp" value="1"/>
+        <fields><field name="MPN">filled in</field></fields></variant></variants></comp>"#;
+    b.write("netlist.xml", &text.replacen("</comp>", listed, 1));
+    let lite = b.load().unwrap().circuit.variants()["Lite"]["R1"].clone();
+    assert_eq!((&*lite["fitted"], &*lite["MPN"]), ("no", "filled in"));
 }
 
 #[test]
@@ -485,4 +488,104 @@ fn a_variant_that_takes_a_part_off_the_board_is_read_from_the_file() {
     with_variants(&b, r#"(variant (name "Lite") (on_board no))"#);
     let s = b.load().unwrap();
     assert_eq!(s.circuit.variants()["Lite"]["R1"]["on board"], "no");
+}
+
+#[test]
+fn a_part_kicad_leaves_out_by_its_number_is_named() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.sheet("sheets/psu", &["R3", "#X1"], "");
+    let s = b.load().unwrap();
+    assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
+    let text = &s.warnings[0].text;
+    assert!(
+        text.contains("#X1") && text.contains("psu.kicad_sch"),
+        "{text}"
+    );
+    // If a KiCad does list it, it is a part like any other.
+    let parts = [("R1", "/"), ("R2", "/"), ("R3", "/sub/"), ("#X1", "/sub/")];
+    b.write("netlist.xml", &netlist(&parts, &["/", "/sub/"]));
+    let s = b.load().unwrap();
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    assert!(s.circuit.parts().contains_key("#X1"));
+}
+
+#[test]
+fn a_sheet_of_a_project_above_warns() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write("netlist.xml", &netlist(&[("R3", "/")], &["/"]));
+    let tool = b.tool("10.0.5", PRINT_NETLIST);
+    let sheet = b.path("design/sheets/psu.kicad_sch");
+    let s = load_schematic(&sheet, &tool, &Cancel::default()).unwrap();
+    let text = &s.warnings[0].text;
+    assert!(
+        text.contains("main.kicad_sch") && text.contains("only a part"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_path_of_the_copy_is_not_in_the_result() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    // A stand-in that writes the path it was given into a field, as KiCad does for
+    // ${FILEPATH}. The sheets are in two folders above the root's own.
+    let shared = r#"(kicad_sch (version 20250114) (uuid "y"))"#;
+    fs::create_dir_all(b.path("shared")).unwrap();
+    b.write("shared/x.kicad_sch", shared);
+    b.sheet(
+        "main",
+        &["R1"],
+        r#"(sheet (uuid "sub") (property "Sheetname" "x")
+        (property "Sheetfile" "../shared/x.kicad_sch"))"#,
+    );
+    let text = netlist(&[("R1", "/")], &["/", "/sub/"]).replace("1k", "INPUT and FOLDER/a.pdf");
+    b.write("netlist.xml", &text);
+    let load = || {
+        let s = b.load_with("10.0.5", "copy-filled NETLIST").unwrap();
+        s.circuit.parts()["R1"].fields["value"].clone()
+    };
+    assert_eq!(load(), "main.kicad_sch and a.pdf");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_behind_a_link_into_the_design_is_not_run() {
+    use etchy_convert::design_folders;
+    use std::os::unix::fs::symlink;
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    // The design is opened through a link, and one of its sheets is a link too.
+    fs::create_dir_all(b.path("real/tools")).unwrap();
+    fs::rename(
+        b.path("design/sheets/psu.kicad_sch"),
+        b.path("real/psu.kicad_sch"),
+    )
+    .unwrap();
+    symlink(
+        b.path("real/psu.kicad_sch"),
+        b.path("design/sheets/psu.kicad_sch"),
+    )
+    .unwrap();
+    symlink(b.path("design/main.kicad_sch"), b.path("opened.kicad_sch")).unwrap();
+    let real = |p: &str| b.path(p);
+    let folders = design_folders(&b.path("design/main.kicad_sch"));
+    for folder in ["design", "design/sheets", "real"] {
+        assert!(folders.contains(&real(folder)), "{folder} in {folders:?}");
+    }
+    assert!(design_folders(&b.path("opened.kicad_sch")).contains(&real("design")));
+    // Even a caller that did not ask for the folders can't run one from there.
+    let good = b.tool("10.0.5", PRINT_NETLIST);
+    let inside = b.path("real/tools/kicad-cli");
+    fs::copy(&good.path, &inside).unwrap();
+    let tool = Tool {
+        path: inside,
+        ..good
+    };
+    let e = load_schematic(&b.path("design/main.kicad_sch"), &tool, &Cancel::default());
+    assert!(e
+        .unwrap_err()
+        .to_string()
+        .contains("inside the design folder"));
 }

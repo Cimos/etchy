@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use process_wrap::std::{CommandWrap, KillOnDrop};
+
 use crate::ConvertError;
 
 /// The variable that names the `kicad-cli` to use.
@@ -82,8 +84,7 @@ pub fn find_kicad(options: &FindOptions) -> Result<Tool, ConvertError> {
 
 #[doc(hidden)]
 pub fn find_kicad_in(options: &FindOptions, places: &Places) -> Result<Tool, ConvertError> {
-    let forbidden: Vec<PathBuf> = options.forbidden.iter().map(|p| real_path(p)).collect();
-    let in_design = |p: &Path| forbidden.iter().any(|f| real_path(p).starts_with(f));
+    let in_design = |p: &Path| is_inside(p, &options.forbidden);
 
     // A program the user names is used or refused. Falling back to another one
     // would compare with a KiCad they did not choose.
@@ -168,6 +169,17 @@ fn versions_of(folder: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
+/// Whether a program is in one of these folders or below it, either where it is
+/// named or where a link leads.
+pub(crate) fn is_inside(program: &Path, folders: &[PathBuf]) -> bool {
+    let named = program.parent().map(real_path);
+    let real = real_path(program);
+    folders.iter().any(|folder| {
+        let folder = real_path(folder);
+        real.starts_with(&folder) || named.as_ref().is_some_and(|n| n.starts_with(&folder))
+    })
+}
+
 /// With links followed, so that one folder can't pass under two names.
 fn real_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.into())
@@ -242,7 +254,8 @@ pub(crate) fn first_words(out: &Output) -> String {
 }
 
 /// Runs the tool directly, not through a shell, in an empty temporary folder. It
-/// is stopped when `limit` has passed or `cancel` is set.
+/// is stopped, with every program it started, when `limit` has passed or `cancel` is
+/// set.
 pub fn run(
     tool: &Tool,
     args: &[&OsStr],
@@ -260,11 +273,19 @@ pub fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let mut command = CommandWrap::from(command);
+    // `kicad-cli` can be a script that starts the real program, so everything it
+    // starts has to stop with it. In a group of its own it no longer gets the
+    // Ctrl+C that stops etchy, so the command line sets `cancel` for that.
+    command.wrap(KillOnDrop);
+    #[cfg(unix)]
+    command.wrap(process_wrap::std::ProcessGroup::leader());
     #[cfg(windows)]
     {
         // Without this a console window flashes up when the viewer runs a tool.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        command.wrap(process_wrap::std::CreationFlags(CREATE_NO_WINDOW));
+        command.wrap(process_wrap::std::JobObject);
     }
     let failed = |e: std::io::Error| {
         let (name, path) = (&tool.name, tool.path.display());
@@ -274,8 +295,8 @@ pub fn run(
     let start = Instant::now();
     let mut child = command.spawn().map_err(failed)?;
     // Each pipe has its own thread, so a full one can't block the tool.
-    let stdout = read_in_background(child.stdout.take());
-    let stderr = read_in_background(child.stderr.take());
+    let stdout = read_in_background(child.stdout().take());
+    let stderr = read_in_background(child.stderr().take());
     let mut pause = Duration::from_millis(2);
     let status = loop {
         if let Some(status) = child.try_wait().map_err(failed)? {

@@ -200,7 +200,11 @@ from the sheet and project files. etchy checks that the netlist has every varian
 the files change. KiCad 9 has no variants. Alternate parts
 that altium_monkey only passes through as text are compared as text, marked as such.
 
-**Not compared.** Net classes, no-connect marks on pins that stay unconnected, and
+**Units.** The symbols of one part can disagree on fields, settings and variants, and
+KiCad's netlist gives one answer. Each symbol is read from the files, and a unit that
+differs is listed by its letter, as in `value (unit B)`, with a warning.
+
+**Not compared.** The full list is in `docs/TRUST.md`. Net classes, no-connect marks on pins that stay unconnected, and
 the title block. None of them changes a connection.
 
 ### Results

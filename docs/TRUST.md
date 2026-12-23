@@ -105,8 +105,15 @@ What backs it:
   entry from a correct list has to make it fail.
 - **KiCad's word is not enough.** KiCad reports success when a sheet file is missing,
   and when two parts share a number and one is dropped. etchy reads the sheet files
-  itself and stops unless KiCad returned every sheet, every part and every changed
-  variant.
+  itself and stops unless KiCad returned every sheet, every part and every symbol of it.
+- **Every unit of a part is compared.** The symbols of one part can have different
+  fields and settings, and KiCad's netlist gives one answer for all. etchy reads each
+  symbol from the files, lists a difference as, for example, `value (unit B)`, and warns
+  that the units do not agree. From the files too come the things KiCad's netlist leaves
+  out: "exclude from simulation", private fields, and part of what a variant changes.
+- **Nothing is assumed to be covered.** A test changes every field and every setting of
+  every symbol in the cases, one at a time, on real KiCad 9 and 10. Each change has to be
+  listed on the right part.
 - **Real KiCad 9 and 10 in CI,** on small schematics with one known edit each. The
   expected lists are written by hand.
 - **The design is not touched.** KiCad runs on a temporary copy.
@@ -120,11 +127,29 @@ What it can't catch:
   parts swap both their numbers and their connections, the new files say the same as the
   old ones.
 
-What is not compared: net classes, no-connect marks on pins that stay unconnected, the
-title block, and anything only drawn, such as text, graphics and positions. Net names
-that KiCad made up are counted when they change, not listed. `~`, KiCad's sign for an
-empty field, may or may not count as empty, depending on the KiCad version; both sides
-are always read with the same one.
+What is not compared:
+
+- **Parts whose number starts with `#`,** if they are not power symbols. KiCad leaves
+  them out of its netlist, usually on purpose, as with logos. etchy warns and names them,
+  on each side that has them. A symbol counts as a power symbol if its library entry says
+  so or if it has a single power pin.
+- **A unit near a rule area, on another sheet than the rest of its part.** A KiCad 10
+  rule area can leave out what is inside it. For such a unit KiCad does not say, so etchy
+  warns and names it. "Exclude from simulation" on a rule area is never in the netlist.
+- Net classes, no-connect marks on pins that stay unconnected, and the KiCad 10 setting
+  that joins pins with the same number (jumpers).
+- The title block, and anything only drawn: text, graphics, positions, and the copy of a
+  part's number that KiCad keeps beside the one it uses.
+- Net names that KiCad made up are counted when they change, not listed. A label that a
+  person typed is always a name, even if it looks like `Net-(R1-Pad1)`.
+- `~`, KiCad's old sign for an empty field, may or may not count as empty, depending on
+  the KiCad version. Both sides are always read with the same one.
+
+Pin types, such as input or power, are compared. Spaces at the end of a value are too,
+though KiCad 10 drops them.
+
+A schematic that is a sheet of a project up to four folders above can be opened by
+itself, with a warning that it is only a part.
 
 ## Found a silent miss?
 

@@ -1,18 +1,17 @@
 //! One KiCad schematic to a circuit that has been checked against its files.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
 
-use etchy_circuit::{
-    compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind, FIELD_ON_BOARD,
-};
+use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
 
-use crate::netlist::{major_version, read_kicad_netlist, Netlist};
-use crate::sheets::{has_extension, read_sheets, schematic_root, SheetTree};
-use crate::tool::{first_words, run, Cancel, Tool};
+use crate::netlist::{major_version, read_with_hints, Hints, Netlist};
+use crate::sheets::{has_extension, larger_design, read_sheets, schematic_root, SheetTree};
+use crate::tool::{first_words, is_inside, run, Cancel, Tool};
+use crate::units::complete;
 use crate::ConvertError;
 
 const EXPORT_LIMIT: Duration = Duration::from_secs(120);
@@ -53,6 +52,13 @@ pub fn load_schematic(
     if tree.designators.values().all(BTreeSet::is_empty) {
         return Err(ConvertError::Design(format!("{shown} has no parts")));
     }
+    // Whoever chose the program may not have known every folder of the design.
+    if is_inside(&tool.path, &folders_of(&tree.files)) {
+        return bad(format!(
+            "{} is inside the design folder, so etchy will not run it",
+            tool.path.display()
+        ));
+    }
     let tool_major = major_version(&tool.version);
     if let Some((version, file)) = &tree.saved_by {
         if major_version(version) > tool_major {
@@ -73,14 +79,14 @@ pub fn load_schematic(
         .prefix("etchy-")
         .tempdir()
         .map_err(|e| ConvertError::file(&env::temp_dir(), e))?;
-    let copied_root = copy_design(&root, &tree.files, &temp.path().join("design"))?;
+    let copy = copy_design(&root, &tree.files, &temp.path().join("design"))?;
     let output = temp.path().join("netlist.xml");
     let args = [
         "sch", "export", "netlist", "--format", "kicadxml", "--output",
     ];
     let mut args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     args.push(output.as_os_str());
-    args.push(copied_root.as_os_str());
+    args.push(copy.root.as_os_str());
     let out = run(tool, &args, EXPORT_LIMIT, cancel)?;
     if !out.ok {
         // KiCad does not say when a file is too new for it.
@@ -104,7 +110,11 @@ pub fn load_schematic(
         ));
     };
 
-    let netlist = read_kicad_netlist(&xml)?;
+    let hints = Hints {
+        labels: tree.labels.clone(),
+        paths: copy.names,
+    };
+    let netlist = read_with_hints(&xml, &hints)?;
     check(&netlist, &tree)
         .map_err(|e| ConvertError::Tool(format!("{} {} {e}", tool.name, tool.version)))?;
 
@@ -126,10 +136,19 @@ pub fn load_schematic(
         let text = format!("{}: {line}", tool.name);
         warnings.push(Warning::new(WarningKind::ToolMessage, line, text));
     }
-    warnings.extend(netlist.warnings.iter().chain(&tree.warnings).cloned());
+    if let Some(larger) = larger_design(path) {
+        let text = format!(
+            "{shown} is a sheet of {}, so this is only a part of that schematic",
+            larger.display()
+        );
+        let kind = WarningKind::PartOfLargerSchematic;
+        warnings.push(Warning::new(kind, shown.to_string(), text));
+    }
+    let (circuit, more) = complete(netlist, &tree)?;
+    warnings.extend(more);
 
     Ok(Schematic {
-        circuit: with_file_variants(netlist.circuit, &tree)?,
+        circuit,
         label: shown.to_string(),
         read_with: format!("{} {}", tool.name, tool.version),
         files: with_project(&root, tree.files.clone()),
@@ -148,6 +167,25 @@ pub fn design_files(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
     let root = schematic_root(path)?;
     let files = read_sheets(&root)?.files;
     Ok(with_project(&root, files))
+}
+
+/// The folders that a design's files are in, also where links lead.
+fn folders_of(files: &[PathBuf]) -> Vec<PathBuf> {
+    let real = files.iter().filter_map(|f| fs::canonicalize(f).ok());
+    let folders = files.iter().cloned().chain(real);
+    let folders: BTreeSet<PathBuf> = folders
+        .filter_map(|f| Some(f.parent()?.to_path_buf()))
+        .collect();
+    folders.into_iter().collect()
+}
+
+/// The folders of a schematic and all its sheets. No program in one of them, or
+/// below, is to be run. If the design can't be read, only its own folder is known.
+pub fn design_folders(path: &Path) -> Vec<PathBuf> {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let mut files = design_files(path).unwrap_or_default();
+    files.push(full);
+    folders_of(&files)
 }
 
 /// Whether a path is named like a schematic that etchy can open.
@@ -233,9 +271,16 @@ fn version_numbers(text: &str) -> Vec<u64> {
     numbers.take(2).filter_map(|n| n.parse().ok()).collect()
 }
 
+struct Copied {
+    root: PathBuf,
+    /// Paths of the copy and what to call them: their place as seen from the
+    /// root's folder, which is the same for every copy.
+    names: Vec<(String, String)>,
+}
+
 /// Copies the sheets, the project file and the libraries beside it, keeping them
-/// in the same places relative to each other. Returns the copy of the root.
-fn copy_design(root: &Path, sheets: &[PathBuf], to: &Path) -> Result<PathBuf, ConvertError> {
+/// in the same places relative to each other.
+fn copy_design(root: &Path, sheets: &[PathBuf], to: &Path) -> Result<Copied, ConvertError> {
     let folder = root.parent().unwrap_or(Path::new(""));
     let mut files: BTreeSet<PathBuf> = sheets.iter().cloned().collect();
     files.extend(Some(root.with_extension("kicad_pro")).filter(|p| p.is_file()));
@@ -270,7 +315,34 @@ fn copy_design(root: &Path, sheets: &[PathBuf], to: &Path) -> Result<PathBuf, Co
         let bytes = fs::read(file).map_err(|e| ConvertError::file(file, e))?;
         fs::write(&copy, bytes).map_err(|e| ConvertError::file(&copy, e))?;
     }
-    Ok(place(root))
+
+    let mut names = Vec::new();
+    let home = place(folder);
+    // From the root's folder up to the top of the copy: `x`, `../x`, `../../x`.
+    for (up, folder) in home.ancestors().enumerate() {
+        if !folder.starts_with(to) {
+            break;
+        }
+        let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
+        for path in [folder.display().to_string(), real.display().to_string()] {
+            // On Windows KiCad may write either kind of slash.
+            for path in [path.replace('\\', "/"), path] {
+                let here = if up == 0 {
+                    ".".into()
+                } else {
+                    vec![".."; up].join("/")
+                };
+                for slash in ["/", "\\"] {
+                    names.push((format!("{path}{slash}"), "../".repeat(up)));
+                }
+                names.push((path, here));
+            }
+        }
+    }
+    Ok(Copied {
+        root: place(root),
+        names,
+    })
 }
 
 fn list<'a>(items: impl IntoIterator<Item = &'a String>) -> String {
@@ -315,6 +387,7 @@ fn check(netlist: &Netlist, tree: &SheetTree) -> Result<(), String> {
         let extra: Vec<&String> = designators
             .iter()
             .filter(|d| !known.is_some_and(|k| k.contains(*d)))
+            .filter(|d| !tree.hidden_parts.contains_key(*d))
             .collect();
         if !extra.is_empty() {
             let file = tree.paths.get(path).map(|f| f.display().to_string());
@@ -328,6 +401,9 @@ fn check(netlist: &Netlist, tree: &SheetTree) -> Result<(), String> {
     // Of a part made of several symbols, KiCad lists those on that one sheet.
     for (path, on_sheet) in &netlist.parts_per_sheet {
         for designator in on_sheet {
+            if tree.hidden_parts.contains_key(designator) {
+                continue;
+            }
             let drawn = tree.symbols.get(path).and_then(|s| s.get(designator));
             let drawn = drawn.into_iter().flatten().map(|id| format!("{path}{id}"));
             if parts.get(designator).map(|p| &p.ids) != Some(&drawn.collect()) {
@@ -346,36 +422,5 @@ fn check(netlist: &Netlist, tree: &SheetTree) -> Result<(), String> {
             "listed the variant {extra}, which is not in the files"
         ));
     }
-    for (variant, changed) in &tree.changed_in_variants {
-        let shown = variants.get(variant);
-        let missing: Vec<&String> = changed
-            .iter()
-            .filter(|d| !shown.is_some_and(|v| v.contains_key(*d)))
-            .collect();
-        if !missing.is_empty() {
-            return Err(format!(
-                "left out what variant {variant} changes on {}",
-                list(missing)
-            ));
-        }
-    }
     Ok(())
-}
-
-/// Adds what KiCad's netlist does not say about variants: those that change
-/// nothing, and parts that a variant takes off the board or puts on it.
-fn with_file_variants(circuit: Circuit, tree: &SheetTree) -> Result<Circuit, ConvertError> {
-    let mut variants = circuit.variants().clone();
-    for name in &tree.variants {
-        variants.entry(name.clone()).or_default();
-    }
-    for (name, parts) in &tree.on_board_in_variants {
-        let variant = variants.entry(name.clone()).or_default();
-        for (part, on_board) in parts {
-            let fields: &mut BTreeMap<String, String> = variant.entry(part.clone()).or_default();
-            let word = if *on_board { "yes" } else { "no" };
-            fields.insert(FIELD_ON_BOARD.into(), word.into());
-        }
-    }
-    Ok(circuit.with_variants(variants)?)
 }
