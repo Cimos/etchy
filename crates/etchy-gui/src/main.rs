@@ -9219,6 +9219,74 @@ mod tests {
         }
     }
 
+    /// Where the time goes on a real pair: loading, comparing, building the
+    /// triangles for every layer, and one frame of panning. The demo pair unless
+    /// `ETCHY_BENCH_OLD` and `ETCHY_BENCH_NEW` name another.
+    #[test]
+    #[ignore = "manual speed test; run with --release -- --ignored --nocapture bench_real_pair"]
+    fn bench_real_pair() {
+        use std::time::Instant;
+        let side = |var: &str, demo: &str| {
+            std::env::var_os(var).map_or_else(
+                || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(demo),
+                std::path::PathBuf::from,
+            )
+        };
+        let old = side("ETCHY_BENCH_OLD", "assets/demo/old");
+        let new = side("ETCHY_BENCH_NEW", "assets/demo/new");
+        // Best of five: the least disturbed run.
+        fn best<T>(name: &str, mut f: impl FnMut() -> T) -> T {
+            let mut out = None;
+            let mut ms = f64::MAX;
+            for _ in 0..5 {
+                let t = Instant::now();
+                out = Some(f());
+                ms = ms.min(t.elapsed().as_secs_f64() * 1e3);
+            }
+            println!("{name:<24} {ms:>9.2} ms");
+            out.unwrap()
+        }
+        let load = |p: &std::path::Path| super::load_source_any(p, String::new()).unwrap();
+        let o = best("load old", || load(&old));
+        let n = best("load new", || load(&new));
+        let diff = match best("compare", || super::compute_diff(&o, &n, 200.0).unwrap()) {
+            super::ComputedDiff::Board(d) => d,
+            super::ComputedDiff::Pdf(_) => panic!("needs a Gerber pair"),
+        };
+        let all: Vec<usize> = (0..diff.layers.len()).collect();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1140.0, 760.0));
+        for (name, visible) in [("one layer", &all[..1]), ("all layers", &all[..])] {
+            let key = super::build_geom_key(visible, super::Mode::Overlay, 0.4, false, None);
+            let cache = best(&format!("triangles, {name}"), || {
+                super::build_cache(&diff, &key, None)
+            });
+            let tris: usize = cache.items.iter().map(|i| i.tris.len()).sum();
+            let mut cam = super::Camera::default();
+            super::fit(&mut cam, super::board_bbox(&diff.layers).unwrap(), rect);
+            for (zoom, scale) in [("fit", 1.0), ("4x", 4.0)] {
+                let mut cam = cam.clone();
+                cam.scale *= scale;
+                best(&format!("frame, {name}, {zoom}"), || {
+                    super::transform_cache(
+                        &cache,
+                        &cam,
+                        rect,
+                        0.4,
+                        0,
+                        |_| super::C_COPPER,
+                        super::C_CANVAS,
+                        super::C_ADDED,
+                        super::C_REMOVED,
+                        0.0,
+                        false,
+                        0.25,
+                    )
+                });
+            }
+            println!("  {tris} triangles");
+        }
+    }
+
     #[test]
     #[ignore = "manual perf bench (#80); run with --ignored --nocapture"]
     fn bench_transform_cache_scaling() {
