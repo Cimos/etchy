@@ -14,6 +14,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   drop them, browse, pick a pack next to the one already loaded, or reopen a
   recent pair. Compare then opens the full viewer in the same window (#389).
 - Open menu: Swap old and new, and Recent pairs (#389).
+- One Browse button for folders, zips and PDFs. Pick a zip or PDF to open it, or
+  any file in a Gerber folder to open the whole folder (#389).
 
 ### Changed
 - The viewer window appears at once and loads in the background, with progress

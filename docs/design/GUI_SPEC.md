@@ -209,8 +209,10 @@ and no splash. The logo and version sit at the top.
   window grows around its centre to 1100 x 760, or to the size (or maximized
   state) the viewer last had, never over 90% of the screen. With paths on the
   command line it opens at the viewer's size.
-- **Slots**: Old and New, each with `Folder...` and `Zip or PDF...` (web: one
-  `Open...`). One slot is always outlined in copper and says the next drop goes
+- **Slots**: Old and New, each with one `Browse...` button. System dialogs pick
+  either files or folders, never both, so it picks a file: a `.zip` or `.pdf`
+  opens itself, any other file opens the folder it is in. The dialog title says
+  so. The viewer's Open menu works the same way. One slot is always outlined in copper and says the next drop goes
   there: the one last clicked, else the first empty one, else New. `<>` between
   them swaps the two.
 - **Two packs dropped together** fill both slots. A name with the word `old` or

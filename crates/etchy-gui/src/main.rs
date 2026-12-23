@@ -3190,38 +3190,19 @@ impl ViewApp {
         }
     }
 
-    /// Native: open a folder picker for `side`.
+    /// Native: browse for `side`. System dialogs pick either files or folders,
+    /// never both, so this one picks a file: a `.zip`, a `.pdf`, or any file of
+    /// a Gerber folder, which opens the whole folder.
     #[cfg(not(target_arch = "wasm32"))]
-    fn pick_folder(&mut self, side: RevSide, ctx: &egui::Context) {
-        let title = match side {
-            RevSide::Old => "Open old revision — folder",
-            RevSide::New => "Open new revision — folder",
-        };
+    fn browse(&mut self, side: RevSide, ctx: &egui::Context) {
+        let title = format!("Open {} revision: {}", side.word(), opening::BROWSE_HINT);
         let mut dialog = rfd::FileDialog::new().set_title(title);
         if let Some(d) = &self.last_dir {
             dialog = dialog.set_directory(d);
         }
-        if let Some(dir) = dialog.pick_folder() {
-            self.load_side(side, SourceOrigin::Path(dir), ctx);
-        }
-    }
-
-    /// Native: open a file picker for `side` — a `.zip` fab pack or a schematic
-    /// `.pdf` (#63).
-    #[cfg(not(target_arch = "wasm32"))]
-    fn pick_zip(&mut self, side: RevSide, ctx: &egui::Context) {
-        let title = match side {
-            RevSide::Old => "Open old revision — .zip fab pack or schematic PDF",
-            RevSide::New => "Open new revision — .zip fab pack or schematic PDF",
-        };
-        let mut dialog = rfd::FileDialog::new()
-            .set_title(title)
-            .add_filter("fab pack / schematic PDF", &["zip", "pdf"]);
-        if let Some(d) = &self.last_dir {
-            dialog = dialog.set_directory(d);
-        }
         if let Some(file) = dialog.pick_file() {
-            self.load_side(side, SourceOrigin::Path(file), ctx);
+            let path = opening::picked_input(&file);
+            self.load_side(side, SourceOrigin::Path(path), ctx);
         }
     }
 
@@ -3392,11 +3373,10 @@ impl ViewApp {
         ));
     }
 
-    /// The primary toolbar "Open" action for a side: a folder on native, the
-    /// browser file picker on web.
+    /// Browse for a side: the system file dialog on native, the browser's on web.
     fn open_primary(&mut self, side: RevSide, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.pick_folder(side, ctx);
+        self.browse(side, ctx);
         #[cfg(target_arch = "wasm32")]
         self.pick_files_web(side, ctx);
     }
@@ -4501,8 +4481,6 @@ impl eframe::App for ViewApp {
             // Native file pick (.zip fab pack or schematic .pdf, #63); web's one
             // picker already takes every kind.
             #[cfg(not(target_arch = "wasm32"))]
-            let mut open_file_side: Option<RevSide> = None;
-            #[cfg(not(target_arch = "wasm32"))]
             let mut open_recent: Option<usize> = None;
             let mut swap = false;
             ui.horizontal(|ui| {
@@ -4550,17 +4528,6 @@ impl eframe::App for ViewApp {
                                     open_side = Some(RevSide::New);
                                     ui.close();
                                 }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                {
-                                    if ui.button("Open old file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::Old);
-                                        ui.close();
-                                    }
-                                    if ui.button("Open new file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::New);
-                                        ui.close();
-                                    }
-                                }
                                 if ui
                                     .add_enabled(
                                         !self.single_set,
@@ -4607,17 +4574,6 @@ impl eframe::App for ViewApp {
                                 if ui.button("New revision…").clicked() {
                                     open_side = Some(RevSide::New);
                                     ui.close();
-                                }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                {
-                                    if ui.button("Old file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::Old);
-                                        ui.close();
-                                    }
-                                    if ui.button("New file (.zip / .pdf)…").clicked() {
-                                        open_file_side = Some(RevSide::New);
-                                        ui.close();
-                                    }
                                 }
                                 if ui
                                     .add_enabled(
@@ -4674,10 +4630,6 @@ impl eframe::App for ViewApp {
             }
             if let Some(side) = open_side {
                 self.open_primary(side, ui.ctx());
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(side) = open_file_side {
-                self.pick_zip(side, ui.ctx());
             }
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(i) = open_recent {

@@ -566,24 +566,15 @@ impl ViewApp {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.horizontal(|ui| {
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let idle = !self.showing();
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Folder..."))
-                        .clicked()
-                    {
-                        *act = PickerAction::BrowseFolder(side);
-                    }
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Zip or PDF..."))
-                        .clicked()
-                    {
-                        *act = PickerAction::BrowseFile(side);
-                    }
-                }
+                let idle = !self.showing();
                 #[cfg(target_arch = "wasm32")]
-                if ui.button("Open...").clicked() {
-                    *act = PickerAction::BrowseFile(side);
+                let idle = true;
+                if ui
+                    .add_enabled(idle, egui::Button::new("Browse..."))
+                    .on_hover_text(BROWSE_HINT)
+                    .clicked()
+                {
+                    *act = PickerAction::Browse(side);
                 }
             });
         });
@@ -691,12 +682,7 @@ impl ViewApp {
             PickerAction::Swap => self.swap_slots(),
             PickerAction::ViewAlone => self.view_alone(),
             PickerAction::Compare => self.compare(ctx),
-            #[cfg(target_arch = "wasm32")]
-            PickerAction::BrowseFile(side) => self.pick_files_web(side, ctx),
-            #[cfg(not(target_arch = "wasm32"))]
-            PickerAction::BrowseFile(side) => self.pick_zip(side, ctx),
-            #[cfg(not(target_arch = "wasm32"))]
-            PickerAction::BrowseFolder(side) => self.pick_folder(side, ctx),
+            PickerAction::Browse(side) => self.open_primary(side, ctx),
             #[cfg(not(target_arch = "wasm32"))]
             PickerAction::Load(side, path) => self.load_side(side, SourceOrigin::Path(path), ctx),
             #[cfg(not(target_arch = "wasm32"))]
@@ -800,9 +786,7 @@ enum PickerAction {
     Swap,
     ViewAlone,
     Compare,
-    BrowseFile(RevSide),
-    #[cfg(not(target_arch = "wasm32"))]
-    BrowseFolder(RevSide),
+    Browse(RevSide),
     #[cfg(not(target_arch = "wasm32"))]
     Load(RevSide, std::path::PathBuf),
     #[cfg(not(target_arch = "wasm32"))]
@@ -813,6 +797,25 @@ enum PickerAction {
     OpenRecent(usize),
     #[cfg(not(target_arch = "wasm32"))]
     ForgetRecent(usize),
+}
+
+/// What the file dialog accepts, in its title and on the Browse button.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const BROWSE_HINT: &str = "pick a .zip, a PDF, or any file in the Gerber folder";
+#[cfg(target_arch = "wasm32")]
+pub(crate) const BROWSE_HINT: &str = "pick a .zip, a PDF, or all the layer files";
+
+/// What a file picked in the dialog opens: a `.zip` or `.pdf` itself, anything
+/// else the folder it is in.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn picked_input(file: &std::path::Path) -> std::path::PathBuf {
+    let whole = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("pdf"));
+    match file.parent() {
+        Some(dir) if !whole => dir.to_path_buf(),
+        _ => file.to_path_buf(),
+    }
 }
 
 /// The picker's drag-and-drop hint. The web copy never offers a folder, since a
@@ -828,6 +831,15 @@ pub(crate) fn picker_drop_hint(web: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_layer_opens_its_folder_but_a_zip_or_pdf_opens_itself() {
+        let picked = |p: &str| picked_input(std::path::Path::new(p));
+        assert_eq!(picked("/b/revA/top.gtl"), std::path::Path::new("/b/revA"));
+        assert_eq!(picked("/b/revA/README"), std::path::Path::new("/b/revA"));
+        assert_eq!(picked("/b/revA.ZIP"), std::path::Path::new("/b/revA.ZIP"));
+        assert_eq!(picked("/b/sch.pdf"), std::path::Path::new("/b/sch.pdf"));
+    }
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
