@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::nets::{sheet_paths_changed, NetChange, NetChanges, NetKind};
 use crate::parts::same_value;
+use crate::variants::VariantChange;
 use crate::{
     Comparison, Part, PartChange, Pin, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD, FIELD_VALUE,
 };
@@ -19,6 +20,7 @@ pub struct SideInfo {
     pub label: String,
     pub parts: usize,
     pub nets: usize,
+    pub variants: usize,
     pub warnings: Vec<String>,
 }
 
@@ -38,6 +40,7 @@ pub struct CircuitReport {
     pub new: SideInfo,
     pub parts: Vec<PartChange>,
     pub nets: NetChanges,
+    pub variants: Vec<VariantChange>,
 }
 
 const COMPARED_BY_DESIGNATOR: &str =
@@ -47,6 +50,7 @@ impl CircuitReport {
     pub fn new(c: Comparison, old: SideInfo, new: SideInfo, read_with: String) -> Self {
         let part_changed = |p: &PartChange| !matches!(p, PartChange::Replaced { .. });
         let any_changes = c.parts.iter().any(part_changed)
+            || !c.variants.is_empty()
             || c.nets
                 .changes
                 .iter()
@@ -62,6 +66,7 @@ impl CircuitReport {
             new,
             parts: c.parts,
             nets: c.nets,
+            variants: c.variants,
         }
     }
 
@@ -166,7 +171,7 @@ impl CircuitReport {
         serde_json::to_string_pretty(self).expect("the report has only text keys")
     }
 
-    fn sections(&self) -> [Section; 4] {
+    fn sections(&self) -> [Section; 5] {
         let facts = Facts::new(self);
         let net_rows: Vec<Row> = self
             .nets
@@ -177,6 +182,7 @@ impl CircuitReport {
             .collect();
         let (renames, rename_rows) = self.renames();
         let part_rows = facts.part_rows(&self.parts);
+        let variant_rows = variant_rows(&self.variants);
         let renumbered: Vec<Row> = self
             .parts
             .iter()
@@ -191,6 +197,7 @@ impl CircuitReport {
             Section::new("Nets", net_rows.len(), net_rows),
             Section::new("Renamed nets", renames, rename_rows),
             Section::new("Parts", part_rows.len(), part_rows),
+            Section::new("Variants", variant_rows.len(), variant_rows),
             Section::new("Renumbered parts", renumbered.len(), renumbered),
         ]
     }
@@ -228,8 +235,8 @@ impl CircuitReport {
 
     /// The lines after the lists: totals, what was read, and anything the reader
     /// should know about how.
-    fn closing(&self, sections: &[Section; 4]) -> Vec<String> {
-        let [nets, renames, parts, renumbered] = sections;
+    fn closing(&self, sections: &[Section; 5]) -> Vec<String> {
+        let [nets, renames, parts, variants, renumbered] = sections;
         let mut lines = Vec::new();
         if self.any_changes {
             let mut totals = format!(
@@ -238,6 +245,9 @@ impl CircuitReport {
                 count(renames.count, "rename"),
                 count(parts.count, "part change")
             );
+            if variants.count > 0 {
+                totals += &format!(", {}", count(variants.count, "variant change"));
+            }
             if renumbered.count > 0 {
                 totals += &format!(", {} renumbered", count(renumbered.count, "part"));
             }
@@ -266,8 +276,15 @@ impl CircuitReport {
             ));
         }
 
-        let read =
-            |s: &SideInfo| format!("{} and {}", count(s.parts, "part"), count(s.nets, "net"));
+        let any_variants = self.old.variants + self.new.variants > 0;
+        let read = |s: &SideInfo| {
+            let (parts, nets) = (count(s.parts, "part"), count(s.nets, "net"));
+            if any_variants {
+                format!("{parts}, {nets} and {}", count(s.variants, "variant"))
+            } else {
+                format!("{parts} and {nets}")
+            }
+        };
         lines.push(format!(
             "Read {}, then {}.",
             read(&self.old),
@@ -284,6 +301,44 @@ impl CircuitReport {
         }
         lines
     }
+}
+
+/// A row for each part a variant changed on, and for each new or removed variant.
+fn variant_rows(changes: &[VariantChange]) -> Vec<Row> {
+    let base = |text: &Option<String>| match text {
+        None => "(as in the base design)".to_string(),
+        text => shown(text),
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    let mut last: Option<(&str, &str)> = None;
+    for change in changes {
+        match change {
+            VariantChange::Added { variant } => {
+                rows.push(Row::new('+', variant, vec!["new variant".into()]));
+            }
+            VariantChange::Removed { variant } => {
+                rows.push(Row::new('-', variant, vec!["removed".into()]));
+            }
+            VariantChange::Field {
+                variant,
+                designator,
+                field,
+                old,
+                new,
+            } => {
+                let text = format!("{} {} -> {}", clean(field), base(old), base(new));
+                match rows.last_mut() {
+                    Some(row) if last == Some((variant, designator)) => row.main.push(text),
+                    _ => {
+                        let text = format!("{}: {text}", clean(designator));
+                        rows.push(Row::new('~', variant, vec![text]));
+                    }
+                }
+                last = Some((variant, designator));
+            }
+        }
+    }
+    rows
 }
 
 struct Section {
@@ -650,6 +705,7 @@ mod tests {
             label: label.into(),
             parts,
             nets,
+            variants: 0,
             warnings: vec![],
         }
     }
@@ -999,6 +1055,34 @@ Read with KiCad 10.0.5
         assert!(!r.any_changes());
         assert!(r.summary().starts_with("No changes.\n"));
         assert!(r.summary().contains("Placed again on the sheet: U1\n"));
+    }
+
+    #[test]
+    fn variants_have_their_own_section() {
+        let variants = |r1: &str, name: &str| {
+            let fields = |f: &str, v: &str| [(f.to_string(), v.to_string())].into();
+            let lite = [("R1".to_string(), fields(FIELD_VALUE, r1))].into();
+            let other = [("R1".to_string(), fields(FIELD_FITTED, "no"))].into();
+            let c = circuit(vec![part("R1", "a", "1k", 1)], &[]);
+            c.with_variants([("Lite".to_string(), lite), (name.to_string(), other)].into())
+                .unwrap()
+        };
+        let mut r = report(&variants("2k", "Old"), &variants("3k", "Pro"));
+        r.old.variants = 2;
+        r.new.variants = 2;
+        assert!(r.any_changes());
+        let want = "\
+VARIANTS (4)
+~ Lite       R1: value 2k -> 3k
+- Old        removed
++ Pro        new variant
+~ Pro        R1: fitted (as in the base design) -> no
+
+0 net changes, 0 renames, 0 part changes, 4 variant changes.
+Read 1 part, 0 nets and 2 variants, then 1 part, 0 nets and 2 variants.
+Read with KiCad 10.0.5
+";
+        assert_eq!(r.summary(), want);
     }
 
     #[test]

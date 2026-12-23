@@ -10,9 +10,10 @@ mod rebuild;
 mod report;
 #[cfg(test)]
 mod testing;
+mod variants;
 
 pub use model::{
-    Circuit, CircuitError, Net, Part, Pin, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD,
+    Circuit, CircuitError, Net, Part, Pin, Variant, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD,
     FIELD_SYMBOL, FIELD_VALUE,
 };
 pub use nets::{NetChange, NetChanges, NetKind, SheetRename};
@@ -21,3 +22,4 @@ pub use parts::PartChange;
 pub use rebuild::check_for_tests;
 pub use rebuild::{compare, CompareError, Comparison};
 pub use report::{CircuitReport, SideInfo};
+pub use variants::VariantChange;

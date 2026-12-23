@@ -17,6 +17,8 @@ use proptest::prelude::*;
 struct Design {
     parts: Vec<DesignPart>,
     nets: Vec<DesignNet>,
+    /// Name, then part key, then field.
+    variants: BTreeMap<String, BTreeMap<usize, BTreeMap<String, String>>>,
     /// Source of numbers that were never used before.
     next: usize,
     ids_dropped: bool,
@@ -61,6 +63,10 @@ enum Edit {
     ChangePinName(usize),
     DropPinNumber(usize),
     DropAllIds(bool),
+    SetInVariant(u8, usize, usize, u8),
+    ResetInVariant(u8, usize),
+    AddVariant(u8),
+    RemoveVariant(u8),
 }
 
 impl Design {
@@ -191,6 +197,11 @@ impl Design {
                 if matches!(edit, Edit::ReplaceUnderNewNumber(_)) {
                     self.parts[i].designator = format!("N{n}");
                 }
+                for variant in self.variants.values_mut() {
+                    if let Some(fields) = variant.remove(&old) {
+                        variant.insert(n, fields);
+                    }
+                }
                 for net in &mut self.nets {
                     net.pins = std::mem::take(&mut net.pins)
                         .into_iter()
@@ -220,8 +231,13 @@ impl Design {
             }
             Edit::SwapNetNames(a, b) => {
                 if let (Some(a), Some(b)) = (self.net(*a), self.net(*b)) {
-                    let name = self.nets[a].name.clone();
-                    self.nets[a].name = std::mem::replace(&mut self.nets[b].name, name);
+                    if a == b {
+                        return;
+                    }
+                    // Whether a name is made up goes with the name.
+                    let pins = std::mem::take(&mut self.nets[a].pins);
+                    let pins = std::mem::replace(&mut self.nets[b].pins, pins);
+                    self.nets[a].pins = pins;
                 }
             }
             Edit::RenameSheet(deeper) => {
@@ -271,6 +287,25 @@ impl Design {
                     part.pins.remove(&pin.1);
                 }
             }
+            Edit::SetInVariant(name, i, which, to) => {
+                let key = self.parts[i % parts].key;
+                let field = [FIELD_VALUE, FIELD_FOOTPRINT, "MPN"][which % 3];
+                let variant = self.variants.entry(format!("V{name}")).or_default();
+                let fields = variant.entry(key).or_default();
+                fields.insert(field.into(), format!("{to}k"));
+            }
+            Edit::ResetInVariant(name, i) => {
+                let key = self.parts[i % parts].key;
+                if let Some(variant) = self.variants.get_mut(&format!("V{name}")) {
+                    variant.remove(&key);
+                }
+            }
+            Edit::AddVariant(name) => {
+                self.variants.entry(format!("V{name}")).or_default();
+            }
+            Edit::RemoveVariant(name) => {
+                self.variants.remove(&format!("V{name}"));
+            }
             Edit::DropAllIds(leave_empty) => {
                 self.ids_dropped = true;
                 for i in 0..parts {
@@ -314,7 +349,16 @@ impl Design {
                     .collect(),
             })
             .collect();
-        Circuit::new(parts, nets).expect("edits keep the design valid")
+        let variants = self.variants.iter().map(|(name, changes)| {
+            // Changes to a part that was deleted are left behind in `variants`.
+            let of_parts = changes
+                .iter()
+                .filter_map(|(key, fields)| Some((names.get(key)?.to_string(), fields.clone())));
+            (name.clone(), of_parts.collect())
+        });
+        Circuit::new(parts, nets)
+            .and_then(|c| c.with_variants(variants.collect()))
+            .expect("edits keep the design valid")
     }
 
     /// Which nets each pin is on, as bits, with the pin's own name in this
@@ -346,7 +390,14 @@ fn design() -> impl Strategy<Value = Design> {
         0..4u8,
         any::<bool>(),
     );
-    (vec(part, 1..=40), 0..=30usize).prop_map(|(raw, net_count)| {
+    let variant = (0..4u8, any::<prop::sample::Index>(), 0..4u8);
+    (vec(part, 1..=40), 0..=30usize, vec(variant, 0..6)).prop_map(|(raw, net_count, changed)| {
+        let mut variants: BTreeMap<_, BTreeMap<_, BTreeMap<_, _>>> = BTreeMap::new();
+        for (name, part, value) in changed {
+            let variant = variants.entry(format!("V{name}")).or_default();
+            let fields = variant.entry(part.index(raw.len())).or_default();
+            fields.insert(FIELD_VALUE.to_string(), format!("{value}k"));
+        }
         let mut nets: Vec<DesignNet> = (0..net_count)
             .map(|i| DesignNet {
                 name: match i % 4 {
@@ -384,6 +435,7 @@ fn design() -> impl Strategy<Value = Design> {
         Design {
             parts,
             nets,
+            variants,
             next: 1000,
             ids_dropped: false,
         }
@@ -413,6 +465,10 @@ fn edit() -> impl Strategy<Value = Edit> {
         1 => n().prop_map(Edit::ChangePinName),
         1 => n().prop_map(Edit::DropPinNumber),
         1 => any::<bool>().prop_map(Edit::DropAllIds),
+        2 => (0..4u8, n(), n(), 0..4u8).prop_map(|(a, b, c, d)| Edit::SetInVariant(a, b, c, d)),
+        1 => (0..4u8, n()).prop_map(|(a, b)| Edit::ResetInVariant(a, b)),
+        1 => (0..4u8).prop_map(Edit::AddVariant),
+        1 => (0..4u8).prop_map(Edit::RemoveVariant),
     ]
 }
 
@@ -482,6 +538,7 @@ proptest! {
         prop_assert!(c.parts.is_empty());
         prop_assert!(c.nets.changes.is_empty());
         prop_assert!(c.nets.sheet_renames.is_empty());
+        prop_assert!(c.variants.is_empty());
         prop_assert!(!c.by_designator_only);
     }
 
@@ -497,6 +554,11 @@ proptest! {
             }
             let mut c = full.clone();
             let gone = c.parts.remove(i);
+            prop_assert!(check_for_tests(&old, &new, &c).is_err(), "without {gone:?}");
+        }
+        for i in 0..full.variants.len() {
+            let mut c = full.clone();
+            let gone = c.variants.remove(i);
             prop_assert!(check_for_tests(&old, &new, &c).is_err(), "without {gone:?}");
         }
         for i in 0..full.nets.changes.len() {
@@ -526,6 +588,7 @@ proptest! {
             label: String::new(),
             parts: c.parts().len(),
             nets: c.nets().len(),
+            variants: c.variants().len(),
             warnings: vec![],
         };
         let report = CircuitReport::new(c.clone(), side(&old), side(&new), "test".into());
@@ -557,6 +620,7 @@ proptest! {
             };
             prop_assert_eq!(parts(&old), parts(&new));
             prop_assert_eq!(nets(&old), nets(&new));
+            prop_assert_eq!(old.variants(), new.variants());
         }
     }
 }

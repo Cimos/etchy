@@ -28,6 +28,15 @@ pub struct SheetTree {
     pub designators: BTreeMap<String, BTreeSet<String>>,
     /// The newest file format in the set.
     pub format_version: u64,
+    /// Every design variant named in the sheets or the project, including those
+    /// that change nothing.
+    pub variants: BTreeSet<String>,
+    /// For each variant, the parts it changes in a way that KiCad's netlist
+    /// should show.
+    pub changed_in_variants: BTreeMap<String, BTreeSet<String>>,
+    /// For each variant, the parts it puts on the board (`true`) or takes off it.
+    /// KiCad 10.0.9 leaves this out of its netlist.
+    pub on_board_in_variants: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -46,8 +55,18 @@ pub fn read_sheets(root: &Path) -> Result<SheetTree, ConvertError> {
             id_path: format!("/{}", file.uuid),
             path: "/".into(),
             shown: "/".into(),
+            base: Settings::default(),
+            variants: BTreeMap::new(),
         };
         walk.sheet(&top, file, place, &mut Vec::new())?;
+    }
+    if let Some(project) = read_project(&root)? {
+        let variants = project["schematic"]["variants"].as_array();
+        let names = variants
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v["name"].as_str());
+        walk.variants.extend(names.map(String::from));
     }
     walk.finish()
 }
@@ -197,6 +216,49 @@ struct Place {
     path: String,
     /// Made of sheet names, for messages.
     shown: String,
+    /// What the sheets above say about every part below them.
+    base: Settings,
+    /// The same in each variant that says something else.
+    variants: BTreeMap<String, Settings>,
+}
+
+/// Whether a part, or every part on a sheet, is fitted and on the board. A part
+/// is only if every sheet above it is too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Settings {
+    fitted: bool,
+    on_board: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            fitted: true,
+            on_board: true,
+        }
+    }
+}
+
+impl Settings {
+    fn read(node: &Node) -> Self {
+        Self::default().changed_by(node)
+    }
+
+    /// These settings with those that `node` gives in place of them.
+    fn changed_by(self, node: &Node) -> Self {
+        let yes = |name: &str| value(node, name).map(|v| v == "yes");
+        Self {
+            fitted: yes("dnp").map_or(self.fitted, |dnp| !dnp),
+            on_board: yes("on_board").unwrap_or(self.on_board),
+        }
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            fitted: self.fitted && other.fitted,
+            on_board: self.on_board && other.on_board,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -211,6 +273,9 @@ struct Walk {
     /// For each designator, the library symbol, unit and sheet of each symbol.
     placed: BTreeMap<String, Vec<(String, u64, String)>>,
     unnumbered: BTreeSet<String>,
+    variants: BTreeSet<String>,
+    changed_in_variants: BTreeMap<String, BTreeSet<String>>,
+    on_board_in_variants: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 impl Walk {
@@ -258,7 +323,22 @@ impl Walk {
                 return bad(format!("{} contains itself", next.display()));
             }
             let sub_file = self.file(&next)?;
+            let own = sub.variants.get(&place.id_path);
+            let names = own
+                .into_iter()
+                .flat_map(BTreeMap::keys)
+                .chain(place.variants.keys());
+            let variants: BTreeMap<String, Settings> = names
+                .map(|name| {
+                    let above = place.variants.get(name).copied().unwrap_or(place.base);
+                    let own = own.and_then(|v| v.get(name)).copied().unwrap_or(sub.base);
+                    (name.clone(), above.and(own))
+                })
+                .collect();
+            self.variants.extend(variants.keys().cloned());
             let place = Place {
+                base: place.base.and(sub.base),
+                variants,
                 id_path: format!("{}/{}", place.id_path, sub.uuid),
                 path: format!("{}{}/", place.path, sub.uuid),
                 shown: format!("{}{}/", place.shown, sub.name),
@@ -288,8 +368,34 @@ impl Walk {
             self.unnumbered.insert(format!("{reference} on {shown}"));
         }
         on_sheet.insert(reference.clone());
+        self.symbol_variants(symbol, place, &reference);
         let placed = self.placed.entry(reference).or_default();
         placed.push((symbol.library.clone(), unit, shown));
+    }
+
+    fn symbol_variants(&mut self, symbol: &Symbol, place: &Place, reference: &str) {
+        let own = symbol.variants.get(&place.id_path);
+        let names: BTreeSet<&String> = own
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .chain(place.variants.keys())
+            .collect();
+        let base = place.base.and(symbol.base);
+        for name in names {
+            let above = place.variants.get(name).copied().unwrap_or(place.base);
+            let own = own.and_then(|v| v.get(name));
+            let now = above.and(own.map_or(symbol.base, |v| v.settings));
+            self.variants.insert(name.clone());
+            if now.fitted != base.fitted || own.is_some_and(|v| v.changes_a_field) {
+                let changed = self.changed_in_variants.entry(name.clone()).or_default();
+                changed.insert(reference.into());
+            }
+            if now.on_board != base.on_board {
+                let parts = self.on_board_in_variants.entry(name.clone()).or_default();
+                // If the units of one part disagree, the part is off the board.
+                *parts.entry(reference.into()).or_insert(true) &= now.on_board;
+            }
+        }
     }
 
     fn finish(self) -> Result<SheetTree, ConvertError> {
@@ -327,6 +433,9 @@ impl Walk {
             paths: self.paths,
             designators,
             format_version: self.read.values().map(|f| f.version).max().unwrap_or(0),
+            variants: self.variants,
+            changed_in_variants: self.changed_in_variants,
+            on_board_in_variants: self.on_board_in_variants,
         })
     }
 }
@@ -349,12 +458,23 @@ struct Symbol {
     unit: u64,
     /// Designator and unit by sheet path, with the root's id.
     instances: BTreeMap<String, (String, u64)>,
+    base: Settings,
+    /// By sheet path, then variant name.
+    variants: BTreeMap<String, BTreeMap<String, SymbolVariant>>,
+}
+
+struct SymbolVariant {
+    settings: Settings,
+    changes_a_field: bool,
 }
 
 struct Sub {
     uuid: String,
     name: String,
     file: String,
+    base: Settings,
+    /// By the path of the sheet it is on, then variant name.
+    variants: BTreeMap<String, BTreeMap<String, Settings>>,
 }
 
 fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
@@ -382,9 +502,23 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
         match head(node) {
             Some("symbol") => {
                 let uuid = value(node, "uuid").ok_or_else(|| wrong("has a symbol with no id"))?;
+                let base = Settings::read(node);
                 let mut instances = BTreeMap::new();
-                for project in lists(node, "instances").flat_map(|n| lists(n, "project")) {
-                    instances.extend(lists(project, "path").filter_map(instance));
+                let mut variants = BTreeMap::new();
+                for place in places(node) {
+                    let Some((path, reference)) = instance(place) else {
+                        continue;
+                    };
+                    let here = named_variants(place, |v| SymbolVariant {
+                        settings: base.changed_by(v),
+                        changes_a_field: lists(v, "field").any(|field| {
+                            let (name, text) = (value(field, "name"), value(field, "value"));
+                            let base = name.and_then(|name| property(node, name));
+                            base.unwrap_or_default() != text.unwrap_or_default()
+                        }),
+                    });
+                    variants.insert(path.clone(), here);
+                    instances.insert(path, reference);
                 }
                 file.symbols.push(Symbol {
                     uuid: uuid.into(),
@@ -392,6 +526,8 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
                     reference: property(node, "Reference").unwrap_or_default().into(),
                     unit: number(node, "unit").unwrap_or(1),
                     instances,
+                    base,
+                    variants,
                 });
             }
             Some("sheet") => {
@@ -400,10 +536,19 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
                 let either = |a: &str, b: &str| property(node, a).or_else(|| property(node, b));
                 let sub = either("Sheetfile", "Sheet file")
                     .ok_or_else(|| wrong("has a sheet with no file name"))?;
+                let base = Settings::read(node);
+                let variants = places(node)
+                    .filter_map(|place| {
+                        let path = place.as_list()?.get(1)?.text()?;
+                        Some((path.into(), named_variants(place, |v| base.changed_by(v))))
+                    })
+                    .collect();
                 file.subs.push(Sub {
                     uuid: uuid.into(),
                     name: either("Sheetname", "Sheet name").unwrap_or_default().into(),
                     file: sub.into(),
+                    base,
+                    variants,
                 });
             }
             Some("symbol_instances") => {
@@ -413,6 +558,20 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
         }
     }
     Ok(file)
+}
+
+/// The records of where a symbol or sheet is used:
+/// `(instances (project "name" (path ...)))`
+fn places(node: &Node) -> impl Iterator<Item = &Node> {
+    let projects = lists(node, "instances").flat_map(|n| lists(n, "project"));
+    projects.flat_map(|n| lists(n, "path"))
+}
+
+/// `(variant (name "Lite") ...)` directly inside `place`, by name.
+fn named_variants<T>(place: &Node, read: impl Fn(&Node) -> T) -> BTreeMap<String, T> {
+    lists(place, "variant")
+        .filter_map(|v| Some((value(v, "name")?.to_string(), read(v))))
+        .collect()
 }
 
 /// `(path "/<id>" (reference "R1") (unit 1))`
@@ -743,6 +902,73 @@ mod tests {
         // With no record at all, the symbol's own field is used.
         d.sheet("main.kicad_sch", &[("a", "x.kicad_sch")], "");
         assert_eq!(d.read().unwrap().designators["/a/"], names(&["R99"]));
+    }
+
+    /// Variant, part, and what `parts` says about it.
+    fn on_board(t: &SheetTree) -> Vec<(&str, &str, bool)> {
+        let parts = t.on_board_in_variants.iter();
+        parts
+            .flat_map(|(v, parts)| parts.iter().map(move |(p, on)| (&**v, &**p, *on)))
+            .collect()
+    }
+
+    #[test]
+    fn variants_are_read_from_the_files() {
+        let d = Design::new();
+        let with = |place: &str, variants: &str| {
+            symbol("s", 1, &[(place, "R1")])
+                .replace("(unit 1)))))", &format!("(unit 1) {variants}))))"))
+        };
+        let r = with(
+            ROOT,
+            r#"(variant (name "Value") (field (name "Reference") (value "R1x")))
+            (variant (name "Same") (dnp no) (field (name "Reference") (value "R99")))
+            (variant (name "Off") (on_board no))
+            (variant (name "Dnp") (dnp yes))"#,
+        );
+        assert!(r.contains("Dnp"));
+        d.sheet("main.kicad_sch", &[], &r);
+        d.write(
+            "main.kicad_pro",
+            r#"{"schematic": {"variants": [{"name": "Unused"}]}}"#,
+        );
+        let t = d.read().unwrap();
+        assert_eq!(
+            t.variants,
+            names(&["Dnp", "Off", "Same", "Unused", "Value"])
+        );
+        let changed: Vec<_> = t.changed_in_variants.keys().map(String::as_str).collect();
+        assert_eq!(changed, ["Dnp", "Value"]);
+        assert_eq!(on_board(&t), [("Off", "R1", false)]);
+    }
+
+    #[test]
+    fn a_sheet_can_have_variants_too() {
+        // The sheet is off the board in the base design. NoPsu does not fit it,
+        // and OnBoard puts it back.
+        let d = Design::new();
+        d.sheet("main.kicad_sch", &[("a", "x.kicad_sch")], "");
+        let main = fs::read_to_string(d.path("main.kicad_sch"))
+            .unwrap()
+            .replace(
+                r#"(sheet (uuid "a")"#,
+                r#"(sheet (uuid "a") (on_board no) (instances (project "main"
+            (path "/id main.kicad_sch" (page "2") (variant (name "NoPsu") (dnp yes))
+            (variant (name "OnBoard") (on_board yes)))))"#,
+            );
+        d.write("main.kicad_sch", &main);
+        d.sheet(
+            "x.kicad_sch",
+            &[],
+            &symbol("t", 1, &[(&format!("{ROOT}/a"), "R1")]),
+        );
+        let t = d.read().unwrap();
+        assert_eq!(t.variants, names(&["NoPsu", "OnBoard"]));
+        assert_eq!(
+            t.changed_in_variants,
+            [("NoPsu".into(), names(&["R1"]))].into()
+        );
+        assert_eq!(on_board(&t), [("OnBoard", "R1", true)]);
     }
 
     #[test]

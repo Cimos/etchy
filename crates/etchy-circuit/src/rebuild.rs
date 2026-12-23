@@ -8,13 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::nets::{net_changes, NetChange, NetChanges, NetKind};
 use crate::parts::{match_parts, part_changes, PartChange};
-use crate::{Circuit, Pin};
+use crate::variants::{variant_changes, VariantChange};
+use crate::{Circuit, Pin, Variant};
 
 /// Everything that changed between two circuits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
     pub parts: Vec<PartChange>,
     pub nets: NetChanges,
+    pub variants: Vec<VariantChange>,
     /// Too few parts kept their identity, so designators alone were used.
     pub by_designator_only: bool,
 }
@@ -32,6 +34,7 @@ pub fn compare(old: &Circuit, new: &Circuit) -> Result<Comparison, CompareError>
     let comparison = Comparison {
         parts: part_changes(old, new, &m),
         nets: net_changes(old, new, &m),
+        variants: variant_changes(old, new, &m),
         by_designator_only: m.by_designator_only,
     };
     check(old, new, &comparison)?;
@@ -45,10 +48,11 @@ pub fn check_for_tests(old: &Circuit, new: &Circuit, c: &Comparison) -> Result<(
 }
 
 /// Applies the list to `old` and compares the result with `new`: every
-/// designator, field, pin, net name and set of pins. Ids are not compared.
+/// designator, field, pin, net name, set of pins and variant. Ids are not compared.
 pub(crate) fn check(old: &Circuit, new: &Circuit, c: &Comparison) -> Result<(), CompareError> {
     let names = rebuild_parts(old, new, &c.parts)?;
     rebuild_nets(old, new, &c.nets.changes, &names)?;
+    rebuild_variants(old, new, &c.variants, &names)?;
     for change in &c.nets.changes {
         check_kind(old, new, change)?;
     }
@@ -257,6 +261,69 @@ fn rebuild_nets(
     }
     match after.keys().next() {
         Some(name) => wrong(format!("net {name} should be gone")),
+        None => Ok(()),
+    }
+}
+
+fn rebuild_variants(
+    old: &Circuit,
+    new: &Circuit,
+    changes: &[VariantChange],
+    names: &BTreeMap<&str, &str>,
+) -> Result<(), CompareError> {
+    let mut variants: BTreeMap<&str, Variant> = BTreeMap::new();
+    for (name, variant) in old.variants() {
+        let renamed = variant.iter().filter_map(|(part, fields)| {
+            let part = names.get(part.as_str())?;
+            Some((part.to_string(), fields.clone()))
+        });
+        variants.insert(name, renamed.collect());
+    }
+    for change in changes {
+        match change {
+            VariantChange::Added { variant } => {
+                if variants.insert(variant, Variant::new()).is_some() {
+                    return wrong(format!("variant {variant} was there before"));
+                }
+            }
+            VariantChange::Removed { variant } => {
+                if variants.remove(variant.as_str()).is_none() {
+                    return wrong(format!("variant {variant} was not there before"));
+                }
+            }
+            VariantChange::Field {
+                variant,
+                designator,
+                field,
+                old: before,
+                new: after,
+            } => {
+                let Some(parts) = variants.get_mut(variant.as_str()) else {
+                    return wrong(format!("changed variant {variant} does not exist"));
+                };
+                let fields = parts.entry(designator.clone()).or_default();
+                let was = match after {
+                    Some(text) => fields.insert(field.clone(), text.clone()),
+                    None => fields.remove(field),
+                };
+                if fields.is_empty() {
+                    parts.remove(designator);
+                }
+                if was != *before || before == after {
+                    return wrong(format!(
+                        "variant {variant} had a different {field} for {designator}"
+                    ));
+                }
+            }
+        }
+    }
+    for (name, variant) in new.variants() {
+        if variants.remove(name.as_str()).as_ref() != Some(variant) {
+            return wrong(format!("variant {name} differs"));
+        }
+    }
+    match variants.keys().next() {
+        Some(name) => wrong(format!("variant {name} should be gone")),
         None => Ok(()),
     }
 }

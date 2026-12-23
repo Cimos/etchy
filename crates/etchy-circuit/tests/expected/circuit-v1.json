@@ -9,12 +9,14 @@
     "label": "old/main.kicad_sch",
     "parts": 412,
     "nets": 268,
+    "variants": 0,
     "warnings": []
   },
   "new": {
     "label": "new/main.kicad_sch",
     "parts": 413,
     "nets": 268,
+    "variants": 0,
     "warnings": []
   },
   "parts": [
@@ -95,5 +97,6 @@
       }
     ],
     "sheet_renames": []
-  }
+  },
+  "variants": []
 }

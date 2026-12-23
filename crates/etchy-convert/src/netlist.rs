@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use etchy_circuit::{
-    Circuit, Net, Part, Pin, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD, FIELD_SYMBOL,
+    Circuit, Net, Part, Pin, Variant, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD, FIELD_SYMBOL,
     FIELD_VALUE,
 };
 use quick_xml::events::{BytesStart, Event};
@@ -186,6 +186,11 @@ struct Comp {
     ids: Vec<String>,
     /// KiCad 10 and later. Earlier versions list pins only in the library part.
     pins: Option<BTreeSet<String>>,
+    /// What each variant changes, under etchy's field names.
+    variants: BTreeMap<String, BTreeMap<String, String>>,
+    variant: String,
+    /// Variant, flag such as `dnp`, and whether it is set.
+    variant_flags: Vec<(String, String, bool)>,
 }
 
 struct RawNet {
@@ -249,6 +254,23 @@ impl Content {
                         comp.flags.insert(need("name")?);
                     }
                 },
+                (["variants", "variant"], None) => {
+                    comp.variant = need("name")?;
+                    comp.variants.entry(comp.variant.clone()).or_default();
+                }
+                (["variants", "variant", "property"], None) => {
+                    let on = match need("value")?.as_str() {
+                        "1" => true,
+                        "0" => false,
+                        other => return bad(format!("a variant has the unknown setting {other}")),
+                    };
+                    comp.variant_flags
+                        .push((comp.variant.clone(), need("name")?, on));
+                }
+                (["variants", "variant", "fields", "field"], Some(text)) => {
+                    let changes = comp.variants.entry(comp.variant.clone()).or_default();
+                    changes.insert(field_name(&need("name")?), text.into());
+                }
                 (["sheetpath"], None) => comp.sheet = need("tstamps")?,
                 (["tstamps"], Some(text)) => {
                     comp.ids = text.split_whitespace().map(String::from).collect();
@@ -317,6 +339,7 @@ impl Content {
 
         let mut parts = Vec::new();
         let mut parts_per_sheet: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut variants: BTreeMap<String, Variant> = BTreeMap::new();
         for comp in &self.comps {
             let library = self.libparts.get(&comp.symbol);
             let named = |number: &String| {
@@ -332,6 +355,10 @@ impl Content {
             for (number, names) in on_nets.get(comp.reference.as_str()).into_iter().flatten() {
                 let names: Vec<&str> = names.iter().copied().collect();
                 pins.insert(number.to_string(), names.join(" / "));
+            }
+            for (variant, changes) in comp.all_variants() {
+                let variant = variants.entry(variant).or_default();
+                variant.insert(comp.reference.clone(), changes);
             }
             parts.push(Part {
                 designator: comp.reference.clone(),
@@ -389,7 +416,7 @@ impl Content {
         }
 
         Ok(Netlist {
-            circuit: Circuit::new(parts, nets)?,
+            circuit: Circuit::new(parts, nets)?.with_variants(variants)?,
             tool: self.tool,
             sheets: self.sheets,
             parts_per_sheet,
@@ -436,6 +463,24 @@ fn field_name(kicad: &str) -> String {
 }
 
 impl Comp {
+    /// KiCad lists every variant in every netlist. Its `--variant` option makes
+    /// no difference to a netlist, not even for a name that does not exist.
+    fn all_variants(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        let mut variants = self.variants.clone();
+        for (variant, flag, on) in &self.variant_flags {
+            let changes = variants.entry(variant.clone()).or_default();
+            let word = |yes: bool| if yes { "yes" } else { "no" }.to_string();
+            match flag.as_str() {
+                "dnp" => changes.insert(FIELD_FITTED.into(), word(!on)),
+                "exclude_from_board" => changes.insert(FIELD_ON_BOARD.into(), word(!on)),
+                // The base design has these only when they are set.
+                _ if *on != self.flags.contains(flag) => changes.insert(flag_name(flag), word(*on)),
+                _ => None,
+            };
+        }
+        variants
+    }
+
     fn all_fields(&self) -> BTreeMap<String, String> {
         let mut fields = BTreeMap::new();
         for (name, value) in &self.fields {
@@ -492,6 +537,9 @@ mod tests {
         include_bytes!("../../../corpus/native/kicad/schematics/netlists/kicad10.xml");
     const DUPLICATE_PIN: &[u8] =
         include_bytes!("../../../corpus/native/kicad/schematics/netlists/duplicate-pin.xml");
+
+    const VARIANTS: &[u8] =
+        include_bytes!("../../../corpus/native/kicad/schematics/netlists/variants.xml");
 
     /// A small netlist in KiCad 10's form around the given parts and nets.
     fn netlist(comps: &str, nets: &str) -> String {
@@ -737,6 +785,71 @@ mod tests {
         assert_eq!(n.warnings, ["pin J1.1 is on 2 nets: 3V3, SCK_MCU"]);
         // The library lists only one of the two names.
         assert_eq!(n.circuit.parts()["J1"].pins["1"], "A / A2");
+    }
+
+    #[test]
+    fn variants_hold_what_differs_from_the_base() {
+        // Real KiCad output. R3 is not fitted in the base design, and NoPsu
+        // leaves out a whole sheet.
+        let n = read_kicad_netlist(VARIANTS).unwrap();
+        let shown: Vec<String> = n
+            .circuit
+            .variants()
+            .iter()
+            .flat_map(|(variant, parts)| {
+                parts.iter().flat_map(move |(part, fields)| {
+                    let one = move |(f, v): (&String, &String)| format!("{variant} {part} {f}={v}");
+                    fields.iter().map(one)
+                })
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "FLAGS R1 exclude from bom=yes",
+                "FLAGS R1 exclude from pos files=yes",
+                "FLAGS R1 exclude from sim=yes",
+                "Lite R3 MPN=XYZ",
+                "Lite R3 New=n",
+                "Lite R3 Tol=",
+                "Lite R3 fitted=yes",
+                "Lite R5 value=9k",
+                "NoPsu C2 fitted=no",
+                "NoPsu R4 fitted=no",
+                "NoPsu R5 fitted=no",
+                "OnlyInSymbol R3 footprint=f:x",
+            ]
+        );
+        // The base values are the design's own.
+        let r3 = &n.circuit.parts()["R3"].fields;
+        assert_eq!((&*r3[FIELD_FITTED], &*r3["MPN"]), ("no", "ABC"));
+        // Real fields named like etchy's own.
+        let c1 = &n.circuit.parts()["C1"].fields;
+        assert_eq!(c1["value (field) (field)"], "hello");
+        assert_eq!(c1["fitted (field)"], "maybe");
+    }
+
+    #[test]
+    fn a_variant_can_undo_a_flag() {
+        let variant = |flag: &str, v: &str| {
+            format!(
+                r#"<property name="exclude_from_bom"/><variants><variant name="V">
+                <property name="{flag}" value="{v}"/></variant></variants>"#
+            )
+        };
+        let read = |more: &str| read(&comp("R1", &["1"], more), "").circuit.variants()["V"].clone();
+        assert_eq!(
+            read(&variant("exclude_from_bom", "0"))["R1"]["exclude from bom"],
+            "no"
+        );
+        assert!(read(&variant("exclude_from_bom", "1")).is_empty());
+        assert!(read(&variant("exclude_from_sim", "0")).is_empty());
+        assert_eq!(
+            read(&variant("exclude_from_board", "1"))["R1"][FIELD_ON_BOARD],
+            "no"
+        );
+        let xml = netlist(&comp("R1", &["1"], &variant("dnp", "maybe")), "");
+        assert!(read_kicad_netlist(xml.as_bytes()).is_err());
     }
 
     #[test]

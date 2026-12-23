@@ -70,15 +70,22 @@ pub enum CircuitError {
     DuplicateNet(String),
     #[error("a net has pin {0}, but no part has that pin")]
     UnknownPart(Pin),
+    #[error("variant {variant} changes part {part}, but there is no such part")]
+    UnknownVariantPart { variant: String, part: String },
     #[error("there are no parts")]
     Empty,
 }
+
+/// What one variant changes from the base design: designator, then field, then
+/// the value in this variant.
+pub type Variant = BTreeMap<String, BTreeMap<String, String>>;
 
 /// One revision of a design, checked and in a fixed order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Circuit {
     parts: BTreeMap<String, Part>,
     nets: BTreeMap<String, Net>,
+    variants: BTreeMap<String, Variant>,
 }
 
 impl Circuit {
@@ -124,7 +131,34 @@ impl Circuit {
             }
         }
         let nets = nets.into_iter().map(|n| (n.name.clone(), n)).collect();
-        Ok(Self { parts, nets })
+        Ok(Self {
+            parts,
+            nets,
+            variants: BTreeMap::new(),
+        })
+    }
+
+    /// Adds the design's variants by name. The parts and nets stay those of the
+    /// base design. Anything a variant leaves as it is in the base is dropped,
+    /// but a variant that changes nothing is still kept.
+    pub fn with_variants(
+        mut self,
+        mut variants: BTreeMap<String, Variant>,
+    ) -> Result<Self, CircuitError> {
+        for (name, variant) in &mut variants {
+            for (part, fields) in variant.iter_mut() {
+                let Some(base) = self.parts.get(part) else {
+                    return Err(CircuitError::UnknownVariantPart {
+                        variant: name.clone(),
+                        part: part.clone(),
+                    });
+                };
+                fields.retain(|field, value| base.fields.get(field) != Some(value));
+            }
+            variant.retain(|_, fields| !fields.is_empty());
+        }
+        self.variants = variants;
+        Ok(self)
     }
 
     /// Every part, by designator.
@@ -135,6 +169,11 @@ impl Circuit {
     /// Every net, by name.
     pub fn nets(&self) -> &BTreeMap<String, Net> {
         &self.nets
+    }
+
+    /// Every variant, by name.
+    pub fn variants(&self) -> &BTreeMap<String, Variant> {
+        &self.variants
     }
 }
 
