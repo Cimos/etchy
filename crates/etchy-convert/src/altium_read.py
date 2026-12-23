@@ -304,7 +304,10 @@ def read(project, output, folders):
     if payload["schema"] != "altium_monkey.design.b0":
         sys.exit("altium_monkey answers in the unknown form " + payload["schema"])
     sheets, by_page, by_document = sheets_of(design, payload["compiled_schematic_graph"])
-    said = [(d["severity"], d["code"] + ": " + d["message"]) for d in payload["diagnostics"]]
+    said = [
+        (d["severity"], d["code"] + ": " + d["message"], d.get("source_id") or "")
+        for d in payload["diagnostics"]
+    ]
     result = {
         "format": 1,
         "altium_monkey": version(),
@@ -321,8 +324,10 @@ def read(project, output, folders):
             }
             for variant in payload["variants"]
         ],
-        "errors": [text for severity, text in said if severity == "error"],
-        "warnings": [text for severity, text in said if severity != "error"],
+        "errors": [
+            {"text": text, "id": source} for severity, text, source in said if severity == "error"
+        ],
+        "warnings": [text for severity, text, _ in said if severity != "error"],
     }
     check_modules(folders)
     with output:

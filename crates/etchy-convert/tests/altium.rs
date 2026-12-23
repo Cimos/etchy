@@ -791,23 +791,77 @@ fn a_map_of_pins_to_pads_is_listed() {
     );
 }
 
+/// What altium_monkey does not join, or is not known to join, ends the comparison before
+/// anything is run. The whole list is in `altium_joins.txt`.
 #[test]
-fn a_bus_in_a_harness_is_refused() {
-    use etchy_convert::testing::with_harness;
+fn unknown_connections_are_refused_by_name_and_place() {
     let b = Bench::new();
-    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
-    fs::write(b.at("design/main.SchDoc"), with_harness(&drawing(), "CLK")).unwrap();
-    assert!(b.try_load(&path).is_ok());
-    fs::write(
-        b.at("design/main.SchDoc"),
-        with_harness(&drawing(), "D[0..1]"),
-    )
-    .unwrap();
-    let e = b.try_load(&path).unwrap_err().to_string();
-    assert!(
-        e.contains("D[0..1]") && e.contains("could be missed"),
-        "{e}"
-    );
+    let error = |records: &[&str]| {
+        let mut d = drawing();
+        for record in records {
+            d.add(*record);
+        }
+        let path = b.project("design", &[("main.SchDoc", &d)], "");
+        b.try_load(&path).map(|_| ()).map_err(|e| e.to_string())
+    };
+    let bus = "RECORD=26|LocationCount=2|X1=900|Y1=900|X2=990|Y2=900";
+    let label = "RECORD=25|Location.X=950|Location.Y=900|Text=D[0..1]";
+    assert_eq!(error(&[bus, label]), Ok(()));
+    let e = error(&[
+        bus,
+        label,
+        "RECORD=17|Location.X=990|Location.Y=900|Text=D[0..1]|IsCrossSheetConnector=T",
+    ]);
+    let e = e.unwrap_err();
+    for part in [
+        "main.SchDoc has",
+        "a bus that meets the off-sheet connector D[0..1], at 9900, 9000 mil",
+        "could be missed",
+        "Single wires and net labels work instead",
+    ] {
+        assert!(e.contains(part), "{e}");
+    }
+    let wire = "RECORD=27|LocationCount=2|X1=900|Y1=900|X2=990|Y2=900";
+    assert!(error(&[wire, label])
+        .unwrap_err()
+        .contains("D[0..1] that meets a wire"));
+    let odd = "RECORD=25|Location.X=950|Location.Y=900|Text=D[0:1..3]";
+    assert!(error(&[odd])
+        .unwrap_err()
+        .contains("a form that is not supported"));
+    // Memory for each net of it.
+    let large = "RECORD=25|Location.X=950|Location.Y=900|Text=D[0..4000000000]";
+    assert!(error(&[large])
+        .unwrap_err()
+        .contains("a form that is not supported"));
+}
+
+#[test]
+fn what_altium_monkey_fails_at_is_named() {
+    let b = Bench::new();
+    let error = |more: &dyn Fn(&mut Drawing)| {
+        let mut d = drawing();
+        more(&mut d);
+        let path = b.project("design", &[("main.SchDoc", &d)], "");
+        b.try_load(&path).unwrap_err().to_string()
+    };
+    for name in ["10m\u{b2}", "A\u{b3}", "\u{b9}"] {
+        let e = error(&|d| {
+            d.add(format!("RECORD=25|Text={name}|%UTF8%Text={name}"));
+        });
+        assert!(
+            e.contains(&format!("the name {name} on")) && e.contains("plain digits"),
+            "{e}"
+        );
+    }
+    let e = error(&|d| d.label("//CS", (900, 900)));
+    assert!(e.contains("//CS") && e.contains("two slashes"), "{e}");
+    // A mask over one pin of a part.
+    let e = error(&|d| {
+        d.part("R70", "MASKED", "1k", (900, 900));
+        d.add("RECORD=211|Location.X=930|Location.Y=890|Corner.X=950|Corner.Y=910");
+    });
+    assert!(e.contains("only some of the part R70"), "{e}");
 }
 
 /// altium_monkey leaves out blanks at the ends of text.
@@ -889,14 +943,19 @@ fn an_entry_without_a_port_is_a_warning() {
     io.add("RECORD=18|Name=BOTH");
     io.add("RECORD=18|Name=SPARE");
     let sheets = [("top.SchDoc", &top), ("io.SchDoc", &io)];
-    let says = |code: &str, text: &str| {
-        Bench::answering(&format!(
-            "p['diagnostics'] = [{{'severity': 'error', 'code': '{code}', 'message': '{text} at 1mil,2mil'}}]"
-        ))
-    };
     let entry = "sheet_entry_not_linked_to_port";
     let port = "port_not_linked_to_sheet_symbol";
-    let open = says(entry, "Sheet-Entry OPEN not matched to Port").load(&sheets, "");
+    // As altium_monkey says it, about the first record of this name.
+    let says = |code: &str, name: &str| {
+        let kind = if code == entry { 16 } else { 18 };
+        Bench::answering(&format!(
+            "rows = [r for f in self.files for r in records(self.folder + f)]\n    \
+             own = [r['UNIQUEID'] for r in rows if (r['RECORD'], r.get('NAME')) == ('{kind}', '{name}')]\n    \
+             p['diagnostics'] = [{{'severity': 'error', 'code': '{code}', 'message': \
+             'It {name} not matched at 1mil,2mil', 'source_id': (own or ['?'])[0]}}]"
+        ))
+    };
+    let open = says(entry, "OPEN").load(&sheets, "");
     let found = |s: &Schematic| {
         let mut all = s.warnings.iter();
         all.find(|w| w.kind == WarningKind::LeadsNowhere)
@@ -904,18 +963,28 @@ fn an_entry_without_a_port_is_a_warning() {
             .clone()
     };
     assert_eq!(found(&open).name, "OPEN");
-    let spare = says(port, "Port SPARE not matched to Sheet Entry").load(&sheets, "");
-    assert_eq!(found(&spare).name, "SPARE");
+    assert_eq!(found(&says(port, "SPARE").load(&sheets, "")).name, "SPARE");
     // Where the files have both sides, altium_monkey has lost it.
-    for (code, text) in [
-        (entry, "Sheet-Entry BOTH not matched to Port"),
-        (port, "Port BOTH not matched to Sheet Entry"),
-    ] {
-        let e = says(code, text).error(&sheets, "");
+    for code in [entry, port] {
+        let e = says(code, "BOTH").error(&sheets, "");
         assert!(e.contains("did not connect BOTH"), "{e}");
     }
-    let e = says("other", "Sheet-Entry OPEN not matched to Port").error(&sheets, "");
+    let e = says(entry, "NOWHERE").error(&sheets, "");
+    assert!(e.contains("not in the files"), "{e}");
+    let e = says("other", "OPEN").error(&sheets, "");
     assert!(e.contains("found errors"), "{e}");
+
+    // The same name with nothing below another symbol is no excuse for this one.
+    let other = top.sub("U_X", "SUBB", "x.SchDoc");
+    top.add(format!("RECORD=16|OwnerIndex={other}|Name=BOTH"));
+    let mut x = Drawing::new();
+    x.part("Q1", "XAAA", "1k", (0, 0));
+    x.add("RECORD=18|Name=SPARE");
+    let sheets = [("top.SchDoc", &top), ("io.SchDoc", &io), ("x.SchDoc", &x)];
+    for code in [entry, port] {
+        let e = says(code, "BOTH").error(&sheets, "");
+        assert!(e.contains("did not connect BOTH"), "{e}");
+    }
 }
 
 /// The stand-in does not follow the file, which is a case of its own here.

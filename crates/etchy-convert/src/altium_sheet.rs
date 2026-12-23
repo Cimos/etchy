@@ -121,9 +121,11 @@ pub(crate) struct Sheet {
     pub ids: BTreeSet<String>,
     pub wires: Vec<Vec<Point>>,
     pub buses: Vec<Vec<Point>>,
+    pub harness_lines: Vec<Vec<Point>>,
     /// The names of the ports.
     pub ports: BTreeSet<String>,
-    pub harnesses: Vec<Harness>,
+    /// What wires, buses and harness lines can meet, besides pins.
+    pub things: Vec<Thing>,
     /// Areas whose contents Altium leaves out, as two corners.
     pub masks: Vec<(Point, Point)>,
     /// The bytes of all records.
@@ -148,14 +150,87 @@ enum Is {
     PinParameter(usize, usize),
     Sub(usize),
     SubFile(usize),
+    /// A port or sheet entry.
+    Thing(usize),
 }
 
-/// A harness connector: a box with entries where single nets go in.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Harness {
-    low: Point,
-    high: Point,
-    pub entries: Vec<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum What {
+    Label,
+    PowerPort,
+    OffSheet,
+    Port,
+    /// With the number of its sheet symbol.
+    SheetEntry(usize),
+    /// With the number of its connector among the things.
+    HarnessEntry(usize),
+    /// The point of a harness connector where the harness goes on.
+    Connector,
+    BusEntry,
+    Junction,
+}
+
+/// Something that connects where it is met.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Thing {
+    pub what: What,
+    pub name: String,
+    /// The harness type. A single net has none.
+    pub harness: String,
+    /// One point, or the two ends of a port or bus entry.
+    pub at: Vec<Point>,
+    /// What is unusual about how it is drawn. The point is then not certain.
+    pub unusual: Option<&'static str>,
+}
+
+/// A box with entries on its sides.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    left: i64,
+    top: i64,
+    width: i64,
+    height: i64,
+}
+
+impl Frame {
+    fn new(record: &Record<'_>) -> Result<Self, String> {
+        let (left, top) = record.place("LOCATION.X", "LOCATION.Y")?;
+        let (width, height) = record.place("XSIZE", "YSIZE")?;
+        Ok(Self {
+            left,
+            top,
+            width,
+            height,
+        })
+    }
+
+    /// The entry that a record is.
+    fn entry(&self, record: &Record<'_>, what: What) -> Result<Thing, String> {
+        // In tens of the unit, and the rest in hundred-thousandths.
+        let along = record.number("DISTANCEFROMTOP")? * 1_000_000
+            + record.number("DISTANCEFROMTOP_FRAC1")?;
+        let right = self.left + self.width;
+        let (side, at) = match record.number("SIDE")? {
+            0 => (None, (self.left, self.top - along)),
+            1 => (None, (right, self.top - along)),
+            2 => (Some("at the top"), (self.left + along, self.top)),
+            3 => (
+                Some("at the bottom"),
+                (self.left + along, self.top - self.height),
+            ),
+            _ => return Err("it has an entry on an unknown side".into()),
+        };
+        let mut keys = record.0.keys();
+        let is_other =
+            keys.any(|key| key.starts_with("DISTANCEFROMTOP_") && key != "DISTANCEFROMTOP_FRAC1");
+        Ok(Thing {
+            what,
+            name: record.text("NAME"),
+            harness: record.text("HARNESSTYPE"),
+            at: vec![at],
+            unusual: side.or(is_other.then_some("at a distance that etchy does not know")),
+        })
+    }
 }
 
 /// One symbol on a sheet. A part can have several.
@@ -416,21 +491,36 @@ pub(crate) fn read_sheet(bytes: &[u8]) -> Result<Sheet, String> {
             .collect::<Result<Vec<_>, _>>()?;
         sheet.take(&records, &ranges, &mut places)?;
         for (name, stream) in &streams[1..] {
-            // The harness connector that each of its records is.
-            let mut harnesses: HashMap<i64, usize> = HashMap::new();
+            // The harness connector that each of its records is: its box, and which of the
+            // sheet's things it is.
+            let mut harnesses: HashMap<i64, (Frame, usize)> = HashMap::new();
             for (n, range) in (0..).zip(counted(stream, name)?) {
+                let size = range.len();
                 let record = Record::new(&stream[range])?;
                 let kind = record.kind()?;
-                if kind == 215 {
-                    harnesses.insert(n, sheet.harnesses.len());
-                    sheet.harnesses.push(Harness::new(&record)?);
-                } else if kind == 216 {
-                    let owner = harnesses.get(&record.number("OWNERINDEX")?);
-                    let Some(owner) = owner else {
-                        return Err("it has an entry that belongs to no harness connector".into());
-                    };
-                    let own = &mut sheet.harnesses[*owner];
-                    own.entries.push(record.text("NAME"));
+                match kind {
+                    215 => {
+                        let frame = Frame::new(&record)?;
+                        harnesses.insert(n, (frame, sheet.things.len()));
+                        sheet.things.push(connector(&record, frame)?);
+                    }
+                    216 | 217 => {
+                        let owner = harnesses.get(&record.number("OWNERINDEX")?);
+                        let Some((frame, at)) = owner else {
+                            let what = if kind == 216 { "an entry" } else { "a type" };
+                            return Err(format!(
+                                "it has {what} that belongs to no harness connector"
+                            ));
+                        };
+                        if kind == 216 {
+                            let entry = frame.entry(&record, What::HarnessEntry(*at))?;
+                            sheet.things.push(entry);
+                        } else {
+                            sheet.things[*at].harness = record.text("TEXT");
+                        }
+                    }
+                    218 => sheet.harness_lines.push(line(&record, size)?),
+                    _ => {}
                 }
                 if !LATER_KINDS.contains(&kind) {
                     return Err(format!("it has a record of kind {kind} in its {name}"));
@@ -458,6 +548,11 @@ impl Sheet {
             .collect::<Result<Vec<u16>, _>>()?;
         let mut symbols: HashMap<usize, usize> = HashMap::new();
         let mut subs: HashMap<usize, usize> = HashMap::new();
+        let mut frames = Vec::new();
+        if kinds.iter().any(|kind| (215..=218).contains(kind)) {
+            // altium_monkey does not look for them there.
+            return Err(format!("it has a harness in its {MAIN}"));
+        }
         let owner = |record: &Record<'_>| {
             let owner = record.number("OWNERINDEX")?;
             usize::try_from(owner).map_err(|_| format!("a record belongs to number {owner}"))
@@ -478,6 +573,7 @@ impl Sheet {
                 }
                 15 => {
                     subs.insert(n, self.subs.len());
+                    frames.push(Frame::new(record)?);
                     places.push(place(Is::Sub(self.subs.len())));
                     self.subs.push(SubSheet {
                         id: record.text("UNIQUEID"),
@@ -486,21 +582,45 @@ impl Sheet {
                     });
                 }
                 17 | 25 => {
+                    let what = match kinds[n] {
+                        25 => What::Label,
+                        _ if record.is_on("ISCROSSSHEETCONNECTOR") => What::OffSheet,
+                        _ => What::PowerPort,
+                    };
                     self.labels.insert(record.text("TEXT"));
+                    self.things.push(Thing {
+                        what,
+                        name: record.text("TEXT"),
+                        harness: String::new(),
+                        at: vec![record.place("LOCATION.X", "LOCATION.Y")?],
+                        unusual: None,
+                    });
                 }
                 18 => {
                     self.labels.insert(record.text("NAME"));
                     self.ports.insert(record.text("NAME"));
+                    places.push(place(Is::Thing(self.things.len())));
+                    self.things.push(port(record)?);
+                }
+                29 | 37 => {
+                    let mut at = vec![record.place("LOCATION.X", "LOCATION.Y")?];
+                    let what = match kinds[n] {
+                        29 => What::Junction,
+                        _ => {
+                            at.push(record.place("CORNER.X", "CORNER.Y")?);
+                            What::BusEntry
+                        }
+                    };
+                    self.things.push(Thing {
+                        what,
+                        name: String::new(),
+                        harness: String::new(),
+                        at,
+                        unusual: None,
+                    });
                 }
                 26 | 27 => {
-                    let count = record.number("LOCATIONCOUNT")?;
-                    // Every point has a name in the record, or is at 0.
-                    if count < 0 || count as usize > ranges[n].len() / 4 {
-                        return Err(format!("a wire has {count} points"));
-                    }
-                    let points = (1..=count)
-                        .map(|p| record.place(&format!("X{p}"), &format!("Y{p}")))
-                        .collect::<Result<_, _>>()?;
+                    let points = line(record, ranges[n].len())?;
                     match kinds[n] {
                         26 => self.buses.push(points),
                         _ => self.wires.push(points),
@@ -584,6 +704,9 @@ impl Sheet {
                         return Err("it has an entry that belongs to no sheet symbol".into());
                     };
                     self.subs[*sub].entries.push(record.text("NAME"));
+                    let entry = frames[*sub].entry(record, What::SheetEntry(*sub))?;
+                    places.push(place(Is::Thing(self.things.len())));
+                    self.things.push(entry);
                 }
                 32 => {
                     if let Some(sub) = subs.get(&owner(record)?) {
@@ -646,29 +769,6 @@ impl Sheet {
         Ok(())
     }
 
-    /// A harness entry for a whole bus, or a harness connector with a bus at it.
-    /// altium_monkey does not connect those, and says nothing.
-    pub fn bus_in_harness(&self, work: &Work<'_>) -> Result<Option<String>, ConvertError> {
-        let points: usize = self.buses.iter().map(Vec::len).sum();
-        for harness in &self.harnesses {
-            work.steps(&[points + harness.entries.len()])?;
-            if let Some(entry) = harness.entries.iter().find(|e| e.contains(['[', ']'])) {
-                return Ok(Some(format!("the harness entry {entry}")));
-            }
-            let touches = |bus: &Vec<Point>| {
-                bus.windows(2).any(|w| harness.meets(w[0], w[1]))
-                    || bus.iter().any(|p| harness.meets(*p, *p))
-            };
-            if self.buses.iter().any(touches) {
-                let first = harness.entries.first().map_or("", String::as_str);
-                return Ok(Some(format!(
-                    "a bus at the harness connector with the entry \"{first}\""
-                )));
-            }
-        }
-        Ok(None)
-    }
-
     /// Whether Altium leaves out what is at this place.
     pub fn is_masked(&self, at: Point) -> bool {
         self.masks
@@ -712,7 +812,10 @@ impl Sheet {
             let own = |s: &Symbol| s.pins.iter().map(|p| (p.number.clone(), p.end)).collect();
             sheet.symbols.iter().map(own).collect()
         };
-        if pins(&copy) != pins(self) || copy.wires != self.wires || copy.labels != self.labels {
+        let same_lines = copy.wires == self.wires
+            && copy.buses == self.buses
+            && copy.harness_lines == self.harness_lines;
+        if pins(&copy) != pins(self) || !same_lines || copy.things != self.things {
             return bad("connections");
         }
         let mut subs = copy.subs.iter().enumerate();
@@ -813,7 +916,8 @@ fn is_kept(kind: u16, key: &str, text: &str) -> Result<bool, String> {
     let plain = text.replace('\\', "/");
     if is_name(kind, key) && (plain.starts_with("//") || plain.starts_with("/??/")) {
         return Err(format!(
-            "it has the name {text}, which looks like a place on another computer"
+            "the net or part name {text} looks like a place on another computer, so etchy does \
+             not pass it on; give it a name that does not start with two slashes"
         ));
     }
     Ok(is_name(kind, key))
@@ -856,6 +960,7 @@ fn rewritten(stream: &[u8], places: &[Place], names: &CopyNames<'_>) -> Result<V
             Is::Pin(n, pin) => ("UNIQUEID", (names.pin)(*n, *pin)),
             Is::PinParameter(n, pin) => ("TEXT", (names.pin)(*n, *pin)),
             Is::Sub(n) => ("UNIQUEID", (names.sub)(*n)),
+            Is::Thing(n) => ("UNIQUEID", (names.thing)(*n)),
             Is::SubFile(n) => ("TEXT", (names.file)(*n)),
         });
         let record = Record::new(bytes)?;
@@ -888,29 +993,54 @@ pub(crate) struct CopyNames<'a> {
     pub symbol: &'a dyn Fn(usize) -> String,
     pub pin: &'a dyn Fn(usize, usize) -> String,
     pub sub: &'a dyn Fn(usize) -> String,
+    pub thing: &'a dyn Fn(usize) -> String,
     pub file: &'a dyn Fn(usize) -> String,
 }
 
-impl Harness {
-    fn new(record: &Record<'_>) -> Result<Self, String> {
-        let (x, y) = record.place("LOCATION.X", "LOCATION.Y")?;
-        let (width, height) = record.place("XSIZE", "YSIZE")?;
-        // The place is the top left corner.
-        Ok(Self {
-            low: (x, y - height),
-            high: (x + width, y),
-            entries: Vec::new(),
-        })
+/// The points of a wire, bus or harness line in a record of this size.
+fn line(record: &Record<'_>, size: usize) -> Result<Vec<Point>, String> {
+    let count = record.number("LOCATIONCOUNT")?;
+    // Every point has a name in the record, or is at 0.
+    if count < 0 || count as usize > size / 4 {
+        return Err(format!("a wire has {count} points"));
     }
+    (1..=count)
+        .map(|p| record.place(&format!("X{p}"), &format!("Y{p}")))
+        .collect()
+}
 
-    /// Whether a line is at the box or in it. For a slanted one that is only near it, the
-    /// answer can be yes as well.
-    fn meets(&self, a: Point, b: Point) -> bool {
-        a.0.max(b.0) >= self.low.0
-            && a.0.min(b.0) <= self.high.0
-            && a.1.max(b.1) >= self.low.1
-            && a.1.min(b.1) <= self.high.1
-    }
+fn port(record: &Record<'_>) -> Result<Thing, String> {
+    let (x, y) = record.place("LOCATION.X", "LOCATION.Y")?;
+    let (width, _) = record.place("WIDTH", "HEIGHT")?;
+    let is_upright = !(0..4).contains(&record.number("STYLE")?);
+    let far = match is_upright {
+        true => (x, y + width),
+        false => (x + width, y),
+    };
+    Ok(Thing {
+        what: What::Port,
+        name: record.text("NAME"),
+        harness: record.text("HARNESSTYPE"),
+        at: vec![(x, y), far],
+        unusual: is_upright.then_some("upright"),
+    })
+}
+
+fn connector(record: &Record<'_>, frame: Frame) -> Result<Thing, String> {
+    let along = record.number("PRIMARYCONNECTIONPOSITION")? * 100_000
+        + record.number("PRIMARYCONNECTIONPOSITION_FRAC")?;
+    let (side, x) = match record.number("HARNESSCONNECTORSIDE")? {
+        0 => (None, frame.left),
+        1 => (None, frame.left + frame.width),
+        _ => (Some("upright"), frame.left),
+    };
+    Ok(Thing {
+        what: What::Connector,
+        name: String::new(),
+        harness: String::new(),
+        at: vec![(x, frame.top - along)],
+        unusual: side,
+    })
 }
 
 impl Symbol {
@@ -984,7 +1114,7 @@ impl SymbolPin {
 
 /// Wire pieces by the line they are on.
 #[derive(Default)]
-struct Lines {
+pub(crate) struct Lines {
     /// By height, with both ends and the wire.
     level: HashMap<i64, Vec<(i64, i64, usize)>>,
     upright: HashMap<i64, Vec<(i64, i64, usize)>>,
@@ -992,7 +1122,7 @@ struct Lines {
 
 impl Lines {
     /// A slanted piece only connects at its ends here.
-    fn add(&mut self, a: Point, b: Point, wire: usize) {
+    pub fn add(&mut self, a: Point, b: Point, wire: usize) {
         if a.1 == b.1 {
             let list = self.level.entry(a.1).or_default();
             list.push((a.0.min(b.0), a.0.max(b.0), wire));
@@ -1002,7 +1132,7 @@ impl Lines {
         }
     }
 
-    fn through(&self, at: Point, work: &Work<'_>) -> Result<Vec<usize>, ConvertError> {
+    pub fn through(&self, at: Point, work: &Work<'_>) -> Result<Vec<usize>, ConvertError> {
         let level = self.level.get(&at.1).map(|l| (at.0, l));
         let upright = self.upright.get(&at.0).map(|l| (at.1, l));
         let mut out = Vec::new();
@@ -1016,20 +1146,20 @@ impl Lines {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Node {
+pub(crate) enum Node {
     At(Point),
     Wire(usize),
 }
 
 /// What is joined to what.
 #[derive(Default)]
-struct Groups {
+pub(crate) struct Groups {
     numbers: HashMap<Node, usize>,
     above: Vec<usize>,
 }
 
 impl Groups {
-    fn of(&mut self, node: Node) -> usize {
+    pub fn of(&mut self, node: Node) -> usize {
         let next = self.above.len();
         let mut at = *self.numbers.entry(node).or_insert(next);
         if at == next {
@@ -1042,7 +1172,7 @@ impl Groups {
         at
     }
 
-    fn join(&mut self, a: Node, b: Node) {
+    pub fn join(&mut self, a: Node, b: Node) {
         let (a, b) = (self.of(a), self.of(b));
         self.above[a] = b;
     }
@@ -1067,33 +1197,15 @@ mod tests {
         s.touching(&Work::new(&Cancel::default())).unwrap()
     }
 
-    fn bus_in_harness(s: &Sheet) -> Result<Option<String>, ConvertError> {
-        s.bus_in_harness(&Work::new(&Cancel::default()))
-    }
-
     /// Two short lists in a file can stand for very many pairs.
     #[test]
     fn what_a_sheet_multiplies_is_limited() {
         let cancel = Cancel::default();
         let limited = |sheet: &Sheet| {
             let work = Work::with(&cancel, 1_000_000, 0);
-            let (a, b) = (
-                sheet.bus_in_harness(&work).err(),
-                sheet.touching(&work).err(),
-            );
-            let e = a.or(b).expect("a limit").to_string();
+            let e = sheet.touching(&work).expect_err("a limit").to_string();
             assert!(e.contains("far too much"), "{e}");
         };
-        let box_at = |x| Harness {
-            low: (x, 0),
-            high: (x, 0),
-            entries: Vec::new(),
-        };
-        limited(&Sheet {
-            harnesses: (0..2000).map(box_at).collect(),
-            buses: vec![vec![(-5, 9), (-9, 9)]; 2000],
-            ..Sheet::default()
-        });
         limited(&Sheet {
             masks: vec![((1, 1), (2, 2)); 2000],
             wires: vec![vec![(5, 9), (9, 9)]; 2000],
@@ -1106,14 +1218,7 @@ mod tests {
         });
         cancel.cancel();
         let work = Work::new(&cancel);
-        let one = Sheet {
-            harnesses: vec![box_at(1)],
-            ..Sheet::default()
-        };
-        assert!(matches!(
-            one.bus_in_harness(&work),
-            Err(ConvertError::Cancelled)
-        ));
+        let one = Sheet::default();
         assert!(matches!(one.touching(&work), Err(ConvertError::Cancelled)));
     }
 
@@ -1176,35 +1281,73 @@ mod tests {
     }
 
     #[test]
-    fn a_bus_in_a_harness_is_seen() {
-        let with = |entry: &str, bus: &str| {
-            let mut main = vec!["RECORD=31"];
-            main.extend(Some(bus).filter(|b| !b.is_empty()));
-            let entry = format!("RECORD=216|OwnerIndexAdditionalList=T|Name={entry}");
-            let bytes = file(&[
-                (MAIN, stream(&main)),
-                (
-                    MORE,
-                    stream(&[
-                        "RECORD=215|Location.X=200|Location.Y=300|XSize=60|YSize=60",
-                        &entry,
-                    ]),
-                ),
-            ]);
-            bus_in_harness(&read_sheet(&bytes).unwrap()).unwrap()
+    fn where_things_are_met_is_read() {
+        let main = [
+            "RECORD=15|Location.X=100|Location.Y=300|XSize=60|YSize=50|UniqueID=A",
+            "RECORD=16|OwnerIndex=0|DistanceFromTop=1|DistanceFromTop_Frac1=500000|Name=D[0..1]",
+            "RECORD=16|OwnerIndex=0|DistanceFromTop=2|Side=1|Name=H|HarnessType=U",
+            "RECORD=16|OwnerIndex=0|DistanceFromTop=2|Side=3|Name=S",
+            "RECORD=18|Location.X=10|Location.Y=20|Width=30|Name=P",
+            "RECORD=18|Location.X=10|Location.Y=20|Width=30|Style=5|Name=Q",
+            "RECORD=17|Location.X=1|Text=X|IsCrossSheetConnector=T",
+            "RECORD=37|Location.X=1|Corner.X=2|Corner.Y=3",
+        ];
+        let later = [
+            "RECORD=215|Location.X=200|Location.Y=300|XSize=60|YSize=60|\
+             PrimaryConnectionPosition=10|HarnessConnectorSide=1",
+            "RECORD=216|OwnerIndexAdditionalList=T|DistanceFromTop=3|Name=E",
+            "RECORD=217|OwnerIndexAdditionalList=T|Text=U",
+            "RECORD=218|LocationCount=2|X1=260|Y1=290|X2=300|Y2=290",
+        ];
+        let s = read_sheet(&file(&[(MAIN, stream(&main)), (MORE, stream(&later))])).unwrap();
+        let find = |name: &str| s.things.iter().find(|t| t.name == name).unwrap();
+        let at = |name: &str| -> Vec<Point> {
+            let points = find(name).at.iter();
+            points.map(|(x, y)| (x / 100_000, y / 100_000)).collect()
         };
-        let bus = |x: i32, y: i32| format!("RECORD=26|LocationCount=2|X1=100|Y1={y}|X2={x}|Y2={y}");
-        assert!(with("D[0..1]", "").unwrap().contains("entry D[0..1]"));
-        assert!(with("D", &bus(200, 280)).unwrap().contains("a bus at"));
-        assert!(with("D", &bus(400, 250)).is_some());
-        assert_eq!(with("D", ""), None);
-        assert_eq!(with("D", &bus(190, 280)), None);
-        assert_eq!(with("D", &bus(400, 310)), None);
-        let e = error(&file(&[
-            (MAIN, stream(&["RECORD=31"])),
-            (MORE, stream(&["RECORD=216|OwnerIndex=0|Name=X"])),
-        ]));
-        assert!(e.contains("no harness connector"), "{e}");
+        assert_eq!(at("D[0..1]"), [(100, 285)]);
+        assert_eq!(at("H"), [(160, 280)]);
+        assert_eq!(
+            (at("S"), find("S").unusual),
+            (vec![(120, 250)], Some("at the bottom"))
+        );
+        assert_eq!(at("P"), [(10, 20), (40, 20)]);
+        assert_eq!(
+            (at("Q"), find("Q").unusual),
+            (vec![(10, 20), (10, 50)], Some("upright"))
+        );
+        assert_eq!(at("E"), [(200, 270)]);
+        assert_eq!(find("X").what, What::OffSheet);
+        let connector = s.things.iter().find(|t| t.what == What::Connector).unwrap();
+        assert_eq!(
+            (connector.at[0], connector.harness.as_str()),
+            ((26_000_000, 29_000_000), "U")
+        );
+        assert_eq!(s.harness_lines[0].len(), 2);
+        assert_eq!(
+            s.things
+                .iter()
+                .find(|t| t.what == What::BusEntry)
+                .unwrap()
+                .at
+                .len(),
+            2
+        );
+
+        for what in [
+            "RECORD=216|OwnerIndex=0|Name=X",
+            "RECORD=217|OwnerIndex=0|Text=X",
+        ] {
+            let e = error(&file(&[
+                (MAIN, stream(&["RECORD=31"])),
+                (MORE, stream(&[what])),
+            ]));
+            assert!(e.contains("no harness connector"), "{e}");
+        }
+        for kind in 215..=218 {
+            let e = error(&file(&[(MAIN, stream(&[&format!("RECORD={kind}")]))]));
+            assert!(e.contains("a harness in its FileHeader"), "{e}");
+        }
     }
 
     #[test]
@@ -1355,6 +1498,7 @@ mod tests {
                 symbol: &none,
                 pin: &|_, _| String::new(),
                 sub: &none,
+                thing: &|_| "OWN".into(),
                 file: &none,
             })
             .unwrap();
@@ -1369,6 +1513,7 @@ mod tests {
             symbol: &|_| "OWN".into(),
             pin: &|_, _| String::new(),
             sub: &|_| "OWN".into(),
+            thing: &|_| "OWN".into(),
             file: &own,
         };
         for kind in KINDS {
@@ -1385,9 +1530,14 @@ mod tests {
                 "Later",
             ] {
                 for value in [r"C:\SECRET", "../SECRET", "SECRET.SchDoc"] {
-                    let mut d = Drawing::new();
-                    d.add(format!("RECORD={kind}|{key}={value}"));
-                    let copy = read(&d).copy(&names).unwrap();
+                    let record = format!("RECORD={kind}|{key}={value}");
+                    let streams = match (215..=218).contains(&kind) {
+                        true => [stream(&["RECORD=31"]), stream(&["RECORD=215", &record])],
+                        false => [stream(&[&record]), stream(&[])],
+                    };
+                    let [main, more] = streams;
+                    let bytes = file(&[(MAIN, main), (MORE, more)]);
+                    let copy = read_sheet(&bytes).unwrap().copy(&names).unwrap();
                     let text = String::from_utf8_lossy(&copy);
                     let plain = capitals(key.as_bytes());
                     let plain = plain.strip_prefix("%UTF8%").unwrap_or(&plain);
@@ -1472,6 +1622,7 @@ mod tests {
                 symbol: &|n| format!("S{n}"),
                 pin: &|n, p| format!("P{n}{p}"),
                 sub: &|n| format!("B{n}"),
+                thing: &|_| "OWN".into(),
                 file: &|n| format!("file-{n}.SchDoc"),
             })
             .unwrap();

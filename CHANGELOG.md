@@ -20,6 +20,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   Python 3 with the package altium_monkey; set `ETCHY_ALTIUM_PYTHON` if it isn't
   found. etchy reads the sheets itself as well, and stops if altium_monkey left
   out a sheet, a part, a pin or a plain connection.
+  Buses and signal harnesses are compared where altium_monkey is known to join
+  them, and refused by name and place where it is not; `docs/TRUST.md` has the
+  list.
 - The desktop viewer shows the same schematic comparison as a list with search,
   folding, and a net's pins on both sides. It reloads when any sheet changes.
   Settings has fields for the `kicad-cli` and the Python to use.

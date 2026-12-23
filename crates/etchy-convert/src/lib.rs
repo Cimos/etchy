@@ -8,8 +8,11 @@ compile_error!("etchy-convert runs other programs, so it can't be built for the 
 
 mod altium;
 mod altium_fields;
+#[doc(hidden)]
+pub mod altium_joins;
 mod altium_load;
 mod altium_project;
+mod altium_rule;
 mod altium_sheet;
 mod altium_text;
 mod altium_tree;

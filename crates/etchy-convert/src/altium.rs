@@ -49,6 +49,8 @@ pub(crate) struct Details {
     pub not_fitted: BTreeMap<String, BTreeSet<String>>,
     /// It read the file with the project's own numbers for parts.
     pub annotation: bool,
+    /// The id that each error is about, or nothing.
+    pub error_ids: Vec<String>,
 }
 
 /// One net as altium_monkey lists it.
@@ -94,8 +96,15 @@ struct Answer {
     parts: Vec<RawPart>,
     nets: Vec<RawNet>,
     variants: Vec<RawVariant>,
-    errors: Vec<String>,
+    errors: Vec<RawError>,
     warnings: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawError {
+    text: String,
+    /// The unique id of what it is about, if it is about one record.
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -306,7 +315,8 @@ impl Answer {
         for variant in &mut self.variants {
             variant.not_fitted.iter_mut().try_for_each(put)?;
         }
-        let said = self.errors.iter_mut().chain(&mut self.warnings);
+        let errors = self.errors.iter_mut().map(|e| &mut e.text);
+        let said = errors.chain(&mut self.warnings);
         said.chain([&mut self.altium_monkey]).try_for_each(put)
     }
 
@@ -407,13 +417,15 @@ impl Answer {
             let not_fitted = variant.not_fitted.iter().cloned().collect();
             details.not_fitted.insert(variant.name.clone(), not_fitted);
         }
+        let errors;
+        (errors, details.error_ids) = self.errors.into_iter().map(|e| (e.text, e.id)).unzip();
         Ok(AltiumNetlist {
             circuit: circuit.with_variants(variants)?,
             version: self.altium_monkey,
             sheets: self.sheets,
             units,
             listed_nets: self.nets.len(),
-            errors: self.errors,
+            errors,
             warnings,
             details,
         })
@@ -807,7 +819,7 @@ mod tests {
     #[test]
     fn messages_are_kept() {
         let mut a = answer(two(), vec![]);
-        a["errors"] = json!(["e1"]);
+        a["errors"] = json!([{"text": "e1", "id": "A"}]);
         a["warnings"] = json!(["w1"]);
         let n = read(&a);
         assert_eq!(n.errors, ["e1"]);

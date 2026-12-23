@@ -20,7 +20,9 @@ use crate::altium::{
 };
 use crate::altium_fields::{copy_field, parameter_field, Made};
 use crate::altium_project::{breaks_line, sections_of, Section};
-use crate::altium_sheet::{could_be_a_file, CopyNames, Symbol, GRAPHICAL, KIND};
+use crate::altium_sheet::{
+    could_be_a_file, CopyNames, Sheet, Symbol, Thing, What, GRAPHICAL, KIND,
+};
 use crate::altium_text::{is_formula, Filler, Texts};
 use crate::altium_tree::{read_tree, NewIds, Tree};
 use crate::kicad::{folders_of, read_up_to, way_to, Schematic};
@@ -375,6 +377,7 @@ fn write_copy(
                 symbol: &|s| ids.symbol(n, s).into(),
                 pin: &|s, p| ids.pin(n, s, p).into(),
                 sub: &|s| ids.sub(n, s).into(),
+                thing: &|t| ids.thing(n, t).into(),
                 file: &|s| sheets[tree.links[n][s]].clone(),
             })
             .map_err(|why| {
@@ -686,65 +689,71 @@ fn says<T>(what: String) -> Result<T, Problem> {
     Err(Problem::Says(what))
 }
 
-/// The names of the sheet entries and ports that have nothing on the other side, somewhere
-/// in the files.
-struct Open {
-    entries: BTreeSet<String>,
-    ports: BTreeSet<String>,
-}
+/// The sheet entries and ports of the files, by etchy's ids for them, and whether each has
+/// nothing on the other side.
+struct Open<'a>(HashMap<&'a str, (&'a Thing, bool)>);
 
 /// Names are the same in any case, and without blanks at the ends.
 fn plain_name(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-impl Open {
-    fn new(tree: &Tree, work: &Work<'_>) -> Result<Self, ConvertError> {
-        let mut out = Self {
-            entries: BTreeSet::new(),
-            ports: BTreeSet::new(),
-        };
-        let ports: Vec<BTreeSet<String>> = tree
-            .sheets
-            .iter()
-            .map(|sheet| sheet.ports.iter().map(|p| plain_name(p)).collect())
-            .collect();
-        for (sheet, links) in tree.links.iter().enumerate() {
-            for (sub, child) in tree.sheets[sheet].subs.iter().zip(links) {
-                // The ports of one sheet are looked at for every symbol of it.
-                let ports = &ports[*child];
-                work.steps(&[sub.entries.len() + ports.len(), 20])?;
-                let entries: BTreeSet<String> = sub.entries.iter().map(|e| plain_name(e)).collect();
-                out.entries.extend(entries.difference(ports).cloned());
-                out.ports.extend(ports.difference(&entries).cloned());
+impl<'a> Open<'a> {
+    fn new(tree: &'a Tree, ids: &'a NewIds, work: &Work<'_>) -> Result<Self, ConvertError> {
+        let ports = |sheet: &Sheet| sheet.ports.iter().map(|p| plain_name(p)).collect();
+        let ports: Vec<BTreeSet<String>> = tree.sheets.iter().map(ports).collect();
+        // What the symbols for each sheet have. A port has something to go to if one of
+        // them has it. An entry needs it on its own sheet.
+        let mut entries: Vec<BTreeSet<String>> = vec![BTreeSet::new(); tree.sheets.len()];
+        for (sheet, links) in tree.sheets.iter().zip(&tree.links) {
+            for (sub, child) in sheet.subs.iter().zip(links) {
+                work.steps(&[sub.entries.len() + 1, 20])?;
+                entries[*child].extend(sub.entries.iter().map(|e| plain_name(e)));
             }
         }
-        Ok(out)
+        let mut out = HashMap::new();
+        for (n, sheet) in tree.sheets.iter().enumerate() {
+            work.steps(&[sheet.things.len() + 1, 20])?;
+            for (t, thing) in sheet.things.iter().enumerate() {
+                let others = match thing.what {
+                    What::SheetEntry(sub) => &ports[tree.links[n][sub]],
+                    What::Port => &entries[n],
+                    _ => continue,
+                };
+                let is_open = !others.contains(&plain_name(&thing.name));
+                out.insert(ids.thing(n, t), (thing, is_open));
+            }
+        }
+        Ok(Self(out))
     }
 }
 
 /// An entry of a sheet symbol, or a port, that altium_monkey says leads nowhere. That is
 /// how an unfinished design is. `None` for any other message, and an error if the files
 /// have what it did not find.
-fn leads_nowhere(message: &str, open: &Open) -> Result<Option<Warning>, Problem> {
-    let named = |code: &str, what: &str| {
-        let rest = message.strip_prefix(code)?.strip_prefix(what)?;
-        Some(rest.rsplit_once(" not matched to ")?.0)
-    };
-    let entry = named("sheet_entry_not_linked_to_port: ", "Sheet-Entry ");
-    let port = named("port_not_linked_to_sheet_symbol: ", "Port ");
-    let (name, text, open) = match (entry, port) {
-        (Some(name), _) => (name, "sheet entry {} has no port", &open.entries),
-        (None, Some(name)) => (name, "port {} has no sheet entry", &open.ports),
-        (None, None) => return Ok(None),
-    };
-    if !open.contains(&plain_name(name)) {
-        return says(format!(
-            "did not connect {name}, though it is on both sides of every sheet symbol"
-        ));
+fn leads_nowhere(message: &str, id: &str, open: &Open) -> Result<Option<Warning>, Problem> {
+    let is_entry = message.starts_with("sheet_entry_not_linked_to_port: ");
+    if !is_entry && !message.starts_with("port_not_linked_to_sheet_symbol: ") {
+        return Ok(None);
     }
     let place = message.rsplit_once(" at ").map_or("", |(_, place)| place);
-    let text = format!("the {} to go to (at {place})", text.replace("{}", name));
+    let Some((thing, is_open)) = open.0.get(id) else {
+        return says(format!(
+            "did not connect something at {place} that is not in the files"
+        ));
+    };
+    let name = &thing.name;
+    let text = match (thing.what, is_entry) {
+        (What::SheetEntry(_), true) => format!("the sheet entry {name} has no port"),
+        (What::Port, false) => format!("the port {name} has no sheet entry"),
+        _ => return says(format!("takes {name} for something else than it is")),
+    };
+    if !is_open {
+        return says(format!(
+            "did not connect {name} at {place}, though it is on both sides of the sheet symbol"
+        ));
+    }
+    let text = format!("{text} to go to (at {place})");
     Ok(Some(Warning::new(WarningKind::LeadsNowhere, name, text)))
 }
 
@@ -759,9 +768,9 @@ fn check(
     work: &Work<'_>,
 ) -> Result<Found, Problem> {
     let mut errors = Vec::new();
-    let open = Open::new(tree, work)?;
-    for message in &netlist.errors {
-        match leads_nowhere(message, &open)? {
+    let open = Open::new(tree, ids, work)?;
+    for (message, id) in netlist.errors.iter().zip(&netlist.details.error_ids) {
+        match leads_nowhere(message, id, &open)? {
             Some(warning) => warnings.push(warning),
             None => errors.push(message),
         }
@@ -823,8 +832,9 @@ fn check(
         }
         if !tree.sheets[sheet].symbols.is_empty() {
             return says(format!(
-                "left out the sheet {}. In a project with sheet symbols it reads one top sheet \
-                 and those below it",
+                "left out the sheet {}, which has parts. No sheet symbol leads to it, and in a \
+                 project with sheet symbols only one top sheet and those below it are read. Add \
+                 a sheet symbol for it, or take it out of the project",
                 shown(sheet)
             ));
         }
@@ -1060,8 +1070,15 @@ fn size_of(symbol: &Symbol, said: &Said) -> usize {
 
 /// Counts one part in one variant before anything is done for it. What its units have is
 /// read, copied and put together once more, and then every name is looked at for each unit.
-fn count_variant(base: &BTreeMap<u64, Says>, work: &Work<'_>) -> Result<(), ConvertError> {
-    let size: usize = base.values().map(|says| says.size).sum();
+fn count_variant(
+    base: &BTreeMap<u64, Says>,
+    changes: &Texts,
+    work: &Work<'_>,
+) -> Result<(), ConvertError> {
+    let own: usize = base.values().map(|says| says.size).sum();
+    let changed: usize = changes.iter().map(|(n, t)| n.len() + t.len() + 30).sum();
+    // Every unit gets the changed texts.
+    let size = own.saturating_add(changed.saturating_mul(base.len()));
     work.steps(&[size, 3 + base.len()])
 }
 
@@ -1111,6 +1128,10 @@ impl Texter<'_> {
         project: &Texts,
     ) -> Result<Said, ConvertError> {
         let above = self.above(placed.0, project);
+        // The names of the fields are texts as well.
+        let names = parameters.iter().map(|(name, _)| name.len() + 10);
+        let pads = self.symbol(placed).pads.keys().map(|pin| pin.len() + 10);
+        self.filler.work.text(&[names.chain(pads).sum()])?;
         let mut said = Said::default();
         for (name, text) in &self.symbol(placed).fields {
             said.fields.insert(name.to_string(), text.clone());
@@ -1619,7 +1640,7 @@ fn variants(
         }
         for (designator, changes) in changes {
             let (base, units) = (&says[designator], &found.parts[designator]);
-            count_variant(base, work)?;
+            count_variant(base, &changes, work)?;
             let mut in_variant = BTreeMap::new();
             for (unit, at) in units {
                 let said = texter.in_variant(*at, &base[unit], &changes, &in_project)?;
@@ -1727,15 +1748,17 @@ mod tests {
             size,
         };
         let cancel = Cancel::default();
-        let variants = |units: u64| {
+        let variants = |units: u64, changed: usize| {
+            let changes = [("MPN".to_string(), "x".repeat(changed))];
             let base: BTreeMap<u64, Says> = (1..=units).map(|n| (n, says(100_000))).collect();
             let work = Work::with(&cancel, 100_000_000, 0);
             (0..1000)
-                .take_while(|_| count_variant(&base, &work).is_ok())
+                .take_while(|_| count_variant(&base, &changes, &work).is_ok())
                 .count()
         };
-        assert_eq!(variants(1), 250);
-        assert_eq!(variants(2), 100);
+        assert_eq!((variants(1, 0), variants(2, 0)), (249, 99));
+        // The changed text is there once for each unit.
+        assert_eq!((variants(1, 100_000), variants(2, 100_000)), (124, 49));
     }
 
     #[test]

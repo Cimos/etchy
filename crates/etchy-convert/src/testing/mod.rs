@@ -1,6 +1,8 @@
 //! Small Altium designs, and a Python with a stand-in for altium_monkey, for tests. Never
 //! shipped.
 
+pub mod joins;
+
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;

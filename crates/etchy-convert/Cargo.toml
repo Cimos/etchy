@@ -48,3 +48,7 @@ required-features = ["test-tools"]
 [[test]]
 name = "altium"
 required-features = ["test-tools"]
+
+[[test]]
+name = "real_altium"
+required-features = ["test-tools"]
