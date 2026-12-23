@@ -1,0 +1,692 @@
+//! Loading in the background (#389), native only.
+//!
+//! A [`Request`] says what to read and whether to compare it. [`run`] does all of
+//! it on its own thread and touches no app state. The app takes the result on
+//! the UI thread ([`ViewApp::finish`]) and only then stores anything, so a load
+//! that fails or is cancelled leaves the sources and the view as they were
+//! (#330).
+
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use anyhow::Context as _;
+
+use super::*;
+
+/// What a job is to do.
+pub(crate) struct Request {
+    /// The sides to read. A side left out keeps what it has.
+    pub old: Option<SourceOrigin>,
+    pub new: Option<SourceOrigin>,
+    /// Put the result on screen; without it the sides are only held.
+    pub show: Option<Show>,
+}
+
+/// What a request that ends in a comparison needs from the app.
+pub(crate) struct Show {
+    /// The loaded sources for the sides that are not being read.
+    pub keep_old: Option<LoadedSource>,
+    pub keep_new: Option<LoadedSource>,
+    pub pdf_dpi: f32,
+    /// The app's own sides are to be swapped along with the result.
+    pub swap: bool,
+}
+
+/// One side read from disk, with the state of its files just before the read:
+/// a change after that must still trigger a reload (#423).
+struct Fetched {
+    src: LoadedSource,
+    origin: SourceOrigin,
+    baseline: watch::Snapshot,
+}
+
+/// What a request that ends in a comparison puts on screen.
+enum Shown {
+    Diff(ComputedDiff),
+    /// One set on its own (#466).
+    Single(BoardDiff),
+}
+
+/// Everything a finished job hands back.
+pub(crate) struct Done {
+    old: Option<Fetched>,
+    new: Option<Fetched>,
+    shown: Option<Shown>,
+    swap: bool,
+    siblings: Option<(RevSide, Vec<std::path::PathBuf>)>,
+}
+
+/// A job on its thread.
+pub(crate) struct Job {
+    old: bool,
+    new: bool,
+    /// It ends in a comparison on screen, so nothing else may load beside it.
+    pub show: bool,
+    /// What it is doing, for the progress line.
+    pub text: String,
+    started: std::time::Instant,
+    rx: Receiver<anyhow::Result<Done>>,
+}
+
+impl Job {
+    /// Whether this job is filling `side`.
+    pub fn covers(&self, side: RevSide) -> bool {
+        match side {
+            RevSide::Old => self.old,
+            RevSide::New => self.new,
+        }
+    }
+}
+
+/// How long a load runs in the viewer before its progress shows, so a quick
+/// one doesn't flash a box on screen.
+const PROGRESS_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Read one side.
+fn fetch(origin: SourceOrigin, side: RevSide) -> anyhow::Result<Fetched> {
+    let baseline = origin.snapshot();
+    let src = origin
+        .reload()
+        .with_context(|| format!("loading the {} revision", side.word()))?;
+    Ok(Fetched {
+        src,
+        origin,
+        baseline,
+    })
+}
+
+/// Do what `req` asks. Runs on a job's thread; the tests call it directly.
+pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
+    // Both sides at once. Old is checked first, so when both fail the same
+    // error shows every time.
+    let (old, new) = std::thread::scope(|s| {
+        let old = s.spawn(|| req.old.map(|o| fetch(o, RevSide::Old)).transpose());
+        let new = req.new.map(|n| fetch(n, RevSide::New)).transpose();
+        let old = old
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("loading the old revision crashed")));
+        (old, new)
+    });
+    let (old, new) = (old?, new?);
+
+    let siblings = match (&old, &new, &req.show) {
+        (Some(f), None, None) => neighbours(f, RevSide::New),
+        (None, Some(f), None) => neighbours(f, RevSide::Old),
+        _ => None,
+    };
+    let (mut shown, mut swap) = (None, false);
+    if let Some(show) = req.show {
+        swap = show.swap;
+        let o = old.as_ref().map(|f| &f.src).or(show.keep_old.as_ref());
+        let n = new.as_ref().map(|f| &f.src).or(show.keep_new.as_ref());
+        shown = Some(match (o, n) {
+            (Some(o), Some(n)) => Shown::Diff(compute_diff(o, n, show.pdf_dpi)?),
+            (None, Some(one)) => Shown::Single(single_from_source(one)?),
+            _ => anyhow::bail!("there is nothing to compare with"),
+        });
+    }
+    Ok(Done {
+        old,
+        new,
+        shown,
+        swap,
+        siblings,
+    })
+}
+
+/// Packs beside a side just read, for the other side's slot.
+fn neighbours(f: &Fetched, for_side: RevSide) -> Option<(RevSide, Vec<std::path::PathBuf>)> {
+    match &f.origin {
+        SourceOrigin::Path(p) => Some((for_side, opening::find_siblings(p, for_side))),
+        SourceOrigin::Files(_) => None,
+    }
+}
+
+impl ViewApp {
+    /// A job that will change what is on screen is running.
+    pub(crate) fn showing(&self) -> bool {
+        self.jobs.iter().any(|j| j.show)
+    }
+
+    /// Run `req` on its own thread. A job for the same side is replaced, and a
+    /// comparison replaces every other job.
+    fn start(&mut self, req: Request, text: String, ctx: &egui::Context) {
+        let (old, new, show) = (req.old.is_some(), req.new.is_some(), req.show.is_some());
+        self.jobs
+            .retain(|j| !show && !(old && j.old) && !(new && j.new));
+        self.load_error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            // Nobody listening means the job was cancelled.
+            let _ = tx.send(run(req));
+            ctx.request_repaint();
+        });
+        self.jobs.push(Job {
+            old,
+            new,
+            show,
+            text,
+            started: std::time::Instant::now(),
+            rx,
+        });
+    }
+
+    /// Take the results of finished jobs.
+    pub(crate) fn poll_jobs(&mut self) {
+        let mut i = 0;
+        while i < self.jobs.len() {
+            let result = match self.jobs[i].rx.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    i += 1;
+                    continue;
+                }
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => {
+                    Err(anyhow::anyhow!("the load stopped unexpectedly"))
+                }
+            };
+            self.jobs.remove(i);
+            self.finish(result);
+        }
+    }
+
+    /// Store a job's result, or show why it failed and change nothing.
+    pub(crate) fn finish(&mut self, result: anyhow::Result<Done>) {
+        let done = match result {
+            Ok(done) => done,
+            Err(e) => {
+                // Paths from a terminal: say it there too.
+                if self.full_size_start && self.picking() {
+                    eprintln!("etchy-gui: error: {e:#}");
+                }
+                self.load_error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        if done.swap {
+            self.swap_slots();
+        }
+        for (side, fetched) in [(RevSide::Old, done.old), (RevSide::New, done.new)] {
+            let Some(f) = fetched else { continue };
+            match side {
+                RevSide::Old => self.src_old = Some(f.src),
+                RevSide::New => self.src_new = Some(f.src),
+            }
+            self.set_origin(side, f.origin, f.baseline);
+            if self.picker.target == Some(side) {
+                self.picker.target = None;
+            }
+        }
+        if done.siblings.is_some() {
+            self.picker.siblings = done.siblings;
+        }
+        let label = |src: &Option<LoadedSource>| {
+            src.as_ref()
+                .map(|s| s.label().to_string())
+                .unwrap_or_default()
+        };
+        match done.shown {
+            None => return,
+            Some(Shown::Diff(diff)) => {
+                let (ol, nl) = (label(&self.src_old), label(&self.src_new));
+                // Swapping compares the same layers the other way round, so the
+                // user keeps their place.
+                let kept = done.swap.then(|| self.keep_view());
+                match diff {
+                    ComputedDiff::Board(d) => self.adopt_diff(d, ol, nl),
+                    ComputedDiff::Pdf(v) => self.adopt_pdf(v, ol, nl),
+                }
+                if let Some(kept) = kept {
+                    self.restore_view(kept);
+                }
+                self.remember_shown_pair();
+            }
+            Some(Shown::Single(view)) => {
+                if let Some(src) = self.src_new.take() {
+                    self.adopt_single(view, src);
+                }
+            }
+        }
+        self.restore_saved_view();
+    }
+
+    /// Add the pair on screen to the recent list, if both sides are one path.
+    fn remember_shown_pair(&mut self) {
+        let text = |o: &Option<SourceOrigin>| match o {
+            Some(SourceOrigin::Path(p)) => Some(std::path::absolute(p).ok()?.to_str()?.to_string()),
+            _ => None,
+        };
+        if let (Some(old), Some(new)) = (text(&self.origin_old), text(&self.origin_new)) {
+            opening::remember_pair(&mut self.recent, opening::RecentPair { old, new });
+        }
+    }
+
+    /// Read `old` and/or `new`: into the picker's slots, or into the comparison
+    /// on screen.
+    pub(crate) fn load_request(
+        &self,
+        old: Option<SourceOrigin>,
+        new: Option<SourceOrigin>,
+    ) -> Request {
+        let show = (!self.picking()).then(|| self.show_kept(&old, &new));
+        Request { old, new, show }
+    }
+
+    /// Compare what is read with what the other side already holds.
+    fn show_kept(&self, old: &Option<SourceOrigin>, new: &Option<SourceOrigin>) -> Show {
+        let keep = |fetched: bool, src: &Option<LoadedSource>| match fetched {
+            true => None,
+            false => src.clone(),
+        };
+        Show {
+            keep_old: keep(old.is_some(), &self.src_old),
+            keep_new: keep(new.is_some(), &self.src_new),
+            pdf_dpi: self.pdf_dpi,
+            swap: false,
+        }
+    }
+
+    pub(crate) fn compare_request(&self) -> Request {
+        Request {
+            old: None,
+            new: None,
+            show: Some(self.show_kept(&None, &None)),
+        }
+    }
+
+    pub(crate) fn swap_request(&self) -> Request {
+        Request {
+            old: None,
+            new: None,
+            show: Some(Show {
+                keep_old: self.src_new.clone(),
+                keep_new: self.src_old.clone(),
+                pdf_dpi: self.pdf_dpi,
+                swap: true,
+            }),
+        }
+    }
+
+    /// Load `origin` into one side.
+    pub(crate) fn load_side(&mut self, side: RevSide, origin: SourceOrigin, ctx: &egui::Context) {
+        if self.showing() {
+            self.load_error = Some(BUSY.to_string());
+            return;
+        }
+        // The next dialog starts from this board's parent, so opening the other
+        // revision lands on its sibling (#120 polish).
+        if let SourceOrigin::Path(p) = &origin {
+            if let Some(parent) = p.parent() {
+                self.last_dir = Some(parent.to_path_buf());
+            }
+        }
+        let text = format!("Loading {}", origin.label());
+        let req = match side {
+            RevSide::Old => self.load_request(Some(origin), None),
+            RevSide::New => self.load_request(None, Some(origin)),
+        };
+        self.start(req, text, ctx);
+    }
+
+    /// Load two packs dropped together into both sides.
+    pub(crate) fn load_both(&mut self, old: SourceOrigin, new: SourceOrigin, ctx: &egui::Context) {
+        if self.showing() {
+            self.load_error = Some(BUSY.to_string());
+            return;
+        }
+        let text = pair_text(&old, &new);
+        let req = self.load_request(Some(old), Some(new));
+        self.start(req, text, ctx);
+    }
+
+    /// Load two paths and put the comparison on screen, whatever is there now.
+    pub(crate) fn open_pair(
+        &mut self,
+        old: std::path::PathBuf,
+        new: std::path::PathBuf,
+        ctx: &egui::Context,
+    ) {
+        let (old, new) = (Some(SourceOrigin::Path(old)), Some(SourceOrigin::Path(new)));
+        let text = pair_text(old.as_ref().unwrap(), new.as_ref().unwrap());
+        let show = Some(self.show_kept(&old, &new));
+        self.start(Request { old, new, show }, text, ctx);
+    }
+
+    /// Load one path and show it on its own (#466).
+    pub(crate) fn open_single(&mut self, path: std::path::PathBuf, ctx: &egui::Context) {
+        let origin = SourceOrigin::Path(path);
+        let text = format!("Loading {}", origin.label());
+        let new = Some(origin);
+        let show = Some(self.show_kept(&None, &new));
+        self.start(
+            Request {
+                old: None,
+                new,
+                show,
+            },
+            text,
+            ctx,
+        );
+    }
+
+    pub(crate) fn open_recent(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(pair) = self.recent.get(index).cloned() else {
+            return;
+        };
+        if let Some(note) = opening::missing_note(&pair, |p| std::path::Path::new(p).exists()) {
+            self.load_error = Some(note);
+            return;
+        }
+        self.open_pair(pair.old.into(), pair.new.into(), ctx);
+    }
+
+    pub(crate) fn compare(&mut self, ctx: &egui::Context) {
+        if let (Some(o), Some(n)) = (&self.src_old, &self.src_new) {
+            let text = format!("Comparing {} with {}", o.label(), n.label());
+            self.start(self.compare_request(), text, ctx);
+        }
+    }
+
+    /// Swap old and new in the viewer and compare again.
+    pub(crate) fn swap_shown(&mut self, ctx: &egui::Context) {
+        if self.src_old.is_some() && self.src_new.is_some() {
+            let text = "Swapping old and new".to_string();
+            self.start(self.swap_request(), text, ctx);
+        }
+    }
+
+    /// Progress of a load started from the viewer, over the comparison it will
+    /// replace. It blocks the viewer: another load meanwhile would compare
+    /// against a side about to change.
+    pub(crate) fn progress_ui(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.jobs.iter().find(|j| j.show) else {
+            return;
+        };
+        let ran = job.started.elapsed();
+        if ran < PROGRESS_DELAY {
+            ctx.request_repaint_after(PROGRESS_DELAY - ran);
+            return;
+        }
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::new("load_progress")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(&job.text);
+            });
+            ui.add_space(8.0);
+            cancel = ui.button("Cancel").clicked();
+        });
+        // Not `should_close`: a stray click outside must not throw a load away.
+        if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.jobs.clear();
+        }
+        let _ = modal;
+    }
+}
+
+const BUSY: &str = "still loading the last one: wait for it, or cancel it first";
+
+fn pair_text(old: &SourceOrigin, new: &SourceOrigin) -> String {
+    format!("Loading {} and {}", old.label(), new.label())
+}
+
+/// Run a request here and now, for tests that care about the result and not the
+/// thread. Same code as the real thing on both ends.
+#[cfg(test)]
+impl ViewApp {
+    pub(crate) fn run_now(&mut self, req: Request) {
+        self.load_error = None;
+        let result = run(req);
+        self.finish(result);
+    }
+
+    /// Load one side from a path; in the picker, compare once both are there.
+    pub(crate) fn load_side_path(&mut self, side: RevSide, path: &std::path::Path) {
+        let origin = Some(SourceOrigin::Path(path.to_path_buf()));
+        let req = match side {
+            RevSide::Old => self.load_request(origin, None),
+            RevSide::New => self.load_request(None, origin),
+        };
+        self.run_now(req);
+        if self.load_error.is_none()
+            && self.picking()
+            && self.src_old.is_some()
+            && self.src_new.is_some()
+        {
+            self.run_now(self.compare_request());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    const GERBER: &[u8] = b"%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\nD10*\nX0Y0D03*\nM02*\n";
+
+    /// A folder holding one fab folder per name, removed when it goes.
+    struct Packs(PathBuf);
+
+    impl Packs {
+        fn new(tag: &str, names: &[&str]) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("etchy-jobs-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for n in names {
+                std::fs::create_dir_all(root.join(n)).unwrap();
+                std::fs::write(root.join(n).join("board-F_Cu.gtl"), GERBER).unwrap();
+            }
+            Self(root)
+        }
+        fn origin(&self, name: &str) -> SourceOrigin {
+            SourceOrigin::Path(self.0.join(name))
+        }
+    }
+
+    impl Drop for Packs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn app() -> ViewApp {
+        ViewApp::new(empty_diff(), String::new(), String::new())
+    }
+
+    /// Wait for the running jobs the way the frame loop does.
+    fn settle(app: &mut ViewApp) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app.jobs.is_empty() {
+            assert!(std::time::Instant::now() < end, "a job never finished");
+            app.poll_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_picker_holds_both_sides_until_compare() {
+        let p = Packs::new("hold", &["rev1", "rev2", "rev3"]);
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.load_side(RevSide::Old, p.origin("rev1"), &ctx);
+        assert!(app.picker_slot() == RevSide::New, "a loading slot is taken");
+        settle(&mut app);
+        let (side, found) = app.picker.siblings.clone().unwrap();
+        assert!(side == RevSide::New);
+        assert_eq!(found, [p.0.join("rev2"), p.0.join("rev3")]);
+
+        app.load_side(RevSide::New, p.origin("rev2"), &ctx);
+        settle(&mut app);
+        assert!(app.src_old.is_some() && app.src_new.is_some());
+        assert!(app.picking(), "filling both slots does not compare");
+        assert!(app.recent.is_empty());
+
+        app.compare(&ctx);
+        settle(&mut app);
+        assert!(app.load_error.is_none(), "{:?}", app.load_error);
+        assert!(!app.picking());
+        assert_eq!(
+            (app.old_label.as_str(), app.new_label.as_str()),
+            ("rev1", "rev2")
+        );
+        assert_eq!(app.recent.len(), 1);
+        assert!(app.recent[0].old.ends_with("rev1"));
+    }
+
+    #[test]
+    fn a_bad_path_shows_its_error_and_changes_nothing() {
+        let p = Packs::new("bad", &["rev1", "rev2"]);
+        let ctx = egui::Context::default();
+        let mut app = app();
+        // Straight from the command line, with nothing open.
+        app.open_pair(p.0.join("rev1"), p.0.join("gone"), &ctx);
+        settle(&mut app);
+        let err = app.load_error.clone().expect("shown in the window");
+        assert!(
+            err.contains("new revision") && err.contains("gone"),
+            "{err}"
+        );
+        assert!(app.picking() && app.src_old.is_none() && app.src_new.is_none());
+
+        // Over a comparison, which stays.
+        app.open_pair(p.0.join("rev1"), p.0.join("rev2"), &ctx);
+        settle(&mut app);
+        app.load_side(RevSide::New, p.origin("gone"), &ctx);
+        settle(&mut app);
+        assert!(app.load_error.is_some());
+        assert_eq!(app.new_label, "rev2");
+        assert_eq!(app.origin_new, Some(p.origin("rev2")));
+        assert_eq!(app.recent.len(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_load_is_thrown_away() {
+        let p = Packs::new("cancel", &["rev1", "rev2"]);
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.open_pair(p.0.join("rev1"), p.0.join("rev2"), &ctx);
+        assert!(app.showing());
+        app.jobs.clear(); // what both Cancel buttons do
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        app.poll_jobs();
+        assert!(app.picking() && app.src_old.is_none() && app.load_error.is_none());
+    }
+
+    #[test]
+    fn a_single_path_opens_the_single_set_view() {
+        let p = Packs::new("single", &["rev1"]);
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.open_single(p.0.join("rev1"), &ctx);
+        settle(&mut app);
+        assert!(app.single_set, "{:?}", app.load_error);
+        assert_eq!(app.origin_new, Some(p.origin("rev1")));
+        // A second pack goes to the empty old side and makes it a diff.
+        assert!(app.drop_side() == Some(RevSide::Old));
+
+        app = self::app();
+        app.open_single(p.0.join("gone"), &ctx);
+        settle(&mut app);
+        assert!(app.load_error.unwrap().contains("gone"));
+    }
+
+    #[test]
+    fn swapping_turns_the_comparison_round_and_keeps_the_place() {
+        let p = Packs::new("swap", &["rev1", "rev2"]);
+        let big = String::from_utf8(GERBER.to_vec())
+            .unwrap()
+            .replace("1.0*", "1.2*");
+        std::fs::write(p.0.join("rev2/board-F_Cu.gtl"), big).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.open_pair(p.0.join("rev1"), p.0.join("rev2"), &ctx);
+        settle(&mut app);
+        assert!(app.diff.report.totals.added_area_mm2 > 0.0);
+        assert!(app.drop_side().is_none(), "a single drop has to ask");
+        app.cam.fitted = true;
+        app.cam.center = [5.0, 6.0];
+
+        app.swap_shown(&ctx);
+        settle(&mut app);
+        assert!(app.load_error.is_none(), "{:?}", app.load_error);
+        assert_eq!(
+            (app.old_label.as_str(), app.new_label.as_str()),
+            ("rev2", "rev1")
+        );
+        assert_eq!(app.origin_old, Some(p.origin("rev2")));
+        assert!(app.diff.report.totals.added_area_mm2 < 1e-9);
+        assert!(app.diff.report.totals.removed_area_mm2 > 0.0);
+        assert_eq!(app.cam.center, [5.0, 6.0]);
+    }
+
+    #[test]
+    fn a_file_change_in_the_picker_reloads_without_comparing() {
+        let p = Packs::new("held", &["rev1", "rev2"]);
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.load_both(p.origin("rev1"), p.origin("rev2"), &ctx);
+        settle(&mut app);
+        std::fs::write(p.0.join("rev2/board-B_Cu.gbl"), GERBER).unwrap();
+        app.reload_sides(false, true, 1.0);
+        assert!(app.picking());
+        assert!(matches!(&app.src_new, Some(LoadedSource::Board(b)) if b.board.layers.len() == 2));
+        assert!(app.reload_note.unwrap().0.contains("rev2"));
+    }
+
+    #[test]
+    fn a_recent_pair_that_is_gone_says_so_and_stays_listed() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.recent = vec![opening::RecentPair {
+            old: "/no/such/etchy/a".into(),
+            new: "/no/such/etchy/b".into(),
+        }];
+        app.open_recent(0, &ctx);
+        assert!(app.jobs.is_empty());
+        assert!(app.load_error.unwrap().contains("/no/such/etchy/a"));
+        assert_eq!(app.recent.len(), 1);
+    }
+
+    #[test]
+    fn saved_layer_choices_wait_for_their_board() {
+        // #327, now that a board loads after the settings: they apply to the
+        // board they were saved on, and closing the picker does not lose them.
+        let p = Packs::new("saved", &["rev1", "rev2"]);
+        std::fs::write(p.0.join("rev1/board-B_Cu.gbl"), GERBER).unwrap();
+        std::fs::write(p.0.join("rev2/board-B_Cu.gbl"), GERBER).unwrap();
+        let ctx = egui::Context::default();
+        let open = |app: &mut ViewApp| {
+            app.open_pair(p.0.join("rev1"), p.0.join("rev2"), &ctx);
+            settle(app);
+        };
+        let mut first = app();
+        open(&mut first);
+        first.visible_layers = vec![false, true];
+        first.base_overrides = vec![(1, Color32::from_rgb(1, 2, 3))];
+        let saved = first.to_settings();
+
+        let mut again = app();
+        again.apply_settings(saved.clone());
+        assert_eq!(again.to_settings(), saved, "closed from the picker");
+        open(&mut again);
+        assert_eq!(again.visible_layers, [false, true]);
+        assert_eq!(again.base_overrides, first.base_overrides);
+    }
+
+    #[test]
+    fn two_packs_dropped_together_are_ordered_like_revisions() {
+        let p = Packs::new("order", &["rev10", "rev9", "new", "old"]);
+        let pair = |a: &str, b: &str| {
+            let paths = [p.0.join(a), p.0.join(b)];
+            match drop_origins(&paths) {
+                DroppedOrigins::Pair { old, new } => (old, new),
+                DroppedOrigins::One(_) => panic!("two folders are a pair"),
+            }
+        };
+        assert_eq!(pair("rev10", "rev9"), (p.origin("rev9"), p.origin("rev10")));
+        assert_eq!(pair("new", "old"), (p.origin("old"), p.origin("new")));
+        assert!(Path::new(&p.0).exists());
+    }
+}

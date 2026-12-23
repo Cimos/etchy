@@ -9,7 +9,23 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- The viewer opens as a small window that asks for the old and new revision:
+  drop them, browse, pick a pack next to the one already loaded, or reopen a
+  recent pair. Compare then opens the full viewer in the same window (#389).
+- Open menu: Swap old and new, and Recent pairs (#389).
+
 ### Changed
+- The viewer window appears at once and loads in the background, with progress
+  and Cancel. A failed or cancelled load leaves the comparison as it was (#389).
+- `etchy-gui` with a bad path now shows the error in its window. Before, it
+  printed to the terminal and exited with code 2, so on Windows nothing seemed
+  to happen (#389).
+- Two packs dropped together are ordered like revisions: `rev9` before `rev10`,
+  and `old` before `new`. Before, plain name order got both wrong (#389).
+- A single pack dropped on a full comparison asks which side it replaces.
+  Before, it silently replaced the old side (#389).
+- The startup splash is gone (#389).
 - Boards load faster: the files of a fab pack are parsed in parallel, and the
   command line loads both revisions at the same time. Results, warnings and
   errors are the same as before.
