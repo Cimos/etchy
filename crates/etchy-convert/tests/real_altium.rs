@@ -5,8 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
+use etchy_convert::altium_joins::{cell, table, Row, TABLE};
+use etchy_convert::testing::joins::{accepts, cases, longer_ways, threes, Case, Project};
 use etchy_convert::{
     compare_schematics, find_altium_python, load_altium, Cancel, FindOptions, Schematic, Tool,
 };
@@ -326,4 +329,204 @@ fn channels_annotations_and_second_top_sheets() {
     .unwrap();
     let e = load_altium(&copy, &tool, &[], &Cancel::default()).unwrap_err();
     assert!(e.to_string().contains("left out the sheet"), "{e}");
+}
+
+/// For each project, its nets as lists of pins.
+const NETS: &str = r"
+import json
+import sys
+from altium_monkey import AltiumDesign
+for path in open(sys.argv[1], encoding='utf-8').read().splitlines():
+    try:
+        nets = AltiumDesign.from_prjpcb(path).to_json(
+            include_indexes=False, include_compile_metadata=True, include_pnp=False)['nets']
+        nets = [[e['designator'] + '.' + e['pin'] for e in n['endpoints'] if e['role'] == 'pin']
+                for n in nets]
+    except Exception as error:
+        nets = [[repr(error)]]
+    print(json.dumps(nets))
+";
+
+/// What altium_monkey finds in many small projects, some at a time.
+fn nets_of(tool: &Tool, projects: &[&Project]) -> Vec<Vec<Vec<String>>> {
+    let count = std::thread::available_parallelism().map_or(4, usize::from);
+    let size = projects.len().div_ceil(count);
+    std::thread::scope(|scope| {
+        let run = |own: &[&Project]| {
+            let folder = tempfile::tempdir().unwrap();
+            let mut list = String::new();
+            for (n, project) in own.iter().enumerate() {
+                let to = folder.path().join(n.to_string());
+                project.write(&to);
+                list += &format!("{}\n", to.join("main.PrjPcb").display());
+            }
+            let file = folder.path().join("list");
+            fs::write(&file, list).unwrap();
+            let said = python(tool, NETS, &[&file]);
+            let nets = said.lines().map(|line| serde_json::from_str(line).unwrap());
+            nets.collect::<Vec<_>>()
+        };
+        let all = projects
+            .chunks(size)
+            .map(|own| scope.spawn(move || run(own)));
+        let all: Vec<_> = all.collect();
+        all.into_iter()
+            .flat_map(|one| one.join().unwrap())
+            .collect()
+    })
+}
+
+/// Whether each pin of one side is on the net of its pin on the other side, and no two
+/// pins of a side are on one net.
+fn is_joined_in(project: &Project, nets: &[Vec<String>], one_net: bool) -> bool {
+    let find = |pin: &String| {
+        let is = |name: &String| match pin.split_once('*') {
+            Some((start, end)) => name.starts_with(start) && name.ends_with(end),
+            None => name == pin,
+        };
+        let mut on = nets
+            .iter()
+            .enumerate()
+            .filter(|(_, net)| net.iter().any(is));
+        let first = on.next().map(|(n, _)| n);
+        first.filter(|_| on.next().is_none())
+    };
+    let [a, b] = &project.pins;
+    assert!(!a.is_empty() && !b.is_empty());
+    // One pin where the other side has several is not a whole bus.
+    if a.len() != b.len() {
+        return false;
+    }
+    let all: Option<Vec<usize>> = a.iter().map(find).collect();
+    let others: Option<Vec<usize>> = b.iter().map(find).collect();
+    let (Some(all), Some(others)) = (all, others) else {
+        return false;
+    };
+    let pins: BTreeSet<&String> = a.iter().collect();
+    let apart = all.iter().collect::<BTreeSet<_>>().len() == pins.len();
+    all == others && (apart || one_net)
+}
+
+/// Draws every two things that can meet and asks altium_monkey whether they are joined.
+/// `ETCHY_WRITE_JOINS=1` writes the table anew.
+#[test]
+fn every_meeting_is_as_in_the_table() {
+    let Some((tool, _)) = setup() else {
+        return;
+    };
+    let cases = cases();
+    let projects: Vec<&Project> = cases.iter().flat_map(|c| &c.projects).collect();
+    let mut nets = nets_of(&tool, &projects).into_iter();
+    let mut text = String::from(
+        "# Written by every_meeting_is_as_in_the_table: where | one | other | sheets joined by \
+         entries | by ports\n",
+    );
+    for case in &cases {
+        let mut row: Row = [None, None];
+        for project in &case.projects {
+            // Power ports of one name are one net in every channel.
+            let one_net = [case.a, case.b].iter().any(|k| k.text() == "power port");
+            let joined = is_joined_in(project, &nets.next().unwrap(), one_net);
+            let own = &mut row[usize::from(project.by_ports)];
+            *own = Some(own.unwrap_or(true) && joined);
+        }
+        text += &format!(
+            "{} | {} | {} | {} | {}\n",
+            case.place.text(),
+            case.a.text(),
+            case.b.text(),
+            cell(row[0]),
+            cell(row[1])
+        );
+    }
+    eprintln!("{} drawings of {} meetings", projects.len(), cases.len());
+    if env::var_os("ETCHY_WRITE_JOINS").is_some() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/altium_joins.txt");
+        fs::write(file, &text).unwrap();
+    }
+    for (is, was) in text.lines().zip(TABLE.lines()).skip(1) {
+        assert_eq!(is, was);
+    }
+    assert_eq!(table().len(), cases.len());
+}
+
+/// What the table has as joined is also loaded, with the same nets.
+#[test]
+fn joined_buses_and_harnesses_load() {
+    let Some((tool, _)) = setup() else {
+        return;
+    };
+    let cases = cases();
+    // Everything but the many that touch, which are in these as well.
+    let is_many = |place: &str| place.starts_with("on one") || place == "touching";
+    let cases = cases.iter().filter(|c| !is_many(c.place.text()));
+    let cases: Vec<_> = cases.collect();
+    let count = AtomicUsize::new(0);
+    let check = |case: &Case| {
+        for project in &case.projects {
+            let row = table()[&(case.place, case.a.min(case.b), case.a.max(case.b))];
+            let is_joined = row[usize::from(project.by_ports)] == Some(true);
+            if !is_joined || ![1, 2].contains(&project.mode) {
+                continue;
+            }
+            let folder = tempfile::tempdir().unwrap();
+            project.write(folder.path());
+            let circuit = load(&tool, &folder.path().join("main.PrjPcb")).circuit;
+            let pins = circuit.nets().values().map(|net| {
+                let pins = net.pins.iter();
+                pins.map(|p| format!("{}.{}", p.part, p.number))
+                    .collect::<Vec<_>>()
+            });
+            let pins: Vec<Vec<String>> = pins.collect();
+            assert!(
+                is_joined_in(project, &pins, false),
+                "{} {} {}: {pins:?}",
+                case.place.text(),
+                case.a.text(),
+                case.b.text()
+            );
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    std::thread::scope(|scope| {
+        for own in cases.chunks(cases.len().div_ceil(6)) {
+            let check = &check;
+            scope.spawn(move || own.iter().for_each(|case| check(case)));
+        }
+    });
+    let count = count.into_inner();
+    eprintln!("{count} loaded");
+    assert!(count > 20);
+}
+
+/// The table is about two things. Whatever etchy accepts with three has to be joined too.
+#[test]
+fn more_than_two_things_are_joined_or_refused() {
+    let Some((tool, _)) = setup() else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let all = [threes(), longer_ways()].concat();
+    let first = threes().len();
+    let mut accepted = Vec::new();
+    for (n, (name, project)) in all.iter().enumerate() {
+        let to = folder.path().join(n.to_string());
+        project.write(&to);
+        match accepts(&to.join("main.PrjPcb")) {
+            Ok(()) => accepted.push((name, project)),
+            Err(why) if n >= first && !name.starts_with("three of") => panic!("{name}: {why}"),
+            Err(_) => {}
+        }
+    }
+    eprintln!("{} of {} are accepted", accepted.len(), all.len());
+    let projects: Vec<&Project> = accepted.iter().map(|(_, project)| *project).collect();
+    let mut wrong = Vec::new();
+    for ((name, project), nets) in accepted.iter().zip(nets_of(&tool, &projects)) {
+        // The first side is in the list for each of the others.
+        if !is_joined_in(project, &nets, false) {
+            wrong.push(name);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(accepted.len() > 100);
 }

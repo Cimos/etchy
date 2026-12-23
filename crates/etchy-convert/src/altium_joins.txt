@@ -1,0 +1,414 @@
+# Written by every_meeting_is_as_in_the_table: where | one | other | sheets joined by entries | by ports
+touching | end of a bus | end of a bus | joined | joined
+on one bus | end of a bus | end of a bus | joined | joined
+touching | end of a bus | middle of a bus | joined | joined
+on one bus | end of a bus | middle of a bus | joined | joined
+touching | end of a bus | label of a range | joined | joined
+on one bus | end of a bus | label of a range | joined | joined
+touching | end of a bus | port of a range | joined | joined
+on one bus | end of a bus | port of a range | joined | joined
+touching | end of a bus | sheet entry of a range | joined | -
+on one bus | end of a bus | sheet entry of a range | joined | -
+touching | end of a bus | harness entry of a range | not joined | not joined
+on one bus | end of a bus | harness entry of a range | not joined | not joined
+touching | end of a bus | off-sheet connector of a range | - | not joined
+on one bus | end of a bus | off-sheet connector of a range | - | not joined
+touching | end of a bus | bus entry | joined | joined
+on one bus | end of a bus | bus entry | joined | joined
+touching | end of a bus | end of a wire with a label | joined | joined
+on one bus | end of a bus | end of a wire with a label | joined | joined
+touching | end of a bus | middle of a wire with a label | joined | joined
+on one bus | end of a bus | middle of a wire with a label | joined | joined
+touching | end of a bus | end of a wire | not joined | not joined
+touching | end of a bus | middle of a wire | not joined | not joined
+touching | end of a bus | pin | not joined | not joined
+touching | end of a bus | label | not joined | not joined
+touching | end of a bus | power port | not joined | not joined
+touching | end of a bus | off-sheet connector | - | not joined
+touching | end of a bus | port | not joined | not joined
+touching | end of a bus | sheet entry | not joined | -
+touching | end of a bus | harness entry | not joined | not joined
+touching | end of a bus | junction | joined | joined
+touching | middle of a bus | middle of a bus | joined | joined
+on one bus | middle of a bus | middle of a bus | joined | joined
+touching | middle of a bus | label of a range | joined | joined
+on one bus | middle of a bus | label of a range | joined | joined
+touching | middle of a bus | port of a range | joined | joined
+on one bus | middle of a bus | port of a range | joined | joined
+touching | middle of a bus | sheet entry of a range | joined | -
+on one bus | middle of a bus | sheet entry of a range | joined | -
+touching | middle of a bus | harness entry of a range | not joined | not joined
+on one bus | middle of a bus | harness entry of a range | not joined | not joined
+touching | middle of a bus | off-sheet connector of a range | - | not joined
+on one bus | middle of a bus | off-sheet connector of a range | - | not joined
+touching | middle of a bus | bus entry | joined | joined
+on one bus | middle of a bus | bus entry | joined | joined
+touching | middle of a bus | end of a wire with a label | joined | joined
+on one bus | middle of a bus | end of a wire with a label | joined | joined
+touching | middle of a bus | middle of a wire with a label | joined | joined
+on one bus | middle of a bus | middle of a wire with a label | joined | joined
+touching | middle of a bus | end of a wire | not joined | not joined
+touching | middle of a bus | middle of a wire | not joined | not joined
+touching | middle of a bus | pin | not joined | not joined
+touching | middle of a bus | label | not joined | not joined
+touching | middle of a bus | power port | not joined | not joined
+touching | middle of a bus | off-sheet connector | - | not joined
+touching | middle of a bus | port | not joined | not joined
+touching | middle of a bus | sheet entry | not joined | -
+touching | middle of a bus | harness entry | not joined | not joined
+touching | middle of a bus | junction | not joined | not joined
+on one bus | middle of a bus | junction | joined | joined
+touching | label of a range | label of a range | not joined | not joined
+touching | label of a range | port of a range | not joined | not joined
+on one bus | label of a range | port of a range | joined | joined
+touching | label of a range | sheet entry of a range | not joined | -
+on one bus | label of a range | sheet entry of a range | joined | -
+touching | label of a range | harness entry of a range | not joined | not joined
+on one bus | label of a range | harness entry of a range | not joined | not joined
+touching | label of a range | off-sheet connector of a range | - | not joined
+on one bus | label of a range | off-sheet connector of a range | - | not joined
+on one bus | label of a range | bus entry | joined | joined
+on one bus | label of a range | end of a wire with a label | joined | joined
+on one bus | label of a range | middle of a wire with a label | joined | joined
+touching | label of a range | end of a wire | not joined | not joined
+touching | label of a range | middle of a wire | not joined | not joined
+touching | label of a range | pin | not joined | not joined
+touching | label of a range | label | not joined | not joined
+touching | label of a range | power port | not joined | not joined
+touching | label of a range | off-sheet connector | - | not joined
+touching | label of a range | port | not joined | not joined
+touching | label of a range | sheet entry | not joined | -
+touching | label of a range | harness entry | not joined | not joined
+touching | label of a range | junction | not joined | not joined
+touching | port of a range | port of a range | not joined | not joined
+on one bus | port of a range | port of a range | joined | joined
+touching | port of a range | sheet entry of a range | not joined | -
+on one bus | port of a range | sheet entry of a range | joined | -
+touching | port of a range | harness entry of a range | not joined | not joined
+on one bus | port of a range | harness entry of a range | not joined | not joined
+touching | port of a range | off-sheet connector of a range | - | not joined
+on one bus | port of a range | off-sheet connector of a range | - | not joined
+touching | port of a range | bus entry | not joined | not joined
+on one bus | port of a range | bus entry | joined | joined
+touching | port of a range | end of a wire with a label | not joined | not joined
+on one bus | port of a range | end of a wire with a label | joined | joined
+touching | port of a range | middle of a wire with a label | not joined | not joined
+on one bus | port of a range | middle of a wire with a label | joined | joined
+touching | port of a range | end of a wire | not joined | not joined
+touching | port of a range | middle of a wire | not joined | not joined
+touching | port of a range | pin | not joined | not joined
+touching | port of a range | label | not joined | not joined
+touching | port of a range | power port | not joined | not joined
+touching | port of a range | off-sheet connector | - | not joined
+touching | port of a range | port | not joined | not joined
+touching | port of a range | sheet entry | not joined | -
+touching | port of a range | harness entry | not joined | not joined
+touching | port of a range | junction | not joined | not joined
+touching | sheet entry of a range | sheet entry of a range | not joined | -
+on one bus | sheet entry of a range | sheet entry of a range | joined | -
+touching | sheet entry of a range | harness entry of a range | not joined | -
+on one bus | sheet entry of a range | harness entry of a range | not joined | -
+touching | sheet entry of a range | bus entry | not joined | -
+on one bus | sheet entry of a range | bus entry | joined | -
+touching | sheet entry of a range | end of a wire with a label | not joined | -
+on one bus | sheet entry of a range | end of a wire with a label | joined | -
+touching | sheet entry of a range | middle of a wire with a label | not joined | -
+on one bus | sheet entry of a range | middle of a wire with a label | joined | -
+touching | sheet entry of a range | end of a wire | not joined | -
+touching | sheet entry of a range | middle of a wire | not joined | -
+touching | sheet entry of a range | pin | not joined | -
+touching | sheet entry of a range | label | not joined | -
+touching | sheet entry of a range | power port | not joined | -
+touching | sheet entry of a range | port | not joined | -
+touching | sheet entry of a range | sheet entry | not joined | -
+touching | sheet entry of a range | harness entry | not joined | -
+touching | sheet entry of a range | junction | not joined | -
+touching | harness entry of a range | harness entry of a range | not joined | not joined
+on one bus | harness entry of a range | harness entry of a range | not joined | not joined
+touching | harness entry of a range | off-sheet connector of a range | - | not joined
+on one bus | harness entry of a range | off-sheet connector of a range | - | not joined
+touching | harness entry of a range | bus entry | not joined | not joined
+on one bus | harness entry of a range | bus entry | not joined | not joined
+touching | harness entry of a range | end of a wire with a label | not joined | not joined
+on one bus | harness entry of a range | end of a wire with a label | not joined | not joined
+touching | harness entry of a range | middle of a wire with a label | not joined | not joined
+on one bus | harness entry of a range | middle of a wire with a label | not joined | not joined
+touching | harness entry of a range | end of a wire | not joined | not joined
+touching | harness entry of a range | middle of a wire | not joined | not joined
+touching | harness entry of a range | pin | not joined | not joined
+touching | harness entry of a range | label | not joined | not joined
+touching | harness entry of a range | power port | not joined | not joined
+touching | harness entry of a range | off-sheet connector | - | not joined
+touching | harness entry of a range | port | not joined | not joined
+touching | harness entry of a range | sheet entry | not joined | -
+touching | harness entry of a range | harness entry | not joined | not joined
+touching | harness entry of a range | junction | not joined | not joined
+touching | off-sheet connector of a range | off-sheet connector of a range | - | not joined
+on one bus | off-sheet connector of a range | off-sheet connector of a range | - | not joined
+touching | off-sheet connector of a range | bus entry | - | not joined
+on one bus | off-sheet connector of a range | bus entry | - | not joined
+touching | off-sheet connector of a range | end of a wire with a label | - | not joined
+on one bus | off-sheet connector of a range | end of a wire with a label | - | not joined
+touching | off-sheet connector of a range | middle of a wire with a label | - | not joined
+on one bus | off-sheet connector of a range | middle of a wire with a label | - | not joined
+touching | off-sheet connector of a range | end of a wire | - | not joined
+touching | off-sheet connector of a range | middle of a wire | - | not joined
+touching | off-sheet connector of a range | pin | - | not joined
+touching | off-sheet connector of a range | label | - | not joined
+touching | off-sheet connector of a range | power port | - | not joined
+touching | off-sheet connector of a range | off-sheet connector | - | not joined
+touching | off-sheet connector of a range | port | - | not joined
+touching | off-sheet connector of a range | harness entry | - | not joined
+touching | off-sheet connector of a range | junction | - | not joined
+touching | end of a harness line | end of a harness line | joined | joined
+on one harness line | end of a harness line | end of a harness line | joined | joined
+touching | end of a harness line | middle of a harness line | joined | joined
+on one harness line | end of a harness line | middle of a harness line | joined | joined
+touching | end of a harness line | harness connector | joined | joined
+on one harness line | end of a harness line | harness connector | joined | joined
+touching | end of a harness line | port with a harness type | joined | joined
+on one harness line | end of a harness line | port with a harness type | joined | joined
+touching | end of a harness line | sheet entry with a harness type | joined | -
+on one harness line | end of a harness line | sheet entry with a harness type | joined | -
+touching | end of a harness line | harness entry with a harness type | joined | joined
+on one harness line | end of a harness line | harness entry with a harness type | joined | joined
+touching | end of a harness line | end of a wire with a label | not joined | not joined
+touching | end of a harness line | middle of a wire with a label | not joined | not joined
+touching | end of a harness line | end of a wire | not joined | not joined
+touching | end of a harness line | middle of a wire | not joined | not joined
+touching | end of a harness line | pin | not joined | not joined
+touching | end of a harness line | label | joined | joined
+on one harness line | end of a harness line | label | joined | joined
+touching | end of a harness line | power port | not joined | joined
+on one harness line | end of a harness line | power port | not joined | joined
+touching | end of a harness line | off-sheet connector | - | not joined
+on one harness line | end of a harness line | off-sheet connector | - | not joined
+touching | end of a harness line | port | not joined | joined
+on one harness line | end of a harness line | port | not joined | joined
+touching | end of a harness line | sheet entry | not joined | -
+on one harness line | end of a harness line | sheet entry | not joined | -
+touching | end of a harness line | harness entry | joined | joined
+on one harness line | end of a harness line | harness entry | joined | joined
+touching | end of a harness line | junction | joined | joined
+touching | middle of a harness line | middle of a harness line | joined | joined
+on one harness line | middle of a harness line | middle of a harness line | joined | joined
+touching | middle of a harness line | harness connector | joined | joined
+on one harness line | middle of a harness line | harness connector | joined | joined
+touching | middle of a harness line | port with a harness type | joined | joined
+on one harness line | middle of a harness line | port with a harness type | joined | joined
+touching | middle of a harness line | sheet entry with a harness type | joined | -
+on one harness line | middle of a harness line | sheet entry with a harness type | joined | -
+touching | middle of a harness line | harness entry with a harness type | joined | joined
+on one harness line | middle of a harness line | harness entry with a harness type | joined | joined
+touching | middle of a harness line | end of a wire with a label | not joined | not joined
+touching | middle of a harness line | middle of a wire with a label | not joined | not joined
+touching | middle of a harness line | end of a wire | not joined | not joined
+touching | middle of a harness line | middle of a wire | not joined | not joined
+touching | middle of a harness line | pin | not joined | not joined
+touching | middle of a harness line | label | joined | joined
+on one harness line | middle of a harness line | label | joined | joined
+touching | middle of a harness line | power port | not joined | joined
+on one harness line | middle of a harness line | power port | not joined | joined
+touching | middle of a harness line | off-sheet connector | - | not joined
+on one harness line | middle of a harness line | off-sheet connector | - | not joined
+touching | middle of a harness line | port | not joined | joined
+on one harness line | middle of a harness line | port | not joined | joined
+touching | middle of a harness line | sheet entry | not joined | -
+on one harness line | middle of a harness line | sheet entry | not joined | -
+touching | middle of a harness line | harness entry | joined | joined
+on one harness line | middle of a harness line | harness entry | joined | joined
+touching | middle of a harness line | junction | not joined | not joined
+on one harness line | middle of a harness line | junction | joined | joined
+touching | harness connector | harness connector | not joined | not joined
+on one harness line | harness connector | harness connector | joined | joined
+touching | harness connector | port with a harness type | joined | joined
+on one harness line | harness connector | port with a harness type | joined | joined
+touching | harness connector | sheet entry with a harness type | joined | -
+on one harness line | harness connector | sheet entry with a harness type | joined | -
+touching | harness connector | harness entry with a harness type | not joined | not joined
+on one harness line | harness connector | harness entry with a harness type | joined | joined
+touching | harness connector | end of a wire with a label | not joined | not joined
+touching | harness connector | middle of a wire with a label | not joined | not joined
+touching | harness connector | end of a wire | not joined | not joined
+touching | harness connector | middle of a wire | not joined | not joined
+touching | harness connector | pin | not joined | not joined
+touching | harness connector | label | not joined | not joined
+on one harness line | harness connector | label | joined | joined
+touching | harness connector | power port | not joined | not joined
+on one harness line | harness connector | power port | not joined | joined
+touching | harness connector | off-sheet connector | - | not joined
+on one harness line | harness connector | off-sheet connector | - | not joined
+touching | harness connector | port | not joined | not joined
+on one harness line | harness connector | port | not joined | joined
+touching | harness connector | sheet entry | not joined | -
+on one harness line | harness connector | sheet entry | not joined | -
+touching | harness connector | harness entry | not joined | not joined
+on one harness line | harness connector | harness entry | joined | joined
+touching | harness connector | junction | not joined | not joined
+touching | port with a harness type | port with a harness type | not joined | not joined
+on one harness line | port with a harness type | port with a harness type | joined | joined
+touching | port with a harness type | sheet entry with a harness type | not joined | -
+on one harness line | port with a harness type | sheet entry with a harness type | joined | -
+touching | port with a harness type | harness entry with a harness type | not joined | not joined
+on one harness line | port with a harness type | harness entry with a harness type | joined | not joined
+touching | port with a harness type | end of a wire with a label | not joined | not joined
+touching | port with a harness type | middle of a wire with a label | not joined | not joined
+touching | port with a harness type | end of a wire | not joined | not joined
+touching | port with a harness type | middle of a wire | not joined | not joined
+touching | port with a harness type | pin | not joined | not joined
+touching | port with a harness type | label | not joined | not joined
+on one harness line | port with a harness type | label | joined | not joined
+touching | port with a harness type | power port | not joined | not joined
+on one harness line | port with a harness type | power port | not joined | not joined
+touching | port with a harness type | off-sheet connector | - | not joined
+on one harness line | port with a harness type | off-sheet connector | - | not joined
+touching | port with a harness type | port | not joined | not joined
+on one harness line | port with a harness type | port | not joined | joined
+touching | port with a harness type | sheet entry | not joined | -
+on one harness line | port with a harness type | sheet entry | not joined | -
+touching | port with a harness type | harness entry | not joined | not joined
+on one harness line | port with a harness type | harness entry | joined | not joined
+touching | port with a harness type | junction | not joined | not joined
+touching | sheet entry with a harness type | sheet entry with a harness type | not joined | -
+on one harness line | sheet entry with a harness type | sheet entry with a harness type | joined | -
+touching | sheet entry with a harness type | harness entry with a harness type | not joined | -
+on one harness line | sheet entry with a harness type | harness entry with a harness type | joined | -
+touching | sheet entry with a harness type | end of a wire with a label | not joined | -
+touching | sheet entry with a harness type | middle of a wire with a label | not joined | -
+touching | sheet entry with a harness type | end of a wire | not joined | -
+touching | sheet entry with a harness type | middle of a wire | not joined | -
+touching | sheet entry with a harness type | pin | not joined | -
+touching | sheet entry with a harness type | label | not joined | -
+on one harness line | sheet entry with a harness type | label | joined | -
+touching | sheet entry with a harness type | power port | not joined | -
+on one harness line | sheet entry with a harness type | power port | not joined | -
+touching | sheet entry with a harness type | port | not joined | -
+on one harness line | sheet entry with a harness type | port | not joined | -
+touching | sheet entry with a harness type | sheet entry | not joined | -
+on one harness line | sheet entry with a harness type | sheet entry | not joined | -
+touching | sheet entry with a harness type | harness entry | not joined | -
+on one harness line | sheet entry with a harness type | harness entry | joined | -
+touching | sheet entry with a harness type | junction | not joined | -
+touching | harness entry with a harness type | harness entry with a harness type | not joined | not joined
+on one harness line | harness entry with a harness type | harness entry with a harness type | not joined | not joined
+touching | harness entry with a harness type | end of a wire with a label | not joined | not joined
+touching | harness entry with a harness type | middle of a wire with a label | not joined | not joined
+touching | harness entry with a harness type | end of a wire | not joined | not joined
+touching | harness entry with a harness type | middle of a wire | not joined | not joined
+touching | harness entry with a harness type | pin | not joined | not joined
+touching | harness entry with a harness type | label | not joined | not joined
+on one harness line | harness entry with a harness type | label | not joined | not joined
+touching | harness entry with a harness type | power port | not joined | not joined
+on one harness line | harness entry with a harness type | power port | not joined | not joined
+touching | harness entry with a harness type | off-sheet connector | - | not joined
+on one harness line | harness entry with a harness type | off-sheet connector | - | not joined
+touching | harness entry with a harness type | port | not joined | not joined
+on one harness line | harness entry with a harness type | port | not joined | not joined
+touching | harness entry with a harness type | sheet entry | not joined | -
+on one harness line | harness entry with a harness type | sheet entry | not joined | -
+touching | harness entry with a harness type | harness entry | not joined | not joined
+on one harness line | harness entry with a harness type | harness entry | not joined | not joined
+touching | harness entry with a harness type | junction | not joined | not joined
+on one bus | bus entry | bus entry | joined | joined
+on one wire | bus entry | bus entry | joined | joined
+touching | bus entry | end of a wire with a label | joined | joined
+on one bus | bus entry | end of a wire with a label | joined | joined
+touching | bus entry | middle of a wire with a label | joined | joined
+on one bus | bus entry | middle of a wire with a label | joined | joined
+touching | bus entry | end of a wire | not joined | not joined
+on one wire | bus entry | end of a wire | not joined | not joined
+touching | bus entry | middle of a wire | not joined | not joined
+on one wire | bus entry | middle of a wire | not joined | not joined
+touching | bus entry | pin | joined | joined
+on one wire | bus entry | pin | joined | joined
+touching | bus entry | label | joined | joined
+on one wire | bus entry | label | joined | joined
+touching | bus entry | power port | joined | joined
+on one wire | bus entry | power port | joined | joined
+touching | bus entry | off-sheet connector | - | joined
+on one wire | bus entry | off-sheet connector | - | joined
+touching | bus entry | port | joined | joined
+on one wire | bus entry | port | joined | joined
+touching | bus entry | sheet entry | joined | -
+on one wire | bus entry | sheet entry | joined | -
+touching | bus entry | harness entry | not joined | not joined
+on one wire | bus entry | harness entry | joined | joined
+on one bus | end of a wire with a label | end of a wire with a label | joined | joined
+on one bus | end of a wire with a label | middle of a wire with a label | joined | joined
+touching | end of a wire with a label | harness entry | joined | joined
+on one bus | middle of a wire with a label | middle of a wire with a label | joined | joined
+touching | middle of a wire with a label | harness entry | joined | joined
+touching | end of a wire | harness entry | joined | joined
+on one wire | end of a wire | harness entry | joined | joined
+touching | middle of a wire | harness entry | joined | joined
+on one wire | middle of a wire | harness entry | joined | joined
+touching | pin | harness entry | joined | joined
+on one wire | pin | harness entry | joined | joined
+on one harness line | label | power port | not joined | not joined
+on one harness line | label | off-sheet connector | - | not joined
+on one harness line | label | port | not joined | not joined
+on one harness line | label | sheet entry | not joined | -
+touching | label | harness entry | not joined | not joined
+on one harness line | label | harness entry | not joined | not joined
+on one wire | label | harness entry | joined | joined
+on one harness line | power port | power port | not joined | not joined
+on one harness line | power port | off-sheet connector | - | not joined
+on one harness line | power port | port | not joined | not joined
+on one harness line | power port | sheet entry | not joined | -
+touching | power port | harness entry | joined | joined
+on one harness line | power port | harness entry | not joined | not joined
+on one wire | power port | harness entry | joined | joined
+on one harness line | off-sheet connector | off-sheet connector | - | not joined
+on one harness line | off-sheet connector | port | - | not joined
+touching | off-sheet connector | harness entry | - | not joined
+on one harness line | off-sheet connector | harness entry | - | not joined
+on one wire | off-sheet connector | harness entry | - | joined
+on one harness line | port | port | not joined | not joined
+on one harness line | port | sheet entry | not joined | -
+touching | port | harness entry | joined | joined
+on one harness line | port | harness entry | not joined | not joined
+on one wire | port | harness entry | joined | joined
+on one harness line | sheet entry | sheet entry | not joined | -
+touching | sheet entry | harness entry | joined | -
+on one harness line | sheet entry | harness entry | not joined | -
+on one wire | sheet entry | harness entry | joined | -
+touching | harness entry | harness entry | not joined | not joined
+on one harness line | harness entry | harness entry | not joined | not joined
+on one wire | harness entry | harness entry | joined | joined
+touching | harness entry | junction | not joined | not joined
+sheet entry and port below | sheet entry of a range | port of a range | joined | -
+sheet entry and port below, flat or global | sheet entry of a range | port of a range | not joined | -
+sheet entry and port below, repeated | sheet entry of a range | port of a range | joined | -
+sheet entry and port below | sheet entry with a harness type | port with a harness type | joined | -
+sheet entry and port below, flat or global | sheet entry with a harness type | port with a harness type | not joined | -
+sheet entry and port below, repeated | sheet entry with a harness type | port with a harness type | not joined | -
+sheet entry and port below | sheet entry | port with a harness type | not joined | -
+sheet entry and port below, flat or global | sheet entry | port with a harness type | not joined | -
+sheet entry and port below, repeated | sheet entry | port with a harness type | not joined | -
+same name on one sheet | port of a range | port of a range | not joined | joined
+same name on two sheets | port of a range | port of a range | - | joined
+same name on one sheet | port with a harness type | port with a harness type | not joined | joined
+same name on two sheets | port with a harness type | port with a harness type | - | joined
+same name on one sheet | label of a range | label of a range | joined | joined
+same name on two sheets | label of a range | label of a range | - | joined
+same name on one sheet | label | label | joined | joined
+same name on two sheets | label | label | - | joined
+same name on one sheet | off-sheet connector of a range | off-sheet connector of a range | not joined | not joined
+same name on two sheets | off-sheet connector of a range | off-sheet connector of a range | - | not joined
+same name on one sheet | off-sheet connector | off-sheet connector | not joined | not joined
+same name on two sheets | off-sheet connector | off-sheet connector | - | not joined
+same name on one sheet | port | port | not joined | joined
+same name on two sheets | port | port | - | joined
+same name on one sheet | power port | power port | not joined | joined
+same name on two sheets | power port | power port | - | joined
+both ends of a port | port of a range | port of a range | not joined | not joined
+both ends of a port | port with a harness type | port with a harness type | joined | joined
+several names on one line | label of a range | label of a range | not joined | not joined
+several names on one line | label | label | not joined | not joined
+one name twice on one line | label of a range | label of a range | joined | joined
+one name twice on one line | label | label | joined | joined
+ranges that overlap | label of a range | label of a range | joined | joined
+bus entries on a bus without a label | end of a bus | port of a range | joined | joined
+bus entries on a bus without a label | end of a bus | sheet entry of a range | joined | joined
+range and the name of one member | label of a range | label | joined | joined
+harness connectors with other entries | harness connector | harness connector | joined | joined

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::altium_project::{open_project, read_sections, AltiumProject, Section};
-use crate::altium_sheet::{read_sheet, Sheet, SubSheet};
+use crate::altium_rule::check_joins;
+use crate::altium_sheet::{read_sheet, Sheet, SubSheet, GRAPHICAL, KIND};
 use crate::opening::{tidy, Opener};
 use crate::work::Work;
 use crate::ConvertError;
@@ -90,6 +91,7 @@ pub(crate) struct NewIds {
     symbols: Vec<usize>,
     pins: Vec<Vec<usize>>,
     subs: Vec<usize>,
+    things: Vec<usize>,
     ids: Vec<String>,
 }
 
@@ -104,6 +106,7 @@ impl NewIds {
             symbols: Vec::new(),
             pins: Vec::new(),
             subs: Vec::new(),
+            things: Vec::new(),
             ids: Vec::new(),
         };
         let mut reserve = |count: usize| {
@@ -122,6 +125,7 @@ impl NewIds {
             let pins = sheet.symbols.iter().map(|s| reserve(s.pins.len()));
             out.pins.push(pins.collect());
             out.subs.push(reserve(sheet.subs.len()));
+            out.things.push(reserve(sheet.things.len()));
         }
         out
     }
@@ -132,6 +136,11 @@ impl NewIds {
 
     pub fn pin(&self, sheet: usize, symbol: usize, pin: usize) -> &str {
         &self.ids[self.pins[sheet][symbol] + pin]
+    }
+
+    /// A port or sheet entry, by its number among the things of the sheet.
+    pub fn thing(&self, sheet: usize, thing: usize) -> &str {
+        &self.ids[self.things[sheet] + thing]
     }
 
     pub fn sub(&self, sheet: usize, sub: usize) -> &str {
@@ -166,13 +175,7 @@ pub(crate) fn read_tree(path: &Path, work: &Work<'_>) -> Result<(Tree, NewIds), 
                 file.display()
             ));
         }
-        if let Some(what) = sheet.bus_in_harness(work)? {
-            return bad(format!(
-                "{} has {what}. altium_monkey does not connect the nets of a bus through a \
-                 harness, so changes to them could be missed. etchy can't compare this design",
-                file.display()
-            ));
-        }
+        check_sheet(&sheet, file, work)?;
         sheets.push(sheet);
     }
     let annotation = root.with_extension("Annotation");
@@ -196,7 +199,55 @@ pub(crate) fn read_tree(path: &Path, work: &Work<'_>) -> Result<(Tree, NewIds), 
         annotation,
     };
     tree.build(&ids, work)?;
+    check_joins(&tree, work)?;
     Ok((tree, ids))
+}
+
+/// Digits that Python takes for a digit but not for a number. altium_monkey sorts names by
+/// their numbers and fails there.
+fn is_odd_digit(c: char) -> bool {
+    matches!(c, '\u{b2}' | '\u{b3}' | '\u{b9}' | '\u{1369}'..='\u{1371}' | '\u{19da}'
+        | '\u{2070}' | '\u{2074}'..='\u{2079}' | '\u{2080}'..='\u{2089}'
+        | '\u{2460}'..='\u{2468}' | '\u{2474}'..='\u{247c}' | '\u{2488}'..='\u{2490}'
+        | '\u{24ea}' | '\u{24f5}'..='\u{24fd}' | '\u{24ff}' | '\u{2776}'..='\u{277e}'
+        | '\u{2780}'..='\u{2788}' | '\u{278a}'..='\u{2792}' | '\u{10a40}'..='\u{10a43}'
+        | '\u{10e60}'..='\u{10e68}' | '\u{11052}'..='\u{1105a}' | '\u{1f100}'..='\u{1f10a}')
+}
+
+/// Says by name what altium_monkey would fail at without saying where.
+fn check_sheet(sheet: &Sheet, file: &Path, work: &Work<'_>) -> Result<(), ConvertError> {
+    let shown = file.display();
+    let odd = |name: &str| name.chars().any(is_odd_digit);
+    let numbers = sheet
+        .symbols
+        .iter()
+        .flat_map(|s| &s.pins)
+        .map(|p| &p.number);
+    let parts = sheet.symbols.iter().map(|s| &s.designator);
+    let subs = sheet
+        .subs
+        .iter()
+        .flat_map(|s| s.entries.iter().chain([&s.name]));
+    let names = sheet.labels.iter().chain(parts).chain(numbers).chain(subs);
+    if let Some(name) = names.into_iter().find(|name| odd(name)) {
+        return bad(format!(
+            "the name {name} on {shown} has a raised or special digit, which altium_monkey can't \
+             read in a net name. Write it with plain digits"
+        ));
+    }
+    for symbol in &sheet.symbols {
+        work.steps(&[symbol.pins.len() + 1, sheet.masks.len() + 1])?;
+        let points = symbol.pins.iter().map(|p| p.end).chain([symbol.location]);
+        let hidden = points.filter(|at| sheet.is_masked(*at)).count();
+        if hidden > 0 && hidden <= symbol.pins.len() && symbol.fields[KIND] != GRAPHICAL {
+            return bad(format!(
+                "a compile mask on {shown} covers only some of the part {}, and it is not \
+                 certain which of its pins count. Put the mask over all of it, or off it",
+                symbol.designator
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Finds the sheet that each sheet symbol stands for: the one at its place, or the only
@@ -289,7 +340,7 @@ impl Tree {
             .collect()
     }
 
-    fn channels(&self, sheet: usize, sub: usize) -> Result<Option<u64>, ConvertError> {
+    pub fn channels(&self, sheet: usize, sub: usize) -> Result<Option<u64>, ConvertError> {
         let name = &self.sheets[sheet].subs[sub].name;
         channels(name).or_else(|()| {
             bad(format!(

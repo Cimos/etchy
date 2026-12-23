@@ -91,8 +91,15 @@ AGPL):
 
 ```bash
 ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python ETCHY_TEST_ALTIUM=~/altium_monkey \
-  cargo test -p etchy-convert --test real_altium
+  cargo test -p etchy-convert --features test-tools --test real_altium
 ```
+
+One of these tests draws every two things that a bus or harness can meet and compares what
+altium_monkey joins with `crates/etchy-convert/src/altium_joins.txt`, which is the list that
+etchy goes by. For a new version of altium_monkey, or a new drawing in
+`src/testing/joins.rs`, set `ETCHY_WRITE_JOINS=1` to write the list anew, and then once more
+with `cargo test -p etchy-convert --lib altium_joins` to write the table in `docs/TRUST.md`.
+Look at every line that changes.
 
 `committed_corpus_matches_ground_truth` skips unless the gitignored golden
 corpus is generated; CI generates it and sets `ETCHY_REQUIRE_CORPUS=1` so it
