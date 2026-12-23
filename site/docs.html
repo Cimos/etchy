@@ -256,7 +256,7 @@ Read with KiCad 10.0.5</pre>
       <li><strong>Every list is checked.</strong> etchy rebuilds the new circuit from the old one and the list, and gives an error if anything differs. It also reads the sheet files itself, because KiCad reports success when a sheet is missing or two parts have the same number.</li>
       <li><strong>Design variants</strong> (KiCad 10) are compared by name: parts not fitted, and other fields that differ from the base design.</li>
       <li><strong>Net names KiCad made up</strong>, like <code class="inline">Net-(R1-Pad1)</code>, are counted when they change, but don't count as a difference.</li>
-      <li><strong>Not compared:</strong> net classes, no-connect marks on pins that stay unconnected, and anything only drawn, such as text and graphics.</li>
+      <li><strong>Not compared:</strong> net classes, no-connect marks on pins that stay unconnected, the title block, and anything only drawn, such as text and graphics.</li>
     </ul>
     <p><code class="inline">--format json</code>, <code class="inline">--format md</code> and <code class="inline">--html</code> work. The JSON has <code class="inline">"kind": "circuit"</code> and its own schema version, apart from the board report's. Options about copper, such as <code class="inline">--fail-on-area</code> and <code class="inline">--waivers</code>, are refused, and git refs are not supported here yet.</p>
 

@@ -200,8 +200,8 @@ from the sheet and project files. etchy checks that the netlist has every varian
 the files change. KiCad 9 has no variants. Alternate parts
 that altium_monkey only passes through as text are compared as text, marked as such.
 
-**Not compared.** Net classes, and no-connect marks on pins that stay unconnected.
-Neither changes a connection.
+**Not compared.** Net classes, no-connect marks on pins that stay unconnected, and
+the title block. None of them changes a connection.
 
 ### Results
 

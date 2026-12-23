@@ -83,13 +83,48 @@ etchy deliberately does **not** do.
 - **Region counts use a small noise floor** so sub-nanometre tessellation slivers
   aren't counted as changes; the changed *area* is always exact.
 - **Explicit non-goals:** DRC and IPC-2581 / ODB++ ingestion.
-- **Schematic comparison (planned for 0.5.0):** parts, values and nets, read with the
-  KiCad or altium_monkey the user has installed.
+- **Schematics (from 0.5.0):** see [below](#schematics).
 - **Built-in board reader (planned, after 0.5.0):** KiCad `.kicad_pcb`, then Altium
   `.PcbDoc`, parsed directly. The result describes the board file under etchy's published
   rules, not a fab pack: plot and export settings are not applied. Every record
   is drawn, deliberately skipped and counted, or an error; see
   [`design/native-cad-ingestion/spec.md`](design/native-cad-ingestion/spec.md).
+
+## Schematics
+
+From 0.5.0, two KiCad schematics are compared as circuits: parts, fields, nets and
+design variants. A net change that is missing from the list is the failure this is built
+against.
+
+What backs it:
+
+- **Every list is rebuilt.** Before anything is shown, separate code takes the old
+  circuit, applies only the changes in the list, and compares the result with the new
+  circuit: every part, field, pin, net and variant. If anything differs, etchy gives an
+  error and no list. Random edits to random circuits test this, and removing any one
+  entry from a correct list has to make it fail.
+- **KiCad's word is not enough.** KiCad reports success when a sheet file is missing,
+  and when two parts share a number and one is dropped. etchy reads the sheet files
+  itself and stops unless KiCad returned every sheet, every part and every changed
+  variant.
+- **Real KiCad 9 and 10 in CI,** on small schematics with one known edit each. The
+  expected lists are written by hand.
+- **The design is not touched.** KiCad runs on a temporary copy.
+
+What it can't catch:
+
+- **KiCad misreading a connection.** The nets are KiCad's. If it joined two wires that
+  the drawing keeps apart, in both revisions or in one, etchy would compare what KiCad
+  said. Comparing a schematic with its own board is planned as a check on this.
+- **Parts that swap everything at once.** If the stored ids are lost, and two identical
+  parts swap both their numbers and their connections, the new files say the same as the
+  old ones.
+
+What is not compared: net classes, no-connect marks on pins that stay unconnected, the
+title block, and anything only drawn, such as text, graphics and positions. Net names
+that KiCad made up are counted when they change, not listed. `~`, KiCad's sign for an
+empty field, may or may not count as empty, depending on the KiCad version; both sides
+are always read with the same one.
 
 ## Found a silent miss?
 
