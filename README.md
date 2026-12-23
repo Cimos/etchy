@@ -174,6 +174,7 @@ A built-in KiCad board reader comes later ([#122](../../issues/122)).
 | `etchy-gui` | native egui viewer (separate binary; never compiled in headless builds) |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; keeps the pure-Rust hayro PDF stack out of the core) |
 | `etchy-circuit` | compares parts and nets (0.5.0 work in progress) |
+| `etchy-convert` | reads schematics by running the user's KiCad (0.5.0 work in progress) |
 
 ## License
 

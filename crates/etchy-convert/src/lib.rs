@@ -1,0 +1,13 @@
+//! Reads native design files by running the design tool the user already has.
+//!
+//! An exit code of 0 is not taken as proof that a tool read everything: etchy
+//! reads the sheet files itself and checks the tool's answer against them.
+
+#[cfg(target_arch = "wasm32")]
+compile_error!("etchy-convert runs other programs, so it can't be built for the web");
+
+mod error;
+mod netlist;
+
+pub use error::ConvertError;
+pub use netlist::{read_kicad_netlist, Netlist};

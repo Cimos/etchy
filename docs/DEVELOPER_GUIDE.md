@@ -27,7 +27,8 @@ etchy/
 │   ├── etchy-gui/      # binary `etchy-gui`: egui viewer, using the core and optional PDF path.
 │   ├── etchy-pdf/      # schematic-PDF pixel-diff; feature-gated pure-Rust hayro path.
 │   ├── etchy-kicad/    # bounded .kicad_pcb parser, for the later built-in board reader.
-│   └── etchy-circuit/  # parts and nets: model, comparison, rebuild check, reports. No files, no processes.
+│   ├── etchy-circuit/  # parts and nets: model, comparison, rebuild check, reports. No files, no processes.
+│   └── etchy-convert/  # finds and runs the user's KiCad and checks its output. Native only.
 ├── corpus/             # golden test corpus (synthesized + real board pairs) + expected outputs.
 ├── fuzz/               # cargo-fuzz targets for the parsers.
 └── .github/workflows/  # CI: build/test/fmt/clippy/deny/wasm; hand-built release matrix.

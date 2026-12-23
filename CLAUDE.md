@@ -49,6 +49,7 @@ KiCad and Altium designs directly is planned for v0.5.0.
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; uses pure-Rust `hayro`). |
 | `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (for the later built-in board reader). |
 | `etchy-circuit` | parts and nets: model, comparison, rebuild check, reports (0.5.0 work in progress). **Pure logic**: no files, processes or printing. |
+| `etchy-convert` | finds and runs the user's KiCad, and checks what it returns (0.5.0 work in progress). Native only, never in the web build. |
 
 ## Conventions
 

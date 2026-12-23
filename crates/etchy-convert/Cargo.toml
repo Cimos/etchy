@@ -1,0 +1,14 @@
+[package]
+name = "etchy-convert"
+description = "Reads native design files for etchy by running the user's own KiCad."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+etchy-circuit = { path = "../etchy-circuit" }
+quick-xml = "0.41"
+thiserror.workspace = true

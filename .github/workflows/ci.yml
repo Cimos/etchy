@@ -416,7 +416,7 @@ jobs:
         include:
           - group: core + cli + kicad
             manifests: Cargo.toml
-            args: -p etchy-core -p etchy-cli -p etchy-kicad -p etchy-circuit
+            args: -p etchy-core -p etchy-cli -p etchy-kicad -p etchy-circuit -p etchy-convert
           - group: gui + pdf
             manifests: crates/etchy-gui/Cargo.toml crates/etchy-pdf/Cargo.toml
             args: -p etchy-gui -p etchy-pdf -p etchy-cli --features etchy-gui/pdf,etchy-pdf/pdf,etchy-cli/pdf

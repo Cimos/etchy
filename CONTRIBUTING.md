@@ -16,8 +16,8 @@ are fastest there and the CI Linux target is the distribution target).
 2. **Install Rust** via rustup (the repo pins `stable` + rustfmt + clippy in
    `rust-toolchain.toml`, so the right toolchain is selected automatically).
    **MSRV:** Rust 1.88 for `etchy-core` / `etchy-cli` / `etchy-kicad` /
-   `etchy-circuit`; 1.92 for `etchy-gui`, `etchy-pdf` and any `--features pdf`
-   build. The CI `msrv` job checks both against the `rust-version` in the
+   `etchy-circuit` / `etchy-convert`; 1.92 for `etchy-gui`, `etchy-pdf` and any
+   `--features pdf` build. The CI `msrv` job checks both against the `rust-version` in the
    manifests — bump them together if a dependency raises the floor:
    ```bash
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
