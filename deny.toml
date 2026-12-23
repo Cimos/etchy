@@ -34,4 +34,8 @@ yanked = "deny"
 # unmaintained with no safe upgrade yet. Drop this once those crates move off it.
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; pulled in by gerber-types, no safe upgrade yet" },
+    # Out-of-bounds write only for a neighbour index of 3 or more. etchy never calls
+    # these functions, and the triangulator we do call only passes 0, 1 or 2. The fix
+    # needs i_triangle 0.53 and i_overlay 9, an engine upgrade to test on its own.
+    { id = "RUSTSEC-2026-0685", reason = "i_triangle neighbour index; not reachable with an index over 2" },
 ]
