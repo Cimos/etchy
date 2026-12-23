@@ -6,6 +6,7 @@
 #[cfg(target_arch = "wasm32")]
 compile_error!("etchy-convert runs other programs, so it can't be built for the web");
 
+mod board_plan;
 mod error;
 mod kicad;
 mod netlist;
@@ -15,6 +16,7 @@ mod tool;
 mod units;
 mod variables;
 
+pub use board_plan::{plan_board, BoardPlan, UnfilledZone};
 pub use error::ConvertError;
 pub use kicad::{
     compare_schematics, design_files, design_folders, is_schematic, load_schematic,

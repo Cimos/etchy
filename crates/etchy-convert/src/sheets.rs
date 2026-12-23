@@ -1025,10 +1025,16 @@ fn is_power_symbol(library: &Node) -> bool {
 /// anything else its reader and etchy's do not agree on where a word or a comment
 /// ends, so a file could show KiCad a sheet that etchy never sees.
 fn is_plainly_written(bytes: &[u8]) -> bool {
+    plainly_written(bytes, false)
+}
+
+/// The same, for a file that can have other files in it: `(data |KLUv...|)`. A `|`
+/// is allowed there and nowhere else.
+pub(crate) fn plainly_written(bytes: &[u8], with_data: bool) -> bool {
     let is_space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
     let mut before = b' ';
-    let mut rest = bytes.iter().copied();
-    while let Some(byte) = rest.next() {
+    let mut rest = bytes.iter().copied().enumerate();
+    while let Some((at, byte)) = rest.next() {
         match byte {
             b'"' => {
                 // A quote starts a word and does not stand inside one.
@@ -1037,11 +1043,20 @@ fn is_plainly_written(bytes: &[u8]) -> bool {
                 }
                 loop {
                     match rest.next() {
-                        Some(b'\\') => drop(rest.next()),
-                        Some(b'"') => break,
-                        Some(0) | None => return false,
+                        Some((_, b'\\')) => drop(rest.next()),
+                        Some((_, b'"')) => break,
+                        Some((_, 0)) | None => return false,
                         Some(_) => {}
                     }
+                }
+                before = b'"';
+                continue;
+            }
+            b'|' if with_data && bytes[..at].trim_ascii_end().ends_with(b"(data") => {
+                let base64 = |b: u8| b.is_ascii_alphanumeric() || b"+/=".contains(&b);
+                let end = rest.find(|(_, b)| !base64(*b) && !is_space(*b));
+                if !is_space(before) || !matches!(end, Some((_, b'|'))) {
+                    return false;
                 }
                 before = b'"';
                 continue;
@@ -1059,7 +1074,7 @@ fn is_plainly_written(bytes: &[u8]) -> bool {
 
 /// `(kicad_sch (version 20250114) ...`: once, first, and only a plain number, so
 /// that KiCad can't take another one from the file than this.
-fn version(root: &Node) -> Option<u64> {
+pub(crate) fn version(root: &Node) -> Option<u64> {
     let first = root.as_list()?.get(1)?;
     let [_, text] = first.as_list()? else {
         return None;
@@ -1112,18 +1127,18 @@ fn instance(node: &Node) -> Option<(String, (String, u64))> {
     ))
 }
 
-fn head(node: &Node) -> Option<&str> {
+pub(crate) fn head(node: &Node) -> Option<&str> {
     node.as_list()?.first()?.as_atom()
 }
 
 /// The lists directly inside `node` that start with `name`.
-fn lists<'a>(node: &'a Node, name: &'a str) -> impl Iterator<Item = &'a Node> {
+pub(crate) fn lists<'a>(node: &'a Node, name: &'a str) -> impl Iterator<Item = &'a Node> {
     let children = node.as_list().unwrap_or_default().iter();
     children.filter(move |n| head(n) == Some(name))
 }
 
 /// `b` from `(name b)` directly inside `node`.
-fn value<'a>(node: &'a Node, name: &'a str) -> Option<&'a str> {
+pub(crate) fn value<'a>(node: &'a Node, name: &'a str) -> Option<&'a str> {
     lists(node, name).next()?.as_list()?.get(1)?.text()
 }
 
