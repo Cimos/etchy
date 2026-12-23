@@ -7,6 +7,10 @@
 //!
 //! The file is an OLE compound file. Its `FileHeader` stream has one record after
 //! another, each a list of `|NAME=value`.
+//!
+//! altium_monkey may understand something in a file that etchy does not, and then what
+//! etchy has checked is not what it reads. So only what is listed here is accepted, and
+//! every record of the copy is written anew from the names and values that etchy read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Read, Write};
@@ -17,6 +21,80 @@ use crate::altium_project::from_windows;
 pub(crate) const MAIN: &str = "FileHeader";
 /// Harnesses and other later additions to the format.
 const MORE: &str = "Additional";
+
+/// The kinds of record that a sheet can have. One of a kind that is not here could be a
+/// new way to connect things.
+const KINDS: [u16; 46] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 22, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 37, 39, 41, 43, 44, 45, 46, 47, 48, 209, 211, 215, 216, 217, 218, 225, 226,
+];
+
+/// Those that the later stream can have: harnesses, notes and areas.
+const LATER_KINDS: [u16; 8] = [209, 211, 215, 216, 217, 218, 225, 226];
+
+/// What Altium also writes in UTF-8. Never the kind of a record or what it belongs to.
+const TEXT_KEYS: [&str; 20] = [
+    "AUTHOR",
+    "COMPONENTDESCRIPTION",
+    "DATABASETABLENAME",
+    "DEFAULTVALUE",
+    "DESCRIPTION",
+    "DESIGNATOR",
+    "DESIGNITEMID",
+    "FILENAME",
+    "HARNESSTYPE",
+    "LIBRARYPATH",
+    "LIBREFERENCE",
+    "MODELNAME",
+    "NAME",
+    "SOURCELIBRARYNAME",
+    "SWAPIDPART",
+    "SWAPIDPIN",
+    "TARGETFILENAME",
+    "TEMPLATEFILENAME",
+    "TEXT",
+    "URL",
+];
+
+/// Parts of the names of what can say a file, a library or a place to get one from. It
+/// is all left out of the copy: no net depends on it.
+const PLACES: [&str; 14] = [
+    "AUTHOR",
+    "DATABASE",
+    "DATAFILE",
+    "DATALINK",
+    "DESCRIPTION",
+    "FILENAME",
+    "GUID",
+    "HYPERLINK",
+    "LIBRARY",
+    "PATH",
+    "TEMPLATE",
+    "URL",
+    "VAULT",
+    "VERSIONINFO",
+];
+
+/// Whether a record may keep a value with a slash or an ending in the copy. These are
+/// the names of nets, pins and parts, where `RESET\` is a name with a line over it.
+fn is_name(kind: u16, key: &str) -> bool {
+    match key {
+        "NAME" => [2, 16, 18, 215, 216, 217, 218].contains(&kind),
+        "TEXT" => [17, 25, 32, 34, 217].contains(&kind),
+        "HARNESSTYPE" | "DESIGNATOR" | "SWAPIDPART" | "SWAPIDPIN" => true,
+        _ => false,
+    }
+}
+
+/// Whether text could say where a file is. Such text is not in the copy, unless it is a
+/// name.
+pub(crate) fn could_be_a_file(text: &str) -> bool {
+    let ending = text.rsplit_once('.').map_or("", |(_, ending)| ending);
+    let is_ending = (3..=8).contains(&ending.len())
+        && ending.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ending.bytes().any(|b| b.is_ascii_alphabetic());
+    text.contains(['\\', '/', ':']) || is_ending
+}
 
 /// A point in hundred-thousandths of Altium's unit, which is 10 mil.
 pub(crate) type Point = (i64, i64);
@@ -56,8 +134,6 @@ enum Is {
     PinParameter(usize, usize),
     Sub(usize),
     SubFile(usize),
-    /// A record that can name a file.
-    NamesFiles,
 }
 
 /// One symbol on a sheet. A part can have several.
@@ -158,11 +234,32 @@ impl<'a> Record<'a> {
         let mut values = HashMap::new();
         for (_, name, value) in pieces(bytes) {
             let name = capitals(name);
+            let plain = name.strip_prefix("%UTF8%");
+            let known = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+            if name.is_empty() || !plain.unwrap_or(&name).chars().all(known) {
+                return Err("a record has a name that Altium does not write".into());
+            }
+            if let Some(plain) = plain {
+                if !TEXT_KEYS.contains(&plain) || std::str::from_utf8(value).is_err() {
+                    return Err(format!("a record has {name}, which Altium does not write"));
+                }
+            }
             if values.insert(name.clone(), value).is_some() {
                 return Err(format!("a record has {name} twice"));
             }
         }
         Ok(Self(values))
+    }
+
+    /// What kind of record it is, as a plain number.
+    fn kind(&self) -> Result<u16, String> {
+        let text = self.0.get("RECORD").copied().unwrap_or_default();
+        let text = String::from_utf8_lossy(text);
+        let kind = text.parse::<u16>().ok();
+        let plain = kind.filter(|kind| kind.to_string() == text);
+        plain
+            .filter(|kind| KINDS.contains(kind))
+            .ok_or_else(|| format!("it has a record of the unknown kind \"{text}\""))
     }
 
     /// Text, from the UTF-8 copy that Altium adds where the code page does not have a
@@ -193,10 +290,12 @@ impl<'a> Record<'a> {
             return Ok(0);
         };
         let text = String::from_utf8_lossy(text);
-        let number = text.trim().parse::<i32>();
-        number
+        let number = text.parse::<i32>().ok();
+        // Any other way to write one could be read otherwise.
+        let plain = number.filter(|number| number.to_string() == text);
+        plain
             .map(i64::from)
-            .map_err(|_| format!("{name} is {text}, which is not a number"))
+            .ok_or_else(|| format!("{name} is \"{text}\", which is not a plain number"))
     }
 
     fn place(&self, x: &str, y: &str) -> Result<Point, String> {
@@ -291,9 +390,9 @@ pub(crate) fn read_sheet(bytes: &[u8]) -> Result<Sheet, String> {
         for (name, stream) in &streams[1..] {
             for range in counted(stream, name)? {
                 let record = Record::new(&stream[range])?;
-                // These are only ever in the main stream.
-                if ["1", "2", "15"].contains(&record.text("RECORD").as_str()) {
-                    return Err(format!("it has parts or sheets in its {name}"));
+                let kind = record.kind()?;
+                if !LATER_KINDS.contains(&kind) {
+                    return Err(format!("it has a record of kind {kind} in its {name}"));
                 }
                 sheet.ids.insert(record.text("UNIQUEID"));
             }
@@ -312,6 +411,10 @@ impl Sheet {
         ranges: &[Range<usize>],
         places: &mut Vec<Place>,
     ) -> Result<(), String> {
+        let kinds = records
+            .iter()
+            .map(Record::kind)
+            .collect::<Result<Vec<u16>, _>>()?;
         let mut symbols: HashMap<usize, usize> = HashMap::new();
         let mut subs: HashMap<usize, usize> = HashMap::new();
         let owner = |record: &Record<'_>| {
@@ -326,13 +429,13 @@ impl Sheet {
                 is,
             };
             self.ids.insert(record.text("UNIQUEID"));
-            match record.text("RECORD").as_str() {
-                "1" => {
+            match kinds[n] {
+                1 => {
                     symbols.insert(n, self.symbols.len());
                     places.push(place(Is::Symbol(self.symbols.len())));
                     self.symbols.push(Symbol::new(record)?);
                 }
-                "15" => {
+                15 => {
                     subs.insert(n, self.subs.len());
                     places.push(place(Is::Sub(self.subs.len())));
                     self.subs.push(SubSheet {
@@ -340,13 +443,13 @@ impl Sheet {
                         ..SubSheet::default()
                     });
                 }
-                "17" | "25" => {
+                17 | 25 => {
                     self.labels.insert(record.text("TEXT"));
                 }
-                "18" => {
+                18 => {
                     self.labels.insert(record.text("NAME"));
                 }
-                "27" => {
+                27 => {
                     let count = record.number("LOCATIONCOUNT")?;
                     // Every point has a name in the record, or is at 0.
                     if count < 0 || count as usize > ranges[n].len() {
@@ -357,20 +460,19 @@ impl Sheet {
                         .collect::<Result<_, _>>()?;
                     self.wires.push(points);
                 }
-                "211" if !record.is_on("COLLAPSED") => {
+                211 if !record.is_on("COLLAPSED") => {
                     let a = record.place("LOCATION.X", "LOCATION.Y")?;
                     let b = record.place("CORNER.X", "CORNER.Y")?;
                     let corners = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
                     self.masks.push(corners);
                 }
-                "30" | "31" | "39" => places.push(place(Is::NamesFiles)),
                 _ => {}
             }
         }
         // The implementation lists and what they are of.
         let mut lists: HashMap<usize, usize> = HashMap::new();
         for (n, record) in records.iter().enumerate() {
-            if record.text("RECORD") == "44" {
+            if kinds[n] == 44 {
                 if let Some(symbol) = symbols.get(&owner(record)?) {
                     lists.insert(n, *symbol);
                 }
@@ -382,8 +484,8 @@ impl Sheet {
                 record: ranges[n].clone(),
                 is,
             };
-            match record.text("RECORD").as_str() {
-                "2" => {
+            match kinds[n] {
+                2 => {
                     let Some(symbol) = symbols.get(&owner(record)?) else {
                         return Err("it has a pin that belongs to no part".into());
                     };
@@ -394,7 +496,7 @@ impl Sheet {
                         own.pins.push(SymbolPin::new(record)?);
                     }
                 }
-                "34" => {
+                34 => {
                     if let Some(symbol) = symbols.get(&owner(record)?) {
                         let own = &mut self.symbols[*symbol].designator;
                         if !own.is_empty() {
@@ -403,7 +505,7 @@ impl Sheet {
                         *own = record.text("TEXT");
                     }
                 }
-                "41" => {
+                41 => {
                     let parameter = (record.text("NAME"), record.text("TEXT"));
                     if let Some(symbol) = symbols.get(&owner(record)?) {
                         self.symbols[*symbol].parameters.push(parameter);
@@ -413,23 +515,29 @@ impl Sheet {
                         self.parameters.push(parameter);
                     }
                 }
-                "16" => {
-                    if let Some(sub) = subs.get(&owner(record)?) {
-                        self.subs[*sub].entries.push(record.text("NAME"));
-                    }
+                16 => {
+                    let Some(sub) = subs.get(&owner(record)?) else {
+                        return Err("it has an entry that belongs to no sheet symbol".into());
+                    };
+                    self.subs[*sub].entries.push(record.text("NAME"));
                 }
-                "32" => {
+                32 => {
                     if let Some(sub) = subs.get(&owner(record)?) {
                         self.subs[*sub].name = record.text("TEXT");
                     }
                 }
-                "33" => {
-                    if let Some(sub) = subs.get(&owner(record)?) {
-                        self.subs[*sub].file = record.text("TEXT");
-                        places.push(place(Is::SubFile(*sub)));
+                33 => {
+                    let Some(sub) = subs.get(&owner(record)?) else {
+                        return Err("it has a sheet's file that belongs to no sheet symbol".into());
+                    };
+                    let own = &mut self.subs[*sub].file;
+                    if !own.is_empty() {
+                        return Err(format!("the sheet symbol for {own} has two files"));
                     }
+                    *own = record.text("TEXT");
+                    places.push(place(Is::SubFile(*sub)));
                 }
-                "45" => {
+                45 => {
                     let symbol = lists.get(&owner(record)?);
                     let is_footprint = record.text("MODELTYPE").eq_ignore_ascii_case("PCBLIB");
                     if let (Some(symbol), true) = (symbol, is_footprint) {
@@ -444,7 +552,7 @@ impl Sheet {
             }
         }
         for (n, record) in records.iter().enumerate() {
-            if record.text("RECORD") == "41" && record.text("NAME") == "PinUniqueId" {
+            if kinds[n] == 41 && record.text("NAME") == "PinUniqueId" {
                 if let Some((symbol, pin)) = pins.get(&owner(record)?) {
                     places.push(Place {
                         record: ranges[n].clone(),
@@ -464,61 +572,67 @@ impl Sheet {
             .any(|(low, high)| low.0 <= at.0 && at.0 <= high.0 && low.1 <= at.1 && at.1 <= high.1)
     }
 
-    /// The file for altium_monkey: the same records, with the ids and file names that
-    /// `symbol`, `pin`, `sub` and `file` give, and without the name of any other file.
-    /// Pictures are left out.
-    pub fn copy(&self, names: &CopyNames<'_>) -> std::io::Result<Vec<u8>> {
-        let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new()))?;
+    /// The file for altium_monkey: the same records in the same order, with the ids and
+    /// file names that `names` gives, and without anything that could say another file.
+    /// Pictures are left out. It is read back to see that this is so.
+    pub fn copy(&self, names: &CopyNames<'_>) -> Result<Vec<u8>, String> {
+        let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new()))
+            .map_err(|e| format!("a copy can't be made: {e}"))?;
         for (name, stream) in &self.streams {
-            let written = match *name == MAIN {
-                true => self.rewritten(stream, names)?,
-                false => stream.clone(),
+            let places = match *name == MAIN {
+                true => &self.places[..],
+                false => &[],
             };
-            file.create_stream(name)?.write_all(&written)?;
+            let written = rewritten(stream, places, names)?;
+            file.create_stream(name)
+                .and_then(|mut out| out.write_all(&written))
+                .map_err(|e| format!("a copy can't be made: {e}"))?;
         }
-        file.flush()?;
-        Ok(file.into_inner().into_inner())
+        file.flush()
+            .map_err(|e| format!("a copy can't be made: {e}"))?;
+        let bytes = file.into_inner().into_inner();
+        self.check_copy(&bytes, names)?;
+        Ok(bytes)
     }
 
-    fn rewritten(&self, stream: &[u8], names: &CopyNames<'_>) -> std::io::Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(stream.len());
-        let mut done = 0;
-        for place in &self.places {
-            let (key, value) = match place.is {
-                Is::Symbol(n) => ("UNIQUEID", (names.symbol)(n)),
-                Is::Pin(n, pin) => ("UNIQUEID", (names.pin)(n, pin)),
-                Is::PinParameter(n, pin) => ("TEXT", (names.pin)(n, pin)),
-                Is::Sub(n) => ("UNIQUEID", (names.sub)(n)),
-                Is::SubFile(n) => ("TEXT", (names.file)(n)),
-                Is::NamesFiles => ("FILENAME", String::new()),
-            };
-            let old = &stream[place.record.clone()];
-            let mut new = Vec::with_capacity(old.len());
-            for (_, name, text) in pieces(old) {
-                let plain = capitals(name);
-                let plain = plain.strip_prefix("%UTF8%").unwrap_or(&plain);
-                // A sheet record can also name its template.
-                if plain != key && !plain.contains("FILENAME") && plain != "LIBRARYPATH" {
-                    new.push(b'|');
-                    new.extend_from_slice(name);
-                    new.push(b'=');
-                    new.extend_from_slice(text);
+    fn check_copy(&self, bytes: &[u8], names: &CopyNames<'_>) -> Result<(), String> {
+        let copy = read_sheet(bytes).map_err(|e| format!("the copy of it is wrong: {e}"))?;
+        let bad = |what: &str| Err(format!("the copy of it has other {what}"));
+        let ids = copy.symbols.iter().enumerate();
+        if copy.symbols.len() != self.symbols.len()
+            || ids.clone().any(|(n, s)| s.id != (names.symbol)(n))
+        {
+            return bad("parts");
+        }
+        let pins = |sheet: &Self| -> Vec<Vec<(String, Point)>> {
+            let own = |s: &Symbol| s.pins.iter().map(|p| (p.number.clone(), p.end)).collect();
+            sheet.symbols.iter().map(own).collect()
+        };
+        if pins(&copy) != pins(self) || copy.wires != self.wires || copy.labels != self.labels {
+            return bad("connections");
+        }
+        let mut subs = copy.subs.iter().enumerate();
+        if copy.subs.len() != self.subs.len()
+            || subs.any(|(n, s)| {
+                let named = s.file == (names.file)(n) || self.subs[n].file.is_empty();
+                !named || s.id != (names.sub)(n)
+            })
+        {
+            return bad("sheets");
+        }
+        for (_, stream) in &copy.streams {
+            for range in split(stream)?.into_iter().skip(1) {
+                let kind = Record::new(&stream[range.clone()])?.kind()?;
+                for (_, key, value) in pieces(&stream[range]) {
+                    let key = capitals(key);
+                    let own = kind == 33 && key == "TEXT";
+                    if !own && !is_kept(kind, &key, &from_windows(value))? {
+                        return bad(&format!("files, in {key}"));
+                    }
                 }
             }
-            if !value.is_empty() {
-                new.extend_from_slice(format!("|{key}={value}").as_bytes());
-            }
-            new.push(0);
-            if new.len() > 0xFF_FFFF {
-                return Err(std::io::Error::other("a record is too long"));
-            }
-            out.extend_from_slice(&stream[done..place.record.start - 4]);
-            out.extend_from_slice(&(new.len() as u32).to_le_bytes());
-            out.extend_from_slice(&new);
-            done = place.record.end;
         }
-        out.extend_from_slice(&stream[done..]);
-        Ok(out)
+        Ok(())
     }
 
     /// Whether any record holds this text.
@@ -574,6 +688,93 @@ impl Sheet {
         }
         out.into_values().filter(|group| group.len() > 1).collect()
     }
+}
+
+/// Whether the copy keeps this value. A name that looks like a place on another computer
+/// is an error: nothing is certain about how that would be read.
+fn is_kept(kind: u16, key: &str, text: &str) -> Result<bool, String> {
+    let key = key.strip_prefix("%UTF8%").unwrap_or(key);
+    if PLACES.iter().any(|part| key.contains(part)) {
+        return Ok(false);
+    }
+    // What is only drawn: labels, frames, notes and links.
+    if [4, 28, 209, 226].contains(&kind) && key == "TEXT" {
+        return Ok(false);
+    }
+    if !could_be_a_file(text) {
+        return Ok(true);
+    }
+    let plain = text.replace('\\', "/");
+    if is_name(kind, key) && (plain.starts_with("//") || plain.starts_with("/??/")) {
+        return Err(format!(
+            "it has the name {text}, which looks like a place on another computer"
+        ));
+    }
+    Ok(is_name(kind, key))
+}
+
+/// A stream with every record written anew.
+fn rewritten(stream: &[u8], places: &[Place], names: &CopyNames<'_>) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(stream.len());
+    let mut write = |record: Vec<u8>| {
+        if record.len() > 0xFF_FFFF {
+            return Err("a record is too long".to_string());
+        }
+        out.extend_from_slice(&(record.len() as u32).to_le_bytes());
+        out.extend_from_slice(&record);
+        Ok(())
+    };
+    let places: HashMap<usize, &Is> = places.iter().map(|p| (p.record.start, &p.is)).collect();
+    for (n, range) in split(stream)?.into_iter().enumerate() {
+        let bytes = &stream[range.clone()];
+        let mut new = Vec::with_capacity(bytes.len());
+        let mut add = |key: &[u8], value: &[u8]| {
+            new.push(b'|');
+            new.extend_from_slice(key);
+            new.push(b'=');
+            new.extend_from_slice(value);
+        };
+        if n == 0 {
+            let known = ["HEADER", "WEIGHT", "MINORVERSION"];
+            for (_, key, value) in pieces(bytes) {
+                if known.contains(&capitals(key).as_str()) {
+                    add(key, value);
+                }
+            }
+            new.push(0);
+            write(new)?;
+            continue;
+        }
+        let own = places.get(&range.start).map(|is| match is {
+            Is::Symbol(n) => ("UNIQUEID", (names.symbol)(*n)),
+            Is::Pin(n, pin) => ("UNIQUEID", (names.pin)(*n, *pin)),
+            Is::PinParameter(n, pin) => ("TEXT", (names.pin)(*n, *pin)),
+            Is::Sub(n) => ("UNIQUEID", (names.sub)(*n)),
+            Is::SubFile(n) => ("TEXT", (names.file)(*n)),
+        });
+        let record = Record::new(bytes)?;
+        let kind = record.kind()?;
+        // Of a parameter that says a file, neither the text nor the name is kept.
+        let hidden = kind == 41
+            && ["NAME", "TEXT"]
+                .iter()
+                .any(|k| could_be_a_file(&record.text(k)));
+        for (_, key, value) in pieces(bytes) {
+            let plain = capitals(key);
+            let plain = plain.strip_prefix("%UTF8%").unwrap_or(&plain);
+            let replaced = own.as_ref().is_some_and(|(own, _)| *own == plain);
+            let hidden = hidden && ["NAME", "TEXT"].contains(&plain);
+            if !replaced && !hidden && is_kept(kind, plain, &record.text(plain))? {
+                add(key, value);
+            }
+        }
+        if let Some((key, value)) = own {
+            add(key.as_bytes(), value.as_bytes());
+        }
+        new.push(0);
+        write(new)?;
+    }
+    Ok(out)
 }
 
 /// What the copy has instead of the design's own ids and file names.
@@ -825,10 +1026,133 @@ mod tests {
             error(&d.bytes())
         };
         assert!(with("RECORD=1|Text=a|TEXT=b").contains("TEXT twice"));
+        for record in [
+            "RECORD=33|%UTF8%RECORD=4",
+            "RECORD=4|%UTF8%OwnerIndex=1",
+            "RECORD=4|%UTF8%LocationCount=1",
+        ] {
+            assert!(
+                with(record).contains("which Altium does not write"),
+                "{record}"
+            );
+        }
+        for record in ["RECORD=4| OwnerIndex=1", "RECORD=4|%UTF8=1", "RECORD=4|=1"] {
+            assert!(
+                with(record).contains("name that Altium does not"),
+                "{record}"
+            );
+        }
+        for record in [
+            "RECORD=033",
+            "RECORD= 33",
+            "RECORD=+33",
+            "RECORD=33x",
+            "RECORD=",
+            "Text=1",
+            "RECORD=999",
+            "RECORD=3.3",
+        ] {
+            assert!(with(record).contains("unknown kind"), "{record}");
+        }
+        assert!(with("RECORD=2|OwnerIndex=01").contains("not a plain number"));
+        assert!(with("RECORD=33|OwnerIndex=0|Text=x.SchDoc").contains("belongs to no sheet symbol"));
+        assert!(with("RECORD=33|Text=x.SchDoc").contains("belongs to no sheet symbol"));
+        assert!(with("RECORD=16|OwnerIndex=9|Name=x").contains("belongs to no sheet symbol"));
         assert!(with("RECORD=2|OwnerIndex=0").contains("belongs to no part"));
         assert!(with("RECORD=27|LocationCount=2000000000").contains("points"));
-        assert!(with("RECORD=27|LocationCount=x").contains("not a number"));
+        assert!(with("RECORD=27|LocationCount=x").contains("not a plain number"));
         assert!(with("RECORD=1|CurrentPartId=-3").contains("unit -3"));
+    }
+
+    fn stream(records: &[&str]) -> Vec<u8> {
+        let header = "HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0";
+        let first = format!("{header}|Weight={}", records.len());
+        let mut out = Vec::new();
+        for record in [first.as_str()].iter().chain(records) {
+            out.extend((record.len() as u32 + 2).to_le_bytes());
+            out.extend(format!("|{record}\0").into_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn the_later_stream_is_read_as_strictly() {
+        let with = |record: &str| {
+            file(&[
+                (MAIN, stream(&["RECORD=31"])),
+                (MORE, stream(&[record])),
+                ("Storage", b"SECRET.png".to_vec()),
+            ])
+        };
+        for kind in [
+            "1", "2", "15", "16", "30", "31", "33", "39", "41", "27", "25",
+        ] {
+            let e = error(&with(&format!("RECORD={kind}|Text=x.SchDoc")));
+            assert!(e.contains(&format!("kind {kind} in its Additional")), "{e}");
+        }
+        assert!(error(&with("RECORD=215|%UTF8%RECORD=33")).contains("does not write"));
+        // What it may have is cleaned like the rest, and no other stream is copied.
+        let s = read_sheet(&with(
+            r"RECORD=215|Name=BUS|FileName=SECRET.SchDoc|LibraryPath=C:\SECRET|Other=\\s\SECRET",
+        ))
+        .unwrap();
+        let none = |_| String::new();
+        let copy = s
+            .copy(&CopyNames {
+                symbol: &none,
+                pin: &|_, _| String::new(),
+                sub: &none,
+                file: &none,
+            })
+            .unwrap();
+        assert!(!copy.windows(6).any(|w| w == b"SECRET"));
+        assert!(read_sheet(&copy).unwrap().has_text("Name=BUS"));
+    }
+
+    #[test]
+    fn no_record_of_any_kind_keeps_a_file() {
+        let own = |_| "own.SchDoc".to_string();
+        let names = CopyNames {
+            symbol: &|_| "OWN".into(),
+            pin: &|_, _| String::new(),
+            sub: &|_| "OWN".into(),
+            file: &own,
+        };
+        for kind in KINDS {
+            if [2, 16, 33].contains(&kind) {
+                continue; // These need an owner.
+            }
+            for key in [
+                "Text",
+                "Name",
+                "%UTF8%Text",
+                "FileName",
+                "ModelDatafile0",
+                "Url",
+                "Later",
+            ] {
+                for value in [r"C:\SECRET", "../SECRET", "SECRET.SchDoc"] {
+                    let mut d = Drawing::new();
+                    d.add(format!("RECORD={kind}|{key}={value}"));
+                    let copy = read(&d).copy(&names).unwrap();
+                    let text = String::from_utf8_lossy(&copy);
+                    let plain = capitals(key.as_bytes());
+                    let plain = plain.strip_prefix("%UTF8%").unwrap_or(&plain);
+                    assert_eq!(
+                        text.contains("SECRET"),
+                        is_name(kind, plain),
+                        "{kind} {key} {value}"
+                    );
+                }
+            }
+        }
+        // The name of a net can have a slash, but not look like another computer.
+        for name in [r"\\server\share", "//server/share"] {
+            let mut d = Drawing::new();
+            d.label(name, (0, 0));
+            let e = read(&d).copy(&names).unwrap_err();
+            assert!(e.contains("another computer"), "{e}");
+        }
     }
 
     #[test]

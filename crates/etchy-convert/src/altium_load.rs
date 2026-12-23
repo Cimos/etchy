@@ -19,7 +19,7 @@ use crate::altium::{
     AltiumNetlist, Joined,
 };
 use crate::altium_project::Section;
-use crate::altium_sheet::{CopyNames, Symbol, GRAPHICAL, KIND};
+use crate::altium_sheet::{could_be_a_file, CopyNames, Symbol, GRAPHICAL, KIND};
 use crate::altium_text::{is_formula, Filler, Texts};
 use crate::altium_tree::{read_tree, NewIds, Tree};
 use crate::kicad::{folders_of, read_up_to, way_to, Schematic};
@@ -253,7 +253,9 @@ fn write_copy(
                 sub: &|s| ids.sub(n, s).into(),
                 file: &|s| sheets[tree.links[n][s]].clone(),
             })
-            .map_err(failed)?;
+            .map_err(|why| {
+                ConvertError::Design(format!("{} can't be used: {why}", tree.file(n).display()))
+            })?;
         fs::write(to.join(&sheets[n]), bytes).map_err(failed)?;
     }
     let project = Names::stem(key, count + 1);
@@ -972,12 +974,16 @@ fn same_texts(symbol: &Symbol, part: &Part, tools: &Part) -> Result<(), String> 
             .parameters
             .iter()
             .filter(|(n, _)| n.eq_ignore_ascii_case(name));
-        !is_formula(text) && text.is_ascii() && once.count() == 1 && name != "Comment"
+        let in_copy = !could_be_a_file(name) && !could_be_a_file(text);
+        in_copy && !is_formula(text) && text.is_ascii() && once.count() == 1 && name != "Comment"
     });
     let plain = plain.map(|(name, text)| (parameter_field(name), text));
     let own = [FIELD_FOOTPRINT, FIELD_SYMBOL];
     let own = own.map(|name| (name.to_string(), &symbol.fields[name]));
-    for (field, text) in plain.chain(own.into_iter().filter(|(_, text)| text.is_ascii())) {
+    for (field, text) in plain.chain(
+        own.into_iter()
+            .filter(|(_, text)| text.is_ascii() && !could_be_a_file(text)),
+    ) {
         let got = tools.fields.get(&field);
         if got != Some(text) {
             return Err(format!(
