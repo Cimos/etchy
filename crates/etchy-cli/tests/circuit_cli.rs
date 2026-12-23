@@ -310,3 +310,32 @@ fn ctrl_c_stops_kicad_and_cleans_up() {
     let kicad = || fs::OpenOptions::new().write(true).open(b.kicad()).is_ok();
     assert!(wait(&kicad));
 }
+
+/// The design is opened through a link, and `PATH` leads to a program that came
+/// with it, or with a sheet it uses from another folder.
+#[cfg(unix)]
+#[test]
+fn a_kicad_behind_a_linked_design_is_not_run() {
+    use std::os::unix::fs::symlink;
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    fs::create_dir_all(b.path("links")).unwrap();
+    symlink(b.path("old"), b.path("links/folder")).unwrap();
+    symlink(b.path("old/main.kicad_sch"), b.path("links/file.kicad_sch")).unwrap();
+    b.write(
+        "shared/user.kicad_sch",
+        r#"(kicad_sch (version 20250114) (uuid "y") (sheet (uuid "sub")
+        (property "Sheetname" "s") (property "Sheetfile" "../old/main.kicad_sch")))"#,
+    );
+    let inside = b.path("old").join(b.kicad().file_name().unwrap());
+    fs::copy(b.kicad(), &inside).unwrap();
+    for design in [
+        "links/folder/main.kicad_sch",
+        "links/file.kicad_sch",
+        "shared/user.kicad_sch",
+    ] {
+        let ran = b.run_with(Some(&inside), &[design, "new/main.kicad_sch"]);
+        assert_eq!(ran.code, 2, "{design} {ran:?}");
+        assert!(ran.stderr.contains("design folder"), "{design} {ran:?}");
+    }
+}
