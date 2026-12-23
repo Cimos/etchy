@@ -1,7 +1,7 @@
 # Comparing KiCad and Altium designs directly
 
 Target: v0.5.0. Follows v0.4.0 (opening window and faster loading).
-Status: draft for the owner's approval. Nothing is built.
+Status: approved by the owner on 2026-12-23, including how altium_monkey is used.
 
 Items marked **(owner)** were decided by the owner on 2026-12-23. Everything
 else is the author's call and can be corrected.
