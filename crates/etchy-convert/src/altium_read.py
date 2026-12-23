@@ -1,15 +1,18 @@
 """Part of etchy. Reads an Altium project with the user's altium_monkey and writes
 what it says as JSON. All comparing and checking is done by etchy.
 
-    python -I -c <this file> version [folder ...]
-    python -I -c <this file> read <project> <output> [folder ...]
+    python -I -S -c <this file> version [folder ...]
+    python -I -S -c <this file> read <project> <output> [folder ...]
 
-The folders are those of the designs. Nothing is imported from them.
+The folders are those of both designs. Nothing is loaded from them. With -S Python does
+not look at its packages by itself, since a .pth file among them can lead anywhere and
+even run code. This script adds the packages, and refuses a way into a design.
 """
 
 import json
 import os
 import re
+import site
 import sys
 
 NO_MODULE = 3
@@ -18,6 +21,75 @@ NO_MODULE = 3
 def inside(path, folders):
     path = os.path.realpath(path)
     return any(path == f or path.startswith(f.rstrip(os.sep) + os.sep) for f in folders)
+
+
+def refuse(path, what):
+    sys.exit(f"etchy refuses this Python: {what} {path} is in the folder of a design")
+
+
+def keep_out(folders, own):
+    """Refuses to open or load anything in the folder of a design, however it got there.
+    `own` is etchy's temporary folder, which can be below one."""
+
+    def check(event, args):
+        if event == "import":
+            path = args[1]
+        elif event in ("open", "ctypes.dlopen"):
+            path = args[0]
+        else:
+            return
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            return
+        path = os.fsdecode(os.fspath(path))
+        if inside(path, folders) and not inside(path, own):
+            raise PermissionError(f"etchy does not load {path}, which is in the folder of a design")
+
+    sys.addaudithook(check)
+
+
+def add_packages(folders):
+    """What Python's own `site` does, without running any code from a .pth file."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
+    roots, found = [sys.prefix, sys.exec_prefix], []
+    settings = os.path.join(root, "pyvenv.cfg")
+    if os.path.isfile(settings):
+        with open(settings, encoding="utf-8") as file:
+            shared = re.search(r"(?im)^include-system-site-packages\s*=\s*true\s*$", file.read())
+        roots = [sys.base_prefix, sys.base_exec_prefix] if shared else []
+        # Linux distributions change what `site` says, but not where an environment has them.
+        version = "python%d.%d" % sys.version_info[:2]
+        lib = [["Lib"]] if os.name == "nt" else [["lib", version], ["lib64", version]]
+        found = [os.path.join(root, *folder, "site-packages") for folder in lib]
+    found += site.getsitepackages(roots) if roots else []
+    for path in [sys.executable, root, sys.prefix, sys.base_prefix, *sys.path]:
+        if path and inside(path, folders):
+            refuse(path, "its folder")
+    for packages in dict.fromkeys(found):
+        if not os.path.isdir(packages):
+            continue
+        if inside(packages, folders):
+            refuse(packages, "its folder")
+        sys.path.append(packages)
+        for name in sorted(os.listdir(packages)):
+            if not name.endswith(".pth"):
+                continue
+            with open(os.path.join(packages, name), encoding="utf-8", errors="replace") as file:
+                lines = file.read().splitlines()
+            for line in lines:
+                path = os.path.join(packages, line.strip())
+                if not line.strip() or line.startswith(("#", "import ", "import\t")):
+                    continue
+                if inside(path, folders):
+                    refuse(path, f"{name} leads to")
+                if os.path.isdir(path) and path not in sys.path:
+                    sys.path.append(path)
+
+
+def check_modules(folders):
+    for module in list(sys.modules.values()):
+        path = getattr(module, "__file__", None)
+        if isinstance(path, str) and inside(path, folders):
+            refuse(path, "the module")
 
 
 def is_remote(path):
@@ -151,7 +223,7 @@ def look_up_first(folder):
     ctypes.util.find_library = known.get
 
 
-def read(project, output):
+def read(project, output, folders):
     from altium_monkey import AltiumDesign
 
     # After this nothing can be opened for writing.
@@ -182,6 +254,7 @@ def read(project, output):
         "errors": [text for severity, text in said if severity == "error"],
         "warnings": [text for severity, text in said if severity != "error"],
     }
+    check_modules(folders)
     with output:
         json.dump(result, output)
 
@@ -194,7 +267,9 @@ def version():
 
 def main(command, *args):
     folders = [os.path.realpath(f) for f in args[2 if command == "read" else 0 :]]
-    sys.path[:] = [p for p in sys.path if not inside(p, folders)]
+    own = [os.path.dirname(os.path.realpath(args[1]))] if command == "read" else []
+    add_packages(folders)
+    keep_out(folders, own)
     try:
         if command == "version":
             print("altium_monkey", version())
@@ -205,7 +280,8 @@ def main(command, *args):
         print(problem, file=sys.stderr)
         sys.exit(NO_MODULE)
     if command == "read":
-        read(*args[:2])
+        check_modules(folders)
+        read(*args[:2], folders)
 
 
 main(*sys.argv[1:])

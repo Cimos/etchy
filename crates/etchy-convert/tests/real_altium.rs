@@ -43,7 +43,7 @@ fn projects(folder: &Path) -> Vec<PathBuf> {
 }
 
 fn load(tool: &Tool, project: &Path) -> Schematic {
-    load_altium(project, tool, &Cancel::default())
+    load_altium(project, tool, &[], &Cancel::default())
         .unwrap_or_else(|e| panic!("{}: {e}", project.display()))
 }
 
@@ -310,6 +310,6 @@ fn channels_annotations_and_second_top_sheets() {
         copy.with_file_name("second.SchDoc"),
     )
     .unwrap();
-    let e = load_altium(&copy, &tool, &Cancel::default()).unwrap_err();
+    let e = load_altium(&copy, &tool, &[], &Cancel::default()).unwrap_err();
     assert!(e.to_string().contains("left out the sheet"), "{e}");
 }

@@ -63,7 +63,7 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
     };
     let tool = find_tool(&cli.old, &options)?;
     // Both sides always use the same one.
-    let load = |file: &Path| load_design(file, &tool, &cancel);
+    let load = |file: &Path| load_design(file, &tool, &options.forbidden, &cancel);
     let (old, new) = both(|| load(&cli.old), || load(&cli.new));
     let old = old.with_context(in_old)?;
     let new = new.with_context(in_new)?;

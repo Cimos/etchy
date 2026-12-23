@@ -18,7 +18,7 @@ use crate::altium::{
     drop_repeated_ids, parameter_field, read_with_names, unknown_in_variant, variation_fields,
     AltiumNetlist, Joined,
 };
-use crate::altium_project::Section;
+use crate::altium_project::{breaks_line, sections_of, Section};
 use crate::altium_sheet::{could_be_a_file, CopyNames, Symbol, GRAPHICAL, KIND};
 use crate::altium_text::{is_formula, Filler, Texts};
 use crate::altium_tree::{read_tree, NewIds, Tree};
@@ -42,8 +42,15 @@ fn bad<T>(what: String) -> Result<T, ConvertError> {
 /// A symbol on one use of its sheet: the use, and the number of the symbol there.
 type Placed = (usize, usize);
 
-/// Reads a `.PrjPcb` with altium_monkey.
-pub fn load_altium(path: &Path, tool: &Tool, cancel: &Cancel) -> Result<Schematic, ConvertError> {
+/// Reads a `.PrjPcb` with altium_monkey. `forbidden` are the folders of the designs being
+/// compared, as from [`crate::design_folders`]: Python loads nothing from the other design
+/// either. Those of this one are always included.
+pub fn load_altium(
+    path: &Path,
+    tool: &Tool,
+    forbidden: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Schematic, ConvertError> {
     let (tree, ids) = read_tree(path)?;
     let shown = path.display().to_string();
     if tree
@@ -68,7 +75,9 @@ pub fn load_altium(path: &Path, tool: &Tool, cancel: &Cancel) -> Result<Schemati
     let files = tree.files();
     let folders = folders_of(&files);
     // Whoever chose the program may not have known every folder of the design.
-    if is_inside(&tool.path, &folders) {
+    let mut kept_out = folders.clone();
+    kept_out.extend(forbidden.iter().filter(|f| !folders.contains(f)).cloned());
+    if is_inside(&tool.path, &kept_out) {
         return bad(format!(
             "{} is inside the design folder, so etchy will not run it",
             tool.path.display()
@@ -84,7 +93,7 @@ pub fn load_altium(path: &Path, tool: &Tool, cancel: &Cancel) -> Result<Schemati
     let paths = Paths::new(&tree, &ids)?;
     let copy = write_copy(&tree, &ids, &paths, &key, temp.path())?;
     let output = temp.path().join("answer.json");
-    let out = read_with_python(tool, &copy.root, &output, &folders, READ_LIMIT, cancel)?;
+    let out = read_with_python(tool, &copy.root, &output, &kept_out, READ_LIMIT, cancel)?;
     let (name, version) = (&tool.name, &tool.version);
     if !out.ok {
         // Python says where the problem was first and what it was last.
@@ -260,11 +269,14 @@ fn write_copy(
     }
     let project = Names::stem(key, count + 1);
     let root = to.join(format!("{project}.PrjPcb"));
-    fs::write(&root, write_sections(&project_sections(tree, &sheets))).map_err(failed)?;
-    if let Some((_, sections)) = &tree.annotation {
+    let text = write_sections(&project_sections(tree, &sheets));
+    let text = text.map_err(|why| bad_copy(&tree.project.root, &why))?;
+    fs::write(&root, text).map_err(failed)?;
+    if let Some((from, sections)) = &tree.annotation {
         let sections = annotation_sections(sections, paths, tree, &sheets);
         let file = to.join(format!("{project}.Annotation"));
-        fs::write(file, write_sections(&sections)).map_err(failed)?;
+        let text = write_sections(&sections).map_err(|why| bad_copy(from, &why))?;
+        fs::write(file, text).map_err(failed)?;
     }
 
     let text =
@@ -284,16 +296,55 @@ fn write_copy(
     })
 }
 
-fn write_sections(sections: &[Section]) -> Vec<u8> {
+fn bad_copy(file: &Path, why: &str) -> ConvertError {
+    ConvertError::Design(format!("{} can't be used: {why}", file.display()))
+}
+
+/// Writes sections as text, and reads that again to see that Python finds the same ones.
+fn write_sections(sections: &[Section]) -> Result<Vec<u8>, String> {
     let mut out = String::from("\u{feff}");
+    let mut names = BTreeSet::new();
     for section in sections {
-        out += &format!("[{}]\r\n", section.name);
+        let name = &section.name;
+        let plain = |c: char| c.is_ascii_alphanumeric();
+        if name.is_empty() || !name.chars().all(plain) || !names.insert(name.to_lowercase()) {
+            return Err(format!(
+                "the section [{}] is there twice or has a wrong name",
+                shown(name)
+            ));
+        }
+        out += &format!("[{name}]\r\n");
+        let mut keys = BTreeSet::new();
         for (key, value) in &section.entries {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "_-. ".contains(c);
+            let first = key
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+            if !first || !key.chars().all(plain) || !keys.insert(key.to_lowercase()) {
+                let key = shown(key);
+                return Err(format!("[{name}] has {key} twice, or it is a wrong name"));
+            }
+            if value.chars().any(|c| c.is_control() || breaks_line(c)) {
+                return Err(format!(
+                    "{key} in [{name}] has a character that is not text: {}",
+                    shown(value)
+                ));
+            }
             out += &format!("{key}={value}\r\n");
         }
         out += "\r\n";
     }
-    out.into_bytes()
+    let lines: Vec<&str> = out[3..].split(breaks_line).collect();
+    if sections_of(lines.into_iter())? != sections {
+        return Err("the copy of it is not read as it was written".into());
+    }
+    Ok(out.into_bytes())
+}
+
+/// The start of a text for a message, with everything unusual as a number.
+fn shown(text: &str) -> String {
+    text.escape_debug().take(60).collect()
 }
 
 /// How nets and channels get their names, the sheets, the parameters and the variants.

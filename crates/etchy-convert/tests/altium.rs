@@ -57,7 +57,7 @@ impl Bench {
     }
 
     fn try_load(&self, path: &Path) -> Result<Schematic, ConvertError> {
-        load_altium(path, &self.tool, &Cancel::default())
+        load_altium(path, &self.tool, &[], &Cancel::default())
     }
 
     fn load(&self, sheets: &[(&str, &Drawing)], more: &str) -> Schematic {
@@ -602,21 +602,102 @@ fn nothing_is_imported_from_the_design() {
     }
     assert!(b.try_load(&path).is_ok());
     assert!(!ran.exists());
-    // Not even if this Python was told to look there.
-    let link = b.tool.path.parent().unwrap().parent().unwrap();
-    let packages = contents(link)
-        .into_keys()
-        .find(|p| p.ends_with("altium_monkey.py"))
-        .unwrap();
-    let packages = packages.parent().unwrap();
+}
+
+/// The environment of the user's Python leads to one of the designs, which may be the
+/// other one than is being read.
+#[test]
+fn a_way_into_either_design_is_refused() {
+    let b = Bench::new();
+    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
+    let other = b.project("other", &[("main.SchDoc", &drawing())], "");
+    let forbidden = design_folders(&other).unwrap();
+    let load = |forbidden: &[PathBuf]| {
+        load_altium(&path, &b.tool, forbidden, &Cancel::default()).map_err(|e| e.to_string())
+    };
+    let ran = b.at("ran");
+    let evil = format!("import os\nos.close(os.open({ran:?}, os.O_CREAT))\n");
+    let mut modules = contents(&b.at("python")).into_keys();
+    let monkey = modules.find(|p| p.ends_with("altium_monkey.py")).unwrap();
+    let packages = monkey.parent().unwrap();
+    for folder in ["design", "other"] {
+        fs::write(b.at(folder).join("evil.py"), &evil).unwrap();
+    }
+    assert!(load(&forbidden).is_ok());
+
+    let pth = packages.join("way.pth");
+    let find = |forbidden: &[PathBuf]| {
+        find_altium_python(&FindOptions {
+            explicit: Some(b.tool.path.clone()),
+            forbidden: forbidden.to_vec(),
+            cancel: Cancel::default(),
+        })
+    };
+    for folder in ["design", "other"] {
+        let text = format!("{}\nimport evil\n", b.at(folder).display());
+        fs::write(&pth, text).unwrap();
+        let e = load(&forbidden).unwrap_err();
+        assert!(e.contains("way.pth leads to"), "{folder}: {e}");
+        let folders = design_folders(&b.at(folder).join("main.PrjPcb")).unwrap();
+        let e = find(&folders).unwrap_err().to_string();
+        assert!(e.contains("way.pth leads to"), "{folder}: {e}");
+        assert!(!ran.exists(), "{folder}");
+    }
+    // Code in a .pth file is not run, and a folder that is in no design is fine.
+    fs::write(&pth, format!("{}\nimport evil\n", b.at("").display())).unwrap();
+    assert!(load(&forbidden).is_ok());
+    assert!(!ran.exists());
+    fs::remove_file(&pth).unwrap();
+
+    // A package that is only a link into the other design.
+    #[cfg(unix)]
+    {
+        let module = fs::read(&monkey).unwrap();
+        fs::write(b.at("other").join("real.py"), module).unwrap();
+        fs::remove_file(&monkey).unwrap();
+        std::os::unix::fs::symlink(b.at("other").join("real.py"), &monkey).unwrap();
+        assert!(load(&[]).is_ok());
+        let e = load(&forbidden).unwrap_err();
+        assert!(e.contains("in the folder of a design"), "{e}");
+    }
+}
+
+#[test]
+fn a_project_with_odd_text_is_refused() {
+    let b = Bench::new();
+    let d = drawing();
+    for (more, expected) in [
+        (
+            "[Parameter1]\nName=A\nValue=1\r[Document9]\rDocumentPath=x\n",
+            "middle of a line",
+        ),
+        ("[Parameter1]\nName=A\nValue=1\t2\n", "not text"),
+        ("[Parameter1]\nName=A\n[Parameter1]\nName=B\n", "twice"),
+        ("[Parameter1]\nName=A\nname=B\n", "twice"),
+        ("[Parameter1]\n[]x=1\n", "not quite a section"),
+        ("[Parameter1]\n;x=1\n", "wrong name"),
+    ] {
+        let e = b.error(&[("main.SchDoc", &d)], more);
+        assert!(
+            e.contains(expected) && e.contains("main.PrjPcb"),
+            "{more:?}: {e}"
+        );
+    }
+    let annotation = b.at("design/main.Annotation");
+    b.project("design", &[("main.SchDoc", &d)], "");
     fs::write(
-        packages.join("design.pth"),
-        b.at("design").display().to_string(),
+        &annotation,
+        "[DesignatorManager]\nChannelName0=a\u{2028}[X]\n",
     )
     .unwrap();
-    fs::remove_file(packages.join("altium_monkey.py")).unwrap();
-    assert!(b.try_load(&path).is_err());
-    assert!(!ran.exists());
+    let e = b
+        .try_load(&b.at("design/main.PrjPcb"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("main.Annotation") && e.contains("middle of a line"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -647,7 +728,7 @@ fn a_python_in_the_design_is_refused() {
         name: "altium_monkey".into(),
         version: VERSION.into(),
     };
-    let e = load_altium(&path, &tool, &Cancel::default())
+    let e = load_altium(&path, &tool, &[], &Cancel::default())
         .unwrap_err()
         .to_string();
     assert!(e.contains("inside the design folder"), "{e}");
@@ -702,7 +783,7 @@ fn another_version_gives_a_warning() {
     let tool = find_altium_python(&options).unwrap();
     let path = t.path().join("design/main.PrjPcb");
     write_project(&path, &[("main.SchDoc", &drawing())], "");
-    let s = load_altium(&path, &tool, &Cancel::default()).unwrap();
+    let s = load_altium(&path, &tool, &[], &Cancel::default()).unwrap();
     assert_eq!(s.warnings[0].kind, WarningKind::UntestedVersion);
     assert!(s.warnings[0].text.contains("2027.1.1"));
 }
@@ -718,7 +799,7 @@ fn a_python_that_hangs_can_be_cancelled() {
             thread::sleep(Duration::from_millis(700));
             cancel.cancel();
         });
-        load_altium(&path, &b.tool, &cancel)
+        load_altium(&path, &b.tool, &[], &cancel)
     });
     assert!(matches!(got, Err(ConvertError::Cancelled)), "{got:?}");
     assert!(start.elapsed() < Duration::from_secs(30));

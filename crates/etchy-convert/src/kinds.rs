@@ -1,6 +1,6 @@
 //! Which tool reads which design.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::sheets::has_extension;
 use crate::{
@@ -23,10 +23,16 @@ pub fn find_tool(design: &Path, options: &FindOptions) -> Result<Tool, ConvertEr
     }
 }
 
-/// Reads a KiCad schematic or an Altium project.
-pub fn load_design(path: &Path, tool: &Tool, cancel: &Cancel) -> Result<Schematic, ConvertError> {
+/// Reads a KiCad schematic or an Altium project. `forbidden` are the folders of all
+/// designs being compared: nothing that runs is loaded from them.
+pub fn load_design(
+    path: &Path,
+    tool: &Tool,
+    forbidden: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Schematic, ConvertError> {
     match is_altium(path) {
-        true => load_altium(path, tool, cancel),
+        true => load_altium(path, tool, forbidden, cancel),
         false => load_schematic(path, tool, cancel),
     }
 }

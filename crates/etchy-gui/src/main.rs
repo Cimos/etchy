@@ -4044,7 +4044,7 @@ fn load_source_any(
             find.explicit.clone_from(&how.altium_python);
         }
         let tool = etchy_convert::find_tool(path, &find)?;
-        let schematic = etchy_convert::load_design(path, &tool, &how.cancel)?;
+        let schematic = etchy_convert::load_design(path, &tool, &find.forbidden, &how.cancel)?;
         return Ok(LoadedSource::Schematic(LoadedSchematic {
             label,
             schematic: std::sync::Arc::new(schematic),

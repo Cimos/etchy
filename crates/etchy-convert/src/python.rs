@@ -113,9 +113,10 @@ pub fn find_altium_python_in(options: &FindOptions, places: &Places) -> Result<T
 }
 
 /// The arguments that run etchy's script. `-I` keeps the current folder, the folder of
-/// the script and every `PYTHON...` variable out of what Python imports.
+/// the script and every `PYTHON...` variable out of what Python imports. `-S` leaves the
+/// packages to the script, which refuses one that leads to a design.
 fn arguments<'a>(command: &'a str, more: &'a [&OsStr], forbidden: &'a [PathBuf]) -> Vec<&'a OsStr> {
-    let mut args: Vec<&OsStr> = ["-I", "-c", SCRIPT, command].map(OsStr::new).into();
+    let mut args: Vec<&OsStr> = ["-I", "-S", "-c", SCRIPT, command].map(OsStr::new).into();
     args.extend(more);
     args.extend(forbidden.iter().map(|f| f.as_os_str()));
     args

@@ -230,11 +230,14 @@ here too, and:
   this is so. The `.Annotation` file of a project, which numbers parts in channels, goes
   along in the same way.
 - **What etchy does not know, it refuses:** a record of an unknown kind, or one written in
-  another way than Altium writes it.
-- **Nothing is imported from the design.** Python runs isolated (`-I`), and no folder of
-  either design is searched for modules. While a project is read, the script also refuses
-  to write files, start programs or use the network. That is only a second line of defence:
-  Python does not report everything that a package does.
+  another way than Altium writes it. The same goes for a project file with an odd character
+  in a line, where another program could see a new line and so a sheet that etchy does not.
+- **Nothing is loaded from either design.** Python runs isolated (`-I -S`). etchy's script
+  adds the packages of that Python itself, without running the code that a `.pth` file can
+  hold, and refuses a Python that is in a design's folder or leads into one. While a
+  project is read, the script also refuses to write files, start programs or use the
+  network. That is only a second line of defence: Python does not report everything that a
+  package does.
 - Reading stops at 5,000 sheets, 100,000 parts or 60 MB of records, with every sheet
   counted each time it is used. altium_monkey can take a few gigabytes of memory near that
   limit, and is stopped after two minutes.

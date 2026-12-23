@@ -127,21 +127,20 @@ fn a_python_in_either_design_folder_is_not_run() {
 }
 
 /// Not even to ask for its version.
+#[cfg(unix)]
 #[test]
 fn nothing_runs_while_a_design_can_not_be_read() {
-    let b = Bench::new();
+    let mut b = Bench::new();
     let mark = b.path("mark");
-    // Python runs this file whenever it starts, whatever it is asked.
-    let site = b.python.parent().unwrap().parent().unwrap();
-    let mut folders = vec![site.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        if folder.join("altium_monkey.py").exists() {
-            let text = format!("import os; os.close(os.open({mark:?}, os.O_CREAT))\n");
-            fs::write(folder.join("mark.pth"), text).unwrap();
-        }
-        let inside = fs::read_dir(folder).unwrap().flatten().map(|e| e.path());
-        folders.extend(inside.filter(|p| p.is_dir() && !p.is_symlink()));
-    }
+    let script = format!(
+        "#!/bin/sh\n: > \"{}\"\nexec \"{}\" \"$@\"\n",
+        mark.display(),
+        b.python.display()
+    );
+    b.python = b.path("marking-python");
+    fs::write(&b.python, script).unwrap();
+    let runs = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+    fs::set_permissions(&b.python, runs).unwrap();
     for side in ["old", "new"] {
         let sheet = b.path(side).join("main.SchDoc");
         let good = fs::read(&sheet).unwrap();
@@ -155,6 +154,26 @@ fn nothing_runs_while_a_design_can_not_be_read() {
     }
     assert_eq!(b.etchy(&PAIR).code, 0);
     assert!(mark.exists());
+}
+
+/// The user's Python has a way into the new design. Reading the old one must not take it.
+#[test]
+fn a_way_into_the_other_design_is_refused() {
+    let b = Bench::new();
+    let mut folders = vec![b.path("python")];
+    let mut found = 0;
+    while let Some(folder) = folders.pop() {
+        if folder.join("altium_monkey.py").exists() {
+            fs::write(folder.join("way.pth"), b.path("new").display().to_string()).unwrap();
+            found += 1;
+        }
+        let inside = fs::read_dir(folder).unwrap().flatten().map(|e| e.path());
+        folders.extend(inside.filter(|p| p.is_dir() && !p.is_symlink()));
+    }
+    assert_eq!(found, 1);
+    let ran = b.etchy(&PAIR);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(ran.stderr.contains("way.pth leads to"), "{ran:?}");
 }
 
 #[test]

@@ -38,7 +38,7 @@ pub struct AltiumProject {
 }
 
 /// One `[Name]` with the lines below it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Section {
     pub name: String,
     pub entries: Vec<(String, String)>,
@@ -203,14 +203,43 @@ pub(crate) fn read_sections(bytes: &[u8]) -> Result<Vec<Section>, String> {
         return Err(format!("it is over {} MB", MAX_BYTES / 1_000_000));
     }
     let text = read_text(bytes)?;
-    if text.contains('\0') {
-        return Err("it is not a text file".into());
+    let text = text.replace("\r\n", "\n");
+    // Another program could see a new line at any of these, and with it a section that is
+    // only text here.
+    let odd = |c: char| c != '\n' && c != '\t' && (c.is_control() || breaks_line(c));
+    if let Some(c) = text.chars().find(|c| odd(*c)) {
+        return Err(match c {
+            '\0' => "it is not a text file".into(),
+            c => format!(
+                "it has the character {} in the middle of a line; save it again in Altium",
+                c.escape_unicode()
+            ),
+        });
     }
+    sections_of(text.split('\n'))
+}
+
+/// Whether some program takes this for the end of a line. These are the ones of Python.
+pub(crate) fn breaks_line(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+pub(crate) fn sections_of<'a>(
+    lines: impl Iterator<Item = &'a str>,
+) -> Result<Vec<Section>, String> {
     let mut sections: Vec<Section> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        let name = line.trim().strip_prefix('[');
-        if let Some(name) = name.and_then(|l| l.strip_suffix(']')) {
+    for line in lines {
+        if let Some(name) = line.trim().strip_prefix('[') {
+            let name = name.strip_suffix(']').filter(|n| !n.contains(['[', ']']));
+            let Some(name) = name else {
+                let start: String = line.trim().chars().take(60).collect();
+                return Err(format!(
+                    "it has a line that is not quite a section: {start}"
+                ));
+            };
             sections.push(Section {
                 name: name.into(),
                 ..Section::default()
@@ -409,6 +438,33 @@ mod tests {
         let mut cut = wide([0xFF, 0xFE], u16::to_le_bytes);
         cut.pop();
         assert!(t.error(cut).contains("UTF-16"));
+    }
+
+    #[test]
+    fn a_section_can_not_hide_in_a_value() {
+        let t = Folder::new(&["a.SchDoc"]);
+        let hidden = "[Document2]";
+        for c in [
+            '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+            '\u{1}',
+        ] {
+            let text = listing(&["a.SchDoc"]) + "[Parameter1]\nName=X\nValue=1";
+            let text = format!("{text}{c}{hidden}{c}DocumentPath=//server/share/b.SchDoc\n");
+            let e = t.error(&text);
+            assert!(e.contains("in the middle of a line"), "{c:?}: {e}");
+        }
+        for line in [
+            "[Document2] x",
+            "[Document2",
+            "[[Document2]]",
+            "[A][Document2]",
+        ] {
+            let e = t.error(listing(&["a.SchDoc"]) + line + "\n");
+            assert!(e.contains("not quite a section"), "{line}: {e}");
+        }
+        // A normal end of a line, of either kind, and a tab.
+        let text = listing(&["a.SchDoc"]).replace("\r\n", "\n") + "[Parameter1]\nName=\tX\n";
+        assert!(t.project(text).is_ok());
     }
 
     #[test]
