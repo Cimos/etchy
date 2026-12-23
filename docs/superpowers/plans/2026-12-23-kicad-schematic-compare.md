@@ -257,6 +257,12 @@ Search order: `explicit` (the viewer setting), `ETCHY_KICAD_CLI`, `PATH`, then `
 - [ ] **Step 4:** Run it again, and `cargo check -p etchy-convert --target x86_64-pc-windows-gnu`. Expected: pass.
 - [ ] **Step 5:** Commit `Find and run KiCad safely`.
 
+### Before Task 9: Variants
+
+`Circuit` holds, for each variant by name, only what differs from the base design: designator, then field, then value. The comparison lists variants added and removed and each part's differences, and the rebuild check covers them. KiCad 10's XML netlist lists the differences under each part, so the plain export is read once. `--variant` makes no difference to a netlist and is not used. Variant names are in the symbol and sheet records of the `.kicad_sch` files and in `schematic.variants` of the `.kicad_pro`. A part that a variant takes off the board is missing from the netlist and is read from the files. Files with variants and a KiCad before 10 are an error.
+
+- [ ] Commit `Compare design variants by name`.
+
 ### Task 9: One schematic to a checked circuit
 
 **Files:** Create `crates/etchy-convert/src/kicad.rs`, `crates/etchy-convert/tests/{schematic.rs,real_kicad.rs}`, the fixtures in `corpus/native/kicad/schematics/`.
@@ -272,11 +278,11 @@ pub fn compare_schematics(old: Schematic, new: Schematic) -> Result<CircuitRepor
 Copy every file in `SheetTree::files`, plus the root's `.kicad_pro` and any `.kicad_sym` and `sym-lib-table` beside it, into the temporary folder, keeping relative places; run `sch export netlist --format kicadxml --output <file> <root>` on the copy. Then check: the output exists and is newer than the start; the netlist's sheets equal the tree's paths; and each sheet's designators equal the tree's. Any mismatch is an error naming the sheet and parts. Before running, compare the file's format version with the tool: if KiCad reports a file from a newer version, the error names the file and says a newer KiCad is needed. Warn on a KiCad major version other than 9 or 10.
 
 - [ ] **Step 1: Write failing tests** in `schematic.rs` with the fake tool: `exit_0_with_no_file_is_an_error`, `a_dropped_sheet_is_an_error`, `a_dropped_part_is_an_error` (names `R2`), `an_empty_netlist_is_an_error`, `design_folder_is_untouched` (hash every file and list the folder before and after), `read_only_folder_works`, `temp_folder_is_removed_after_an_error`, `newer_file_says_which_kicad_is_needed`, `different_tool_versions_are_refused`.
-- [ ] **Step 2: Make the fixtures**, one folder per case, each a small hand-made schematic with one edit: `value`, `pin-moved`, `rename`, `rename-hides-move`, `re-annotated`, `link-added`, `replaced-one-pin-wrong`, `sub-sheet`, `missing-sheet`, `repeated-sheet`, `duplicate-designator`, `duplicate-pin`, `not-on-board`, `not-fitted`, `symbol-swapped`, `moved-only`. Each has `expected.txt`, written by hand from the edit, not copied from etchy's output.
+- [ ] **Step 2: Make the fixtures**, one folder per case, each a small hand-made schematic with one edit: `value`, `pin-moved`, `rename`, `rename-hides-move`, `re-annotated`, `link-added`, `replaced-one-pin-wrong`, `sub-sheet`, `missing-sheet`, `repeated-sheet`, `duplicate-designator`, `duplicate-pin`, `not-on-board`, `not-fitted`, `symbol-swapped`, `moved-only`, `pin-connected`, `units-on-two-sheets`, `variant` (KiCad 10 only). Each has `expected.txt`, written by hand from the edit, not copied from etchy's output.
 - [ ] **Step 3: Write `real_kicad.rs`**: for each fixture, compare and check the summary against `expected.txt`. It runs when `ETCHY_TEST_KICAD` is set, and fails if that is set but no KiCad is found.
 - [ ] **Step 4:** Run `cargo test -p etchy-convert --features test-tools`. Expected: does not compile.
 - [ ] **Step 5:** Implement.
-- [ ] **Step 6:** Run it again, then with `ETCHY_TEST_KICAD=1` and KiCad 10. Expected: all pass, 16 fixtures.
+- [ ] **Step 6:** Run it again, then with `ETCHY_TEST_KICAD=1` and KiCad 10. Expected: all pass, 19 fixtures.
 - [ ] **Step 7:** Commit `Load KiCad schematics and check them`.
 
 ### Task 10: Command line
@@ -313,7 +319,7 @@ The list fills the canvas area: net changes, renamed nets, parts, each with a co
 **Files:** Modify `.github/workflows/ci.yml`, `CONTRIBUTING.md`, `docs/TRUST.md`, `THIRD-PARTY-LICENSES.md`.
 
 - [ ] **Step 1:** Add a `kicad` job that runs `cargo test -p etchy-convert --features test-tools` with `ETCHY_TEST_KICAD=1` for KiCad 9 and 10, using KiCad's official container images pinned by digest.
-- [ ] **Step 2:** Run the same command locally with KiCad 10. Expected: 16 fixtures pass.
+- [ ] **Step 2:** Run the same command locally with KiCad 10. Expected: 19 fixtures pass.
 - [ ] **Step 3:** Document the test, the variable, the rebuild check and what it can't catch (a tool misreading a file).
 - [ ] **Step 4:** Compare one real pair of schematic revisions by hand against the list. Record the result without naming the board or committing any of its data.
 - [ ] **Step 5:** Commit `Test against real KiCad in CI`.

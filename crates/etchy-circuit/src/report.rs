@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::nets::{sheet_paths_changed, NetChange, NetChanges, NetKind};
 use crate::parts::same_value;
 use crate::variants::VariantChange;
+use crate::warnings::{grouped, Warning};
 use crate::{
     Comparison, Part, PartChange, Pin, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD, FIELD_VALUE,
 };
@@ -21,7 +22,8 @@ pub struct SideInfo {
     pub parts: usize,
     pub nets: usize,
     pub variants: usize,
-    pub warnings: Vec<String>,
+    /// Every warning in full. The readable formats group repeated ones.
+    pub warnings: Vec<Warning>,
 }
 
 /// The whole result. Its JSON form has its own schema, apart from the board
@@ -295,8 +297,8 @@ impl CircuitReport {
             lines.push(COMPARED_BY_DESIGNATOR.into());
         }
         for (side, info) in [("old", &self.old), ("new", &self.new)] {
-            for warning in &info.warnings {
-                lines.push(format!("Warning, {side} revision: {}", clean(warning)));
+            for warning in grouped(&info.warnings) {
+                lines.push(format!("Warning, {side} revision: {}", clean(&warning)));
             }
         }
         lines
@@ -698,7 +700,7 @@ th{width:14rem}\n\
 mod tests {
     use super::*;
     use crate::testing::{circuit, part};
-    use crate::{compare, Circuit, FIELD_FITTED};
+    use crate::{compare, Circuit, WarningKind, FIELD_FITTED};
 
     fn side(label: &str, parts: usize, nets: usize) -> SideInfo {
         SideInfo {
@@ -831,7 +833,9 @@ Read with KiCad 10.0.5
     fn labels_and_warnings_are_escaped() {
         let c = circuit(vec![part("R1", "a", "1k", 1)], &[]);
         let mut old = side("<i>old", 1, 0);
-        old.warnings.push("pin <u>P1.1".into());
+        let text = "pin <u>P1.1";
+        old.warnings
+            .push(Warning::new(WarningKind::PinOnSeveralNets, "P1.1", text));
         let r = CircuitReport::new(
             compare(&c, &c).unwrap(),
             old,

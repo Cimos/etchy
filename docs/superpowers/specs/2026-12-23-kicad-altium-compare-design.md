@@ -191,8 +191,17 @@ value, written differently" when the two parse to the same number.
 
 **Variants.** The circuit compared is the base design with every part. On top of
 that, etchy compares each variant by name: parts not fitted and values overridden.
-Nothing depends on which variant was last selected in the tool. Alternate parts
+Nothing depends on which variant was last selected in the tool. For KiCad 10, a
+variant's differences come from the ordinary XML netlist, which lists them for
+each part. The export's `--variant` option is not used: in 10.0.5 and 10.0.9 it
+changes nothing in a netlist, even for a name that doesn't exist. Variant names,
+and parts a variant takes off the board, which the netlist leaves out, are read
+from the sheet and project files. etchy checks that the netlist has every variant
+the files change. KiCad 9 has no variants. Alternate parts
 that altium_monkey only passes through as text are compared as text, marked as such.
+
+**Not compared.** Net classes, and no-connect marks on pins that stay unconnected.
+Neither changes a connection.
 
 ### Results
 
@@ -246,7 +255,9 @@ the exit code. It guards against the tool misreading the schematic.
   warning, or stop if the output can't be understood. KiCad 7 and 8 are used only
   if they can open the file.
 - **WSL.** A Linux etchy uses a Linux KiCad. It does not call a Windows one.
-- **Messages.** Tool warnings appear with etchy's own.
+- **Messages.** Tool warnings appear with etchy's own. Repeated warnings of one
+  kind share a line with their number and the first few names. The JSON report has
+  every one in full.
 
 ### altium_monkey and its licence
 

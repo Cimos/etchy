@@ -11,6 +11,7 @@ mod report;
 #[cfg(test)]
 mod testing;
 mod variants;
+mod warnings;
 
 pub use model::{
     Circuit, CircuitError, Net, Part, Pin, Variant, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD,
@@ -23,3 +24,4 @@ pub use rebuild::check_for_tests;
 pub use rebuild::{compare, CompareError, Comparison};
 pub use report::{CircuitReport, SideInfo};
 pub use variants::VariantChange;
+pub use warnings::{grouped, Warning, WarningKind};

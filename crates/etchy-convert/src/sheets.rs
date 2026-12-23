@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use etchy_circuit::{Warning, WarningKind};
 use etchy_kicad::{parse_tree, Limits, Node};
 
 use crate::ConvertError;
@@ -42,7 +43,7 @@ pub struct SheetTree {
     /// For each variant, the parts it puts on the board (`true`) or takes off it.
     /// KiCad 10.0.9 leaves this out of its netlist.
     pub on_board_in_variants: BTreeMap<String, BTreeMap<String, bool>>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -425,11 +426,12 @@ impl Walk {
             if libraries.len() > 1 {
                 // KiCad joins them into one part and gives the fields of one symbol.
                 let libraries: Vec<&str> = libraries.into_iter().map(String::as_str).collect();
-                warnings.push(format!(
+                let text = format!(
                     "the units of {reference} come from different library symbols ({}); \
                      only the fields of one of them are compared",
                     libraries.join(", ")
-                ));
+                );
+                warnings.push(Warning::new(WarningKind::MixedSymbols, reference, text));
             }
             if units.len() < symbols.len() {
                 let sheets: BTreeSet<&str> = symbols.iter().map(|(.., s)| s.as_str()).collect();
@@ -898,7 +900,7 @@ mod tests {
         d.sheet("x.kicad_sch", &[], &other);
         let warnings = d.read().unwrap().warnings;
         assert!(
-            warnings[0].contains("R1") && warnings[0].contains("L:C, L:R"),
+            warnings[0].text.contains("R1") && warnings[0].text.contains("L:C, L:R"),
             "{warnings:?}"
         );
     }

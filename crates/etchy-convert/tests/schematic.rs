@@ -405,7 +405,10 @@ fn kicads_own_warnings_are_passed_on() {
         complain 12:46:25: Warning: Invalid lock file '/tmp/x'.\n\
         complain Fontconfig error: No writable cache directories\ncopy NETLIST";
     let s = b.load_with("10.0.5", plan).unwrap();
-    assert_eq!(s.warnings, ["KiCad: Warning: something odd"]);
+    assert_eq!(
+        etchy_circuit::grouped(&s.warnings),
+        ["KiCad: Warning: something odd"]
+    );
 }
 
 #[test]

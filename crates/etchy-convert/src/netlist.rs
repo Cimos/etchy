@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use etchy_circuit::{
-    Circuit, Net, Part, Pin, Variant, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD, FIELD_SYMBOL,
-    FIELD_VALUE,
+    Circuit, Net, Part, Pin, Variant, Warning, WarningKind, FIELD_FITTED, FIELD_FOOTPRINT,
+    FIELD_ON_BOARD, FIELD_SYMBOL, FIELD_VALUE,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
@@ -29,7 +29,7 @@ pub struct Netlist {
     /// Every net KiCad listed, with the single unconnected pins that are not in
     /// the circuit.
     pub listed_nets: usize,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 struct Limits {
@@ -390,10 +390,15 @@ impl Content {
                 continue;
             }
             if unconnected {
-                warnings.push(format!(
+                let text = format!(
                     "net {} is named as unconnected but has {} pins",
                     net.name,
                     pins.len()
+                );
+                warnings.push(Warning::new(
+                    WarningKind::UnconnectedNetWithPins,
+                    &net.name,
+                    text,
                 ));
             }
             nets.push(Net {
@@ -411,10 +416,11 @@ impl Content {
         }
         for (pin, on) in nets_of.into_iter().filter(|(_, on)| on.len() > 1) {
             let on: Vec<&str> = on.into_iter().collect();
-            warnings.push(format!(
-                "pin {pin} is on {} nets: {}",
-                on.len(),
-                on.join(", ")
+            let text = format!("pin {pin} is on {} nets: {}", on.len(), on.join(", "));
+            warnings.push(Warning::new(
+                WarningKind::PinOnSeveralNets,
+                pin.to_string(),
+                text,
             ));
         }
 
@@ -774,7 +780,7 @@ mod tests {
         assert_eq!(pins(&n, "unconnected-(U1-NC)"), ["U1.3", "U1.4"]);
         assert_eq!(n.warnings.len(), 1);
         assert!(
-            n.warnings[0].contains("unconnected-(U1-NC)"),
+            n.warnings[0].text.contains("unconnected-(U1-NC)"),
             "{:?}",
             n.warnings
         );
@@ -786,7 +792,10 @@ mod tests {
         let n = read_kicad_netlist(DUPLICATE_PIN).unwrap();
         assert!(pins(&n, "3V3").contains(&"J1.1".into()));
         assert!(pins(&n, "SCK_MCU").contains(&"J1.1".into()));
-        assert_eq!(n.warnings, ["pin J1.1 is on 2 nets: 3V3, SCK_MCU"]);
+        assert_eq!(
+            etchy_circuit::grouped(&n.warnings),
+            ["pin J1.1 is on 2 nets: 3V3, SCK_MCU"]
+        );
         // The library lists only one of the two names.
         assert_eq!(n.circuit.parts()["J1"].pins["1"], "A / A2");
     }

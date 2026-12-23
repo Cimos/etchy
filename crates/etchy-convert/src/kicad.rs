@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
 
-use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, FIELD_ON_BOARD};
+use etchy_circuit::{
+    compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind, FIELD_ON_BOARD,
+};
 
 use crate::netlist::{major_version, read_kicad_netlist, Netlist};
 use crate::sheets::{has_extension, read_sheets, schematic_root, SheetTree};
@@ -31,7 +33,7 @@ pub struct Schematic {
     pub read_with: String,
     /// Every design file that decided the result, the root sheet first.
     pub files: Vec<PathBuf>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -108,16 +110,22 @@ pub fn load_schematic(
 
     let mut warnings = Vec::new();
     if !tool_major.is_some_and(|v| TESTED.contains(&v)) {
-        warnings.push(format!(
+        let text = format!(
             "etchy is tested with KiCad 9 and 10, and this is {}",
             tool.version
+        );
+        warnings.push(Warning::new(
+            WarningKind::UntestedVersion,
+            &tool.version,
+            text,
         ));
     }
     let said = out.stderr.lines().chain(out.stdout.lines()).map(str::trim);
-    let said = said
-        .filter(|line| !line.is_empty() && !is_about_the_computer(line))
-        .take(20);
-    warnings.extend(said.map(|line| format!("{}: {}", tool.name, without_time(line))));
+    for line in said.filter(|line| !line.is_empty() && !is_about_the_computer(line)) {
+        let line = without_time(line);
+        let text = format!("{}: {line}", tool.name);
+        warnings.push(Warning::new(WarningKind::ToolMessage, line, text));
+    }
     warnings.extend(netlist.warnings.iter().chain(&tree.warnings).cloned());
 
     let mut files = tree.files.clone();
