@@ -178,7 +178,7 @@ number. Names never decide whether a connection changed.
 **The guarantee.** The list must be complete enough to rebuild the new circuit.
 After every comparison, a separate routine takes the old circuit, applies only the
 changes in the list, and checks the result against the new circuit: every part,
-every pin and every net name. Any difference is an error, and etchy shows no
+every pin and every net name, the made-up ones included. Any difference is an error, and etchy shows no
 result. It covers added and removed parts, merges and splits, and wrong matches,
 because a wrong match still has to rebuild the right circuit. It can't catch a tool
 misreading a file; the board check and the sheet check below are for that.
