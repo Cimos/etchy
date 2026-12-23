@@ -44,9 +44,15 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
         );
     }
 
+    // Both designs are read before any program is run, even to ask its version: it
+    // could have come with either of them.
+    let in_old = || format!("loading old revision {}", cli.old.display());
+    let in_new = || format!("loading new revision {}", cli.new.display());
+    let mut forbidden = design_folders(&cli.old).with_context(in_old)?;
+    forbidden.extend(design_folders(&cli.new).with_context(in_new)?);
     let kicad = find_kicad(&FindOptions {
         explicit: None,
-        forbidden: [design_folders(&cli.old), design_folders(&cli.new)].concat(),
+        forbidden,
     })?;
     // Both sides always use the same KiCad.
     let cancel = Cancel::default();
@@ -54,8 +60,8 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
     ctrlc::set_handler(move || stop.cancel()).context("setting up Ctrl+C")?;
     let load = |file: &Path| load_schematic(file, &kicad, &cancel);
     let (old, new) = both(|| load(&cli.old), || load(&cli.new));
-    let old = old.with_context(|| format!("loading old revision {}", cli.old.display()))?;
-    let new = new.with_context(|| format!("loading new revision {}", cli.new.display()))?;
+    let old = old.with_context(in_old)?;
+    let new = new.with_context(in_new)?;
     let report = compare_schematics(&old, &new)?;
 
     if let Some(path) = &cli.html {

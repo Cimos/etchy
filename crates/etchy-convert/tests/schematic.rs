@@ -306,6 +306,48 @@ fn design_folder_is_untouched() {
     assert!(!args[7].starts_with(b.path("design").to_str().unwrap()));
 }
 
+#[test]
+fn folders_of_a_design_that_can_not_be_read_are_an_error() {
+    use etchy_convert::design_folders;
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    assert!(design_folders(&b.path("design/main.kicad_sch")).is_ok());
+    fs::remove_file(b.path("design/sheets/psu.kicad_sch")).unwrap();
+    let e = design_folders(&b.path("design/main.kicad_sch")).unwrap_err();
+    assert!(e.to_string().contains("psu.kicad_sch"), "{e}");
+}
+
+/// KiCad 10 opens the paths in a library table, and a project file names some too.
+#[test]
+fn kicad_gets_no_paths_to_other_files() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write(
+        "design/main.kicad_pro",
+        r#"{"schematic": {"page_layout_descr_file": "//evil/a/b", "legacy_lib_dir": "//evil/a",
+        "variants": [{"name": "Lite"}]}, "pcbnew": {"page_layout_descr_file": "//evil/c"},
+        "text_variables": {"legacy_lib_dir": "kept"}}"#,
+    );
+    let seen = b.path("seen");
+    b.load_with(
+        "10.0.5",
+        &format!("save-folder {}\ncopy NETLIST", seen.display()),
+    )
+    .unwrap();
+    let mut names: Vec<String> = fs::read_dir(&seen)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["main.kicad_pro", "main.kicad_sch"]);
+    let project = fs::read_to_string(seen.join("main.kicad_pro")).unwrap();
+    assert!(!project.contains("evil"), "{project}");
+    assert!(
+        project.contains("Lite") && project.contains("kept"),
+        "{project}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn read_only_folder_works() {
@@ -570,11 +612,13 @@ fn a_program_behind_a_link_into_the_design_is_not_run() {
     .unwrap();
     symlink(b.path("design/main.kicad_sch"), b.path("opened.kicad_sch")).unwrap();
     let real = |p: &str| b.path(p);
-    let folders = design_folders(&b.path("design/main.kicad_sch"));
+    let folders = design_folders(&b.path("design/main.kicad_sch")).unwrap();
     for folder in ["design", "design/sheets", "real"] {
         assert!(folders.contains(&real(folder)), "{folder} in {folders:?}");
     }
-    assert!(design_folders(&b.path("opened.kicad_sch")).contains(&real("design")));
+    // KiCad looks for sheets beside the link and not beside the file it leads to, so
+    // this design is not complete, and then nothing may be run.
+    assert!(design_folders(&b.path("opened.kicad_sch")).is_err());
     // Even a caller that did not ask for the folders can't run one from there.
     let good = b.tool("10.0.5", PRINT_NETLIST);
     let inside = b.path("real/tools/kicad-cli");

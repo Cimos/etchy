@@ -38,8 +38,10 @@ struct Limits {
     pins: usize,
 }
 
+pub(crate) const MAX_NETLIST_BYTES: usize = 200_000_000;
+
 const LIMITS: Limits = Limits {
-    bytes: 200_000_000,
+    bytes: MAX_NETLIST_BYTES,
     parts: 200_000,
     pins: 2_000_000,
 };

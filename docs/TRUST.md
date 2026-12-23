@@ -118,6 +118,19 @@ What backs it:
   expected lists are written by hand.
 - **The design is not touched.** KiCad runs on a temporary copy.
 
+A design can come from anyone, so opening one is limited:
+
+- **No program is run until both designs have been read,** and none from a folder of
+  either design, also not through a link.
+- **A name in a design can't lead to another computer.** On Windows, even asking whether
+  `\\server\share\x` exists connects to that server and can send it your login. Such a sheet
+  name, or a link to one, is refused before it is touched, on every system. The exception
+  is the share the design itself was opened from. KiCad gets only the sheets and the
+  project file, without library tables and other settings that name files.
+- **A few small files can't stand for millions of parts.** Reading stops at 20,000 sheets,
+  200,000 symbols or 200 MB of text, with every sheet counted each time it is used, before
+  any of it is built. All files of a design together may be 200 MB.
+
 What it can't catch:
 
 - **KiCad misreading a connection.** The nets are KiCad's. If it joined two wires that

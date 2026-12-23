@@ -189,6 +189,8 @@ fn schematic_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::p
     let Some((folder, file)) = folders(&loaded) else {
         return Vec::new();
     };
+    // A link in the folder can lead to another computer, so look at it first.
+    let is_file = |p: &std::path::Path| etchy_convert::stays_here(p, &loaded) && p.is_file();
     let names = |dir: &std::path::Path, want: &dyn Fn(&std::path::Path) -> bool| {
         let entries = std::fs::read_dir(dir).into_iter().flatten().take(SCAN_MAX);
         let paths = entries.filter_map(|e| Some(e.ok()?.path()));
@@ -200,7 +202,7 @@ fn schematic_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::p
     };
     let mut out = Vec::new();
     if let Some((above, folder_name)) = folders(&folder) {
-        let found = names(&above, &|p| p.join(&file).is_file());
+        let found = names(&above, &|p| is_file(&p.join(&file)));
         let near = nearest_names(&folder_name, found, for_side, SIBLINGS_MAX);
         out.extend(near.into_iter().map(|n| above.join(n).join(&file)));
     }
@@ -208,8 +210,8 @@ fn schematic_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::p
     let project = |p: &std::path::Path| {
         p.extension() == own
             && p.with_extension("") != loaded.with_extension("")
-            && p.with_extension("kicad_pro").is_file()
-            && p.with_extension("kicad_sch").is_file()
+            && is_file(&p.with_extension("kicad_pro"))
+            && is_file(&p.with_extension("kicad_sch"))
     };
     let near = nearest_names(&file, names(&folder, &project), for_side, SIBLINGS_MAX);
     out.extend(near.into_iter().map(|n| folder.join(n)));
@@ -930,6 +932,8 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("//server/share", root.join("rev4")).unwrap();
         let found = find_siblings(&root.join("rev1/main.kicad_sch"), RevSide::New);
         let expected = [
             "rev2/main.kicad_sch",

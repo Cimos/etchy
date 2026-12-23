@@ -3970,8 +3970,9 @@ fn read_pdf_bytes(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
 #[derive(Clone, Default)]
 struct ReadHow {
     find: etchy_convert::FindOptions,
-    /// Both designs, so that a program in either one's folders is refused.
-    designs: Vec<std::path::PathBuf>,
+    /// Schematics that other jobs are reading for the same comparison. A program
+    /// in one of their folders is refused too.
+    other_designs: Vec<std::path::PathBuf>,
     /// Set when the load is cancelled, which stops KiCad.
     cancel: etchy_convert::Cancel,
 }

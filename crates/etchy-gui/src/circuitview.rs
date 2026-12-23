@@ -431,6 +431,7 @@ pub(crate) mod testing {
             label: "test".into(),
             read_with: "KiCad 10.0.5".into(),
             files: vec![],
+            folders: vec![],
             warnings: vec![],
         })
     }
@@ -593,6 +594,7 @@ mod tests {
             label: String::new(),
             read_with: new.read_with.clone(),
             files: vec![],
+            folders: vec![],
             warnings: vec![],
         });
         let v = CircuitView::new(&old, &new).unwrap();

@@ -24,13 +24,16 @@ impl Bench {
                 r#"(kicad_sch (version 20250114) (generator_version "9.0") (uuid "x")
                 (symbol (lib_id "L:R") (unit 1) (uuid "id") (property "Reference" "R1")))"#,
             );
-            bench.write(&format!("{side}/main.kicad_pro"), "{}");
+            // The project file travels to KiCad with the design, so it says which
+            // netlist the stand-in is to give.
+            let netlist = bench.path(&format!("{side}.xml")).display().to_string();
+            let project = serde_json::json!({ "test_netlist": netlist });
+            bench.write(&format!("{side}/main.kicad_pro"), &project.to_string());
             bench.netlist(side, "1k", "A");
         }
         let kicad = bench.kicad();
         fs::copy(env!("CARGO_BIN_EXE_fake-kicad-cli"), &kicad).unwrap();
-        // The netlist travels with the design under a name that etchy copies.
-        let plan = "version 10.0.5\ncopy-beside netlist.kicad_sym\n";
+        let plan = "version 10.0.5\ncopy-named\n";
         fs::write(kicad.with_extension("plan"), plan).unwrap();
         bench
     }
@@ -61,7 +64,7 @@ impl Bench {
             </components><nets><net name="{net}"><node ref="R1" pin="1"/><node ref="R1" pin="2"/>
             </net></nets></export>"#
         );
-        self.write(&format!("{side}/netlist.kicad_sym"), &text);
+        self.write(&format!("{side}.xml"), &text);
     }
 
     fn etchy(&self, args: &[&str]) -> Ran {
@@ -338,4 +341,76 @@ fn a_kicad_behind_a_linked_design_is_not_run() {
         assert_eq!(ran.code, 2, "{design} {ran:?}");
         assert!(ran.stderr.contains("design folder"), "{design} {ran:?}");
     }
+}
+
+/// No program is run, not even for its version, until both designs are known: the
+/// program could be in a folder that only the unreadable part would have named.
+#[test]
+fn nothing_runs_while_a_design_can_not_be_read() {
+    let _one = one_at_a_time();
+    let sub = r#"(kicad_sch (version 20250114) (uuid "y") (sheet (uuid "s1")
+        (property "Sheetname" "s") (property "Sheetfile" "../shared/x.kicad_sch"))
+        (sheet (uuid "s2") (property "Sheetname" "t") (property "Sheetfile" "gone.kicad_sch")))"#;
+    for (bad, good) in [("old", "new"), ("new", "old")] {
+        let b = Bench::new();
+        b.write(
+            "shared/x.kicad_sch",
+            r#"(kicad_sch (version 20250114) (uuid "z"))"#,
+        );
+        b.write(&format!("{bad}/main.kicad_sch"), sub);
+        let kicad = b.path("shared").join(b.kicad().file_name().unwrap());
+        fs::copy(b.kicad(), &kicad).unwrap();
+        let mark = b.path("mark");
+        let plan = format!("version 10.0.5\nmark {}\n", mark.display());
+        fs::write(kicad.with_extension("plan"), plan).unwrap();
+        let ran = b.run_with(Some(&kicad), &PAIR);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        // The message is about the design and the side it is on.
+        assert!(ran.stderr.contains("gone.kicad_sch is missing"), "{ran:?}");
+        assert!(ran.stderr.contains(&format!("{bad} revision")), "{ran:?}");
+        assert!(!ran.stderr.contains(&format!("{good} revision")), "{ran:?}");
+        assert!(!ran.stderr.to_lowercase().contains("kicad-cli"), "{ran:?}");
+        assert!(!mark.exists(), "the program was run");
+    }
+}
+
+/// Four small files that stand for over a million symbols.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_design_that_expands_without_end_is_refused_in_little_memory() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let symbols: String = (0..1000)
+        .map(|n| format!(r#"(symbol (lib_id "L:R") (uuid "r{n}") (property "Reference" "R{n}"))"#))
+        .collect();
+    for (name, next) in [("main", "1"), ("1", "2"), ("2", "3"), ("3", "")] {
+        let subs: String = (0..10)
+            .filter(|_| !next.is_empty())
+            .map(|n| {
+                format!(
+                    r#"(sheet (uuid "s{n}") (property "Sheetname" "s{n}")
+                    (property "Sheetfile" "{next}.kicad_sch"))"#
+                )
+            })
+            .collect();
+        let text = format!(r#"(kicad_sch (version 20250114) (uuid "{name}") {symbols} {subs})"#);
+        b.write(&format!("old/{name}.kicad_sch"), &text);
+    }
+    // 300 MB of address space for everything, threads included.
+    let started = std::time::Instant::now();
+    let out = Command::new("sh")
+        .current_dir(b.0.path())
+        .env("ETCHY_KICAD_CLI", b.kicad())
+        .args([
+            "-c",
+            "ulimit -v 300000; exec \"$0\" \"$@\"",
+            env!("CARGO_BIN_EXE_etchy"),
+        ])
+        .args(PAIR)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("over 200000 symbols"), "{error}");
+    assert!(started.elapsed().as_secs() < 10);
 }

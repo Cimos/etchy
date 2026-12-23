@@ -6,15 +6,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use etchy_kicad::{parse_tree, Limits, Node};
 
+use crate::opening::{tidy, Opener};
 use crate::ConvertError;
 
 const MAX_LEVELS: usize = 64;
-const MAX_SHEETS: usize = 20_000;
+const MAX_SHEETS: u64 = 20_000;
+/// The same as for a netlist.
+const MAX_SYMBOLS: u64 = 200_000;
+/// The text of all symbols, once for each time their sheet is used.
+const MAX_TEXT: u64 = 200_000_000;
 
 /// Every sheet of a schematic and the parts on it, read from the files.
 #[derive(Debug)]
@@ -91,8 +96,18 @@ fn bad<T>(what: String) -> Result<T, ConvertError> {
 /// those not numbered yet.
 pub fn read_sheets(root: &Path) -> Result<SheetTree, ConvertError> {
     let root = tidy(root)?;
-    let mut walk = Walk::default();
-    for top in top_level_sheets(&root)? {
+    let mut opener = Opener::new(&root);
+    let project = read_project(&root, &mut opener)?;
+    let tops = top_level_sheets(&root, project.as_ref(), &opener)?;
+    let mut walk = Walk::new(opener);
+    // Read every file once and add up what the design comes to before any of it is
+    // built. A few small files can stand for millions of parts.
+    let mut total = Size::default();
+    for top in &tops {
+        total.add(&walk.measure(top, &mut Vec::new())?);
+        total.check(&root)?;
+    }
+    for top in tops {
         let file = walk.file(&top)?;
         let place = Place {
             id_path: format!("/{}", file.uuid),
@@ -101,9 +116,9 @@ pub fn read_sheets(root: &Path) -> Result<SheetTree, ConvertError> {
             base: Settings::default(),
             variants: BTreeMap::new(),
         };
-        walk.sheet(&top, file, place, &mut Vec::new())?;
+        walk.sheet(&top, file, place)?;
     }
-    if let Some(project) = read_project(&root)? {
+    if let Some(project) = project {
         let variants = project["schematic"]["variants"].as_array();
         let names = variants
             .into_iter()
@@ -118,9 +133,10 @@ pub fn read_sheets(root: &Path) -> Result<SheetTree, ConvertError> {
 /// belongs to a project beside it is refused, naming the file to open instead.
 pub fn schematic_root(path: &Path) -> Result<PathBuf, ConvertError> {
     let path = tidy(path)?;
+    let mut opener = Opener::new(&path);
     if has_extension(&path, "kicad_pro") {
         let root = path.with_extension("kicad_sch");
-        if !root.is_file() {
+        if !opener.is_file(&root)? {
             return bad(format!(
                 "{} has no schematic: {} does not exist",
                 path.display(),
@@ -129,7 +145,10 @@ pub fn schematic_root(path: &Path) -> Result<PathBuf, ConvertError> {
         }
         return Ok(root);
     }
-    if path.with_extension("kicad_pro").is_file() {
+    if !opener.is_file(&path)? {
+        return bad(format!("{} does not exist", path.display()));
+    }
+    if opener.is_file(&path.with_extension("kicad_pro"))? {
         return Ok(path);
     }
 
@@ -142,7 +161,7 @@ pub fn schematic_root(path: &Path) -> Result<PathBuf, ConvertError> {
     projects.sort();
     for project in projects {
         let root = project.with_extension("kicad_sch");
-        if uses_sheet(&root, &path) {
+        if uses_sheet(&root, &path, &mut opener) {
             return bad(format!(
                 "{} is a sheet of a larger schematic; open {} instead",
                 path.display(),
@@ -161,6 +180,7 @@ const FOLDERS_UP: usize = 4;
 /// folder that has a project.
 pub(crate) fn larger_design(path: &Path) -> Option<PathBuf> {
     let path = tidy(path).ok()?;
+    let mut opener = Opener::new(&path);
     for folder in path.ancestors().skip(1).take(FOLDERS_UP + 1) {
         let entries = fs::read_dir(folder).into_iter().flatten();
         let mut projects: Vec<PathBuf> = entries
@@ -170,7 +190,7 @@ pub(crate) fn larger_design(path: &Path) -> Option<PathBuf> {
         if !projects.is_empty() {
             projects.sort();
             let mut roots = projects.iter().map(|p| p.with_extension("kicad_sch"));
-            return roots.find(|root| *root != path && uses_sheet(root, &path));
+            return roots.find(|root| *root != path && uses_sheet(root, &path, &mut opener));
         }
     }
     None
@@ -178,15 +198,17 @@ pub(crate) fn larger_design(path: &Path) -> Option<PathBuf> {
 
 /// Whether `sheet` is below `root`. Files that can't be read are passed over:
 /// they are reported when the root itself is opened.
-fn uses_sheet(root: &Path, sheet: &Path) -> bool {
-    let mut queue = top_level_sheets(root).unwrap_or_else(|_| vec![root.into()]);
+fn uses_sheet(root: &Path, sheet: &Path, opener: &mut Opener) -> bool {
+    let project = read_project(root, opener).ok().flatten();
+    let tops = top_level_sheets(root, project.as_ref(), opener);
+    let mut queue = tops.unwrap_or_else(|_| vec![root.into()]);
     let mut seen: BTreeSet<PathBuf> = queue.iter().cloned().collect();
     while let Some(file) = queue.pop() {
         if file == sheet {
             return true;
         }
-        for sub in read_file(&file).map(|f| f.subs).unwrap_or_default() {
-            if let Ok(next) = sheet_file(&file, &sub) {
+        for sub in read_file(&file, opener).map(|f| f.subs).unwrap_or_default() {
+            if let Ok(next) = sheet_file(&file, &sub, opener) {
                 if seen.insert(next.clone()) {
                     queue.push(next);
                 }
@@ -203,17 +225,21 @@ pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
 
 /// The root, then the other top-level sheets its project lists. KiCad 10 allows
 /// several, and puts them all in one netlist.
-fn top_level_sheets(root: &Path) -> Result<Vec<PathBuf>, ConvertError> {
+fn top_level_sheets(
+    root: &Path,
+    project: Option<&serde_json::Value>,
+    opener: &Opener,
+) -> Result<Vec<PathBuf>, ConvertError> {
     let mut sheets = vec![root.to_path_buf()];
-    let Some(project) = read_project(root)? else {
-        return Ok(sheets);
-    };
-    let listed = project["schematic"]["top_level_sheets"].as_array();
+    let listed = project.and_then(|p| p["schematic"]["top_level_sheets"].as_array());
     for sheet in listed.into_iter().flatten() {
         if let Some(name) = sheet["filename"].as_str() {
-            let file = tidy(&root.with_file_name("").join(name))?;
+            let file = opener.named(root, name)?;
             if !sheets.contains(&file) {
                 sheets.push(file);
+            }
+            if sheets.len() as u64 > MAX_SHEETS {
+                return bad(format!("{} has over {MAX_SHEETS} sheets", root.display()));
             }
         }
     }
@@ -221,39 +247,25 @@ fn top_level_sheets(root: &Path) -> Result<Vec<PathBuf>, ConvertError> {
 }
 
 /// The project file beside the root, if there is one.
-fn read_project(root: &Path) -> Result<Option<serde_json::Value>, ConvertError> {
+fn read_project(
+    root: &Path,
+    opener: &mut Opener,
+) -> Result<Option<serde_json::Value>, ConvertError> {
     let path = root.with_extension("kicad_pro");
-    if !path.is_file() {
+    if !opener.is_file(&path)? {
         return Ok(None);
     }
-    let text = fs::read(&path).map_err(|e| ConvertError::file(&path, e))?;
-    match serde_json::from_slice(&text) {
+    match serde_json::from_slice(&opener.read(&path)?) {
         Ok(json) => Ok(Some(json)),
         Err(e) => bad(format!("{} can't be read: {e}", path.display())),
     }
 }
 
-/// An absolute path without `.` and `..`, so one file always has one path.
-fn tidy(path: &Path) -> Result<PathBuf, ConvertError> {
-    let full = std::path::absolute(path).map_err(|e| ConvertError::file(path, e))?;
-    let mut out = PathBuf::new();
-    for part in full.components() {
-        match part {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            part => out.push(part),
-        }
-    }
-    Ok(out)
-}
-
 /// The file a sheet symbol points to. KiCad looks from the folder of the file
 /// that holds the sheet symbol.
-fn sheet_file(parent: &Path, sub: &Sub) -> Result<PathBuf, ConvertError> {
-    let file = tidy(&parent.with_file_name("").join(&sub.file))?;
-    if file.is_file() {
+fn sheet_file(parent: &Path, sub: &Sub, opener: &Opener) -> Result<PathBuf, ConvertError> {
+    let file = opener.named(parent, &sub.file)?;
+    if opener.is_file(&file)? {
         return Ok(file);
     }
     let within = format!("sheet \"{}\" in {}", sub.name, parent.display());
@@ -339,14 +351,51 @@ impl Settings {
     }
 }
 
-#[derive(Default)]
+/// What a sheet comes to with everything below it, counted once for each use.
+#[derive(Clone, Copy, Default)]
+struct Size {
+    levels: usize,
+    sheets: u64,
+    symbols: u64,
+    text: u64,
+}
+
+impl Size {
+    fn add(&mut self, other: &Size) {
+        self.levels = self.levels.max(other.levels);
+        self.sheets = self.sheets.saturating_add(other.sheets);
+        self.symbols = self.symbols.saturating_add(other.symbols);
+        self.text = self.text.saturating_add(other.text);
+    }
+
+    fn check(&self, at: &Path) -> Result<(), ConvertError> {
+        let over = if self.levels > MAX_LEVELS {
+            format!("nested over {MAX_LEVELS} levels deep")
+        } else if self.sheets > MAX_SHEETS {
+            format!("over {MAX_SHEETS} sheets")
+        } else if self.symbols > MAX_SYMBOLS {
+            format!("over {MAX_SYMBOLS} symbols")
+        } else if self.text > MAX_TEXT {
+            format!("over {} MB of text", MAX_TEXT / 1_000_000)
+        } else {
+            return Ok(());
+        };
+        bad(format!(
+            "with every sheet counted each time it is used, {} comes to more than etchy reads: \
+             {over}",
+            at.display()
+        ))
+    }
+}
+
 struct Walk {
+    opener: Opener,
+    measured: BTreeMap<PathBuf, Size>,
     files: Vec<PathBuf>,
     read: BTreeMap<PathBuf, Rc<SheetFile>>,
     paths: BTreeMap<String, PathBuf>,
     designators: BTreeMap<String, BTreeSet<String>>,
     symbols: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
-    sheets: usize,
     /// Designators from the root of a KiCad 6 schematic, by symbol path.
     root_instances: BTreeMap<String, (String, u64)>,
     /// For each designator, the unit and sheet of each symbol.
@@ -358,34 +407,80 @@ struct Walk {
 }
 
 impl Walk {
+    fn new(opener: Opener) -> Self {
+        Self {
+            opener,
+            measured: BTreeMap::new(),
+            files: Vec::new(),
+            read: BTreeMap::new(),
+            paths: BTreeMap::new(),
+            designators: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            root_instances: BTreeMap::new(),
+            placed: BTreeMap::new(),
+            units: BTreeMap::new(),
+            hidden_parts: BTreeMap::new(),
+            unnumbered: BTreeSet::new(),
+            variants: BTreeSet::new(),
+        }
+    }
+
+    /// Reads a sheet and everything below it, each file once, and adds up what it
+    /// comes to. Nothing is kept for the separate uses.
+    fn measure(&mut self, path: &Path, above: &mut Vec<PathBuf>) -> Result<Size, ConvertError> {
+        if let Some(size) = self.measured.get(path) {
+            return Ok(*size);
+        }
+        let mut size = Size {
+            levels: above.len() + 1,
+            ..Size::default()
+        };
+        size.check(path)?;
+        let file = self.file(path)?;
+        let own = file.symbols.iter().map(Symbol::text).sum();
+        size = Size {
+            levels: 1,
+            sheets: 1,
+            symbols: file.symbols.len() as u64,
+            text: own,
+        };
+        above.push(path.into());
+        for sub in &file.subs {
+            let next = sheet_file(path, sub, &self.opener)?;
+            if above.contains(&next) {
+                return bad(format!("{} contains itself", next.display()));
+            }
+            let mut below = self.measure(&next, above)?;
+            // Everything below carries this sheet's name, id and variants.
+            let uses = below.sheets.saturating_add(below.symbols);
+            below.text = below.text.saturating_add(uses.saturating_mul(sub.text()));
+            below.levels += 1;
+            size.add(&below);
+            size.check(path)?;
+        }
+        above.pop();
+        self.measured.insert(path.into(), size);
+        Ok(size)
+    }
+
     fn file(&mut self, path: &Path) -> Result<Rc<SheetFile>, ConvertError> {
         if let Some(file) = self.read.get(path) {
             return Ok(file.clone());
         }
-        let file = Rc::new(read_file(path)?);
+        let file = Rc::new(read_file(path, &mut self.opener)?);
         self.files.push(path.into());
         self.read.insert(path.into(), file.clone());
         Ok(file)
     }
 
+    /// Adds one use of a sheet and everything below it, all of it measured before.
     fn sheet(
         &mut self,
         path: &Path,
         file: Rc<SheetFile>,
         place: Place,
-        above: &mut Vec<PathBuf>,
     ) -> Result<(), ConvertError> {
-        self.sheets += 1;
-        if self.sheets > MAX_SHEETS {
-            return bad(format!("the schematic has over {MAX_SHEETS} sheets"));
-        }
-        if above.len() >= MAX_LEVELS {
-            return bad(format!(
-                "sheets are nested over {MAX_LEVELS} levels deep, at {}",
-                path.display()
-            ));
-        }
-        if above.is_empty() {
+        if place.path == "/" {
             self.root_instances.clone_from(&file.root_instances);
         }
         self.paths
@@ -395,12 +490,8 @@ impl Walk {
             self.symbol(symbol, &place, path, file.has_rule_area);
         }
 
-        above.push(path.into());
         for sub in &file.subs {
-            let next = sheet_file(path, sub)?;
-            if above.contains(&next) {
-                return bad(format!("{} contains itself", next.display()));
-            }
+            let next = sheet_file(path, sub, &self.opener)?;
             let sub_file = self.file(&next)?;
             let own = sub.variants.get(&place.id_path);
             let names = own
@@ -422,9 +513,8 @@ impl Walk {
                 path: format!("{}{}/", place.path, sub.uuid),
                 shown: format!("{}{}/", place.shown, sub.name),
             };
-            self.sheet(&next, sub_file, place, above)?;
+            self.sheet(&next, sub_file, place)?;
         }
-        above.pop();
         Ok(())
     }
 
@@ -569,6 +659,32 @@ struct Symbol {
     variants: BTreeMap<String, BTreeMap<String, UnitVariant>>,
 }
 
+/// What one entry costs besides its text, roughly.
+const ENTRY: usize = 64;
+
+fn text_of(fields: &BTreeMap<String, String>) -> usize {
+    fields.iter().map(|(n, t)| n.len() + t.len() + ENTRY).sum()
+}
+
+impl Symbol {
+    /// How much one use of it adds. Its own records of each use are counted with
+    /// every use, which is more than is needed.
+    fn text(&self) -> u64 {
+        let variants = self.variants.values().flatten();
+        let variants = variants.map(|(name, v)| name.len() + ENTRY + text_of(&v.fields));
+        let own = self.uuid.len() + self.library.len() + self.reference.len() + ENTRY;
+        (own + text_of(&self.fields) + variants.sum::<usize>()) as u64
+    }
+}
+
+impl Sub {
+    fn text(&self) -> u64 {
+        let variants = self.variants.values().flatten();
+        let variants = variants.map(|(name, _)| name.len() + ENTRY);
+        (self.uuid.len() + self.name.len() + variants.sum::<usize>()) as u64
+    }
+}
+
 struct Sub {
     uuid: String,
     name: String,
@@ -578,8 +694,8 @@ struct Sub {
     variants: BTreeMap<String, BTreeMap<String, Settings>>,
 }
 
-fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
-    let bytes = fs::read(path).map_err(|e| ConvertError::file(path, e))?;
+fn read_file(path: &Path, opener: &mut Opener) -> Result<SheetFile, ConvertError> {
+    let bytes = opener.read(path)?;
     let wrong = |what: &str| ConvertError::Design(format!("{} {what}", path.display()));
     if bytes.starts_with(b"EESchema") {
         return Err(wrong(
@@ -1257,7 +1373,72 @@ mod tests {
             d.sheet(&name, &subs, "");
         }
         d.sheet("9.kicad_sch", &[], "");
-        assert!(d.error().contains("sheets"), "{}", d.error());
+        assert!(d.error().contains("over 20000 sheets"), "{}", d.error());
+    }
+
+    #[test]
+    fn a_few_files_that_stand_for_millions_of_parts_are_refused_at_once() {
+        // Under the limit for sheets, but each of 1111 sheets holds 1000 symbols.
+        let d = Design::new();
+        let ids: Vec<String> = (0..10).map(|n| n.to_string()).collect();
+        let many: String = (0..1000)
+            .map(|n| symbol(&format!("s{n}"), 1, &[(ROOT, &format!("R{n}"))]))
+            .collect();
+        for (name, next) in [("main", "1"), ("1", "2"), ("2", "3")] {
+            let next = format!("{next}.kicad_sch");
+            let subs: Vec<Sub> = ids.iter().map(|id| (id.as_str(), next.as_str())).collect();
+            d.sheet(&format!("{name}.kicad_sch"), &subs, &many);
+        }
+        d.sheet("3.kicad_sch", &[], &many);
+        let root = d.path("main.kicad_sch");
+        let mut walk = Walk::new(Opener::new(&root));
+        assert!(walk.measure(&root, &mut Vec::new()).is_err());
+        // It stops with only the four files read and not one part built.
+        assert_eq!(walk.files.len(), 4);
+        assert!(walk.units.is_empty() && walk.placed.is_empty() && walk.paths.is_empty());
+        assert!(d.error().contains("over 200000 symbols"), "{}", d.error());
+
+        // One long private field, which KiCad would not even show, does the same.
+        let long = symbol("s", 1, &[(ROOT, "R1")]).replace(
+            "(property",
+            &format!(
+                r#"(property private "P" "{}") (property"#,
+                "x".repeat(1_000_000)
+            ),
+        );
+        d.sheet("3.kicad_sch", &[], &long);
+        for (name, next) in [("main", "1"), ("1", "2"), ("2", "3")] {
+            let next = format!("{next}.kicad_sch");
+            let subs: Vec<Sub> = ids.iter().map(|id| (id.as_str(), next.as_str())).collect();
+            d.sheet(&format!("{name}.kicad_sch"), &subs, "");
+        }
+        assert!(d.error().contains("MB of text"), "{}", d.error());
+    }
+
+    #[test]
+    fn a_sheet_on_another_computer_is_refused_before_it_is_touched() {
+        let d = Design::new();
+        for name in [
+            "//server/share/x.kicad_sch",
+            r"\\\\server\\share\\x.kicad_sch",
+        ] {
+            d.sheet("main.kicad_sch", &[("a", name)], "");
+            let e = d.error();
+            assert!(
+                e.contains("not a plain path") && e.contains("main.kicad_sch"),
+                "{e}"
+            );
+        }
+        d.sheet("main.kicad_sch", &[], "");
+        for name in [
+            "//server/share/x.kicad_sch",
+            r"\\\\server\\share\\x.kicad_sch",
+        ] {
+            let project =
+                format!(r#"{{"schematic": {{"top_level_sheets": [{{"filename": "{name}"}}]}}}}"#);
+            d.write("main.kicad_pro", &project);
+            assert!(d.error().contains("not a plain path"), "{}", d.error());
+        }
     }
 
     #[test]

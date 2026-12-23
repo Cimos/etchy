@@ -2,13 +2,15 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
 
 use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
 
-use crate::netlist::{major_version, read_with_hints, Hints, Netlist};
+use crate::netlist::{major_version, read_with_hints, Hints, Netlist, MAX_NETLIST_BYTES};
+use crate::opening::{tidy, Opener};
 use crate::sheets::{has_extension, larger_design, read_sheets, schematic_root, SheetTree};
 use crate::tool::{first_words, is_inside, run, Cancel, Tool};
 use crate::units::complete;
@@ -32,6 +34,9 @@ pub struct Schematic {
     pub read_with: String,
     /// Every design file that decided the result, the root sheet first.
     pub files: Vec<PathBuf>,
+    /// The folders those files are in, also where links lead. No program from one
+    /// of them is to be run.
+    pub folders: Vec<PathBuf>,
     pub warnings: Vec<Warning>,
 }
 
@@ -52,8 +57,10 @@ pub fn load_schematic(
     if tree.designators.values().all(BTreeSet::is_empty) {
         return Err(ConvertError::Design(format!("{shown} has no parts")));
     }
+    let files = with_project(&root, tree.files.clone());
+    let folders = folders_of(&files);
     // Whoever chose the program may not have known every folder of the design.
-    if is_inside(&tool.path, &folders_of(&tree.files)) {
+    if is_inside(&tool.path, &folders) {
         return bad(format!(
             "{} is inside the design folder, so etchy will not run it",
             tool.path.display()
@@ -102,7 +109,7 @@ pub fn load_schematic(
         ));
     }
     // The folder is new, so a file that is there was written by this run.
-    let Ok(xml) = fs::read(&output) else {
+    let Ok(xml) = read_up_to(&output, MAX_NETLIST_BYTES as u64 + 1) else {
         let said = first_words(&out);
         return bad(format!(
             "{} {} reported success but wrote no netlist for {shown}: {said}",
@@ -151,13 +158,15 @@ pub fn load_schematic(
         circuit,
         label: shown.to_string(),
         read_with: format!("{} {}", tool.name, tool.version),
-        files: with_project(&root, tree.files.clone()),
+        files,
+        folders,
         warnings,
     })
 }
 
 /// A schematic's files with its project file, if there is one.
 fn with_project(root: &Path, mut files: Vec<PathBuf>) -> Vec<PathBuf> {
+    // The sheets were read through the same check of this path.
     files.extend(Some(root.with_extension("kicad_pro")).filter(|p| p.is_file()));
     files
 }
@@ -180,12 +189,12 @@ fn folders_of(files: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The folders of a schematic and all its sheets. No program in one of them, or
-/// below, is to be run. If the design can't be read, only its own folder is known.
-pub fn design_folders(path: &Path) -> Vec<PathBuf> {
-    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
-    let mut files = design_files(path).unwrap_or_default();
-    files.push(full);
-    folders_of(&files)
+/// below, is to be run. If the design can't be read its folders are not known, and
+/// then no program may be run at all.
+pub fn design_folders(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
+    let mut files = design_files(path)?;
+    files.push(tidy(path)?);
+    Ok(folders_of(&files))
 }
 
 /// Whether a path is named like a schematic that etchy can open.
@@ -278,20 +287,48 @@ struct Copied {
     names: Vec<(String, String)>,
 }
 
-/// Copies the sheets, the project file and the libraries beside it, keeping them
+/// The project file without the settings that name other files. A netlist needs
+/// none of them, and KiCad might open what they name.
+fn without_paths(project: &[u8]) -> Result<Vec<u8>, ConvertError> {
+    fn clear(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for name in [
+                    "page_layout_descr_file",
+                    "legacy_lib_dir",
+                    "legacy_lib_list",
+                    "workbook_filename",
+                ] {
+                    map.remove(name);
+                }
+                // The user's own names, whatever they are, are text and not files.
+                map.iter_mut()
+                    .filter(|(name, _)| *name != "text_variables")
+                    .for_each(|(_, value)| clear(value));
+            }
+            serde_json::Value::Array(list) => list.iter_mut().for_each(clear),
+            _ => {}
+        }
+    }
+    let read = serde_json::from_slice(project);
+    let mut json = read.map_err(|e| ConvertError::Design(format!("the project file: {e}")))?;
+    clear(&mut json);
+    Ok(json.to_string().into_bytes())
+}
+
+fn read_up_to(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(most).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Copies the sheets and the project file, but not the library tables: every sheet
+/// holds the symbols it uses, and KiCad 10 opens paths that a table names. Keeps them
 /// in the same places relative to each other.
 fn copy_design(root: &Path, sheets: &[PathBuf], to: &Path) -> Result<Copied, ConvertError> {
     let folder = root.parent().unwrap_or(Path::new(""));
-    let mut files: BTreeSet<PathBuf> = sheets.iter().cloned().collect();
-    files.extend(Some(root.with_extension("kicad_pro")).filter(|p| p.is_file()));
-    for entry in fs::read_dir(folder).map_err(|e| ConvertError::file(folder, e))? {
-        let path = entry.map_err(|e| ConvertError::file(folder, e))?.path();
-        let library = has_extension(&path, "kicad_sym")
-            || path.file_name() == Some(OsStr::new("sym-lib-table"));
-        if library && path.is_file() {
-            files.insert(path);
-        }
-    }
+    let project = root.with_extension("kicad_pro");
+    let files: BTreeSet<PathBuf> = with_project(root, sheets.to_vec()).into_iter().collect();
 
     // The deepest folder that holds everything.
     let mut top = folder;
@@ -304,6 +341,7 @@ fn copy_design(root: &Path, sheets: &[PathBuf], to: &Path) -> Result<Copied, Con
         };
         top = above;
     }
+    let mut opener = Opener::new(root);
     let place = |file: &Path| to.join(file.strip_prefix(top).unwrap_or(file));
     for file in &files {
         let copy = place(file);
@@ -312,7 +350,10 @@ fn copy_design(root: &Path, sheets: &[PathBuf], to: &Path) -> Result<Copied, Con
         }
         // Not `fs::copy`, which would keep a read-only mark and could stop the
         // temporary folder from being removed.
-        let bytes = fs::read(file).map_err(|e| ConvertError::file(file, e))?;
+        let mut bytes = opener.read(file)?;
+        if *file == project {
+            bytes = without_paths(&bytes)?;
+        }
         fs::write(&copy, bytes).map_err(|e| ConvertError::file(&copy, e))?;
     }
 
