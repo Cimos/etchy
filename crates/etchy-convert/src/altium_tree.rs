@@ -165,6 +165,13 @@ pub(crate) fn read_tree(path: &Path) -> Result<(Tree, NewIds), ConvertError> {
                 file.display()
             ));
         }
+        if let Some(what) = sheet.bus_in_harness() {
+            return bad(format!(
+                "{} has {what}. altium_monkey does not connect the nets of a bus through a \
+                 harness, so changes to them could be missed. etchy can't compare this design",
+                file.display()
+            ));
+        }
         sheets.push(sheet);
     }
     let annotation = root.with_extension("Annotation");

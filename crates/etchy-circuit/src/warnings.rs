@@ -25,6 +25,8 @@ pub enum WarningKind {
     TextVariables,
     /// Several symbols have the id that should tell them apart.
     RepeatedId,
+    /// A sheet entry or a port has nothing to connect to on the other sheet.
+    LeadsNowhere,
     /// Something is in the design that is not in the comparison.
     NotCompared,
     /// The file is a sheet of a larger schematic.
@@ -84,6 +86,7 @@ pub fn grouped(warnings: &[Warning]) -> Vec<String> {
             WarningKind::RepeatedId => {
                 "ids are used by several symbols, which are matched by their number instead"
             }
+            WarningKind::LeadsNowhere => "sheet entries or ports lead nowhere",
             WarningKind::NotCompared => "parts or units are not fully compared",
             WarningKind::PartOfLargerSchematic => "files belong to a larger schematic",
             WarningKind::ToolMessage => "messages from the design tool",

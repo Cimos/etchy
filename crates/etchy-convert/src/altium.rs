@@ -211,6 +211,9 @@ fn read_with_limits(
     answer.finish()
 }
 
+/// For a parameter without a name.
+const NO_NAME: &str = "(no name)";
+
 /// The name for a parameter among etchy's own fields. `Comment` is what Altium shows
 /// as the value of a part. One that has the name of a field of etchy's gets an ending,
 /// as with KiCad.
@@ -218,12 +221,18 @@ pub(crate) fn parameter_field(name: &str) -> String {
     if name == "Comment" {
         return FIELD_VALUE.into();
     }
+    if name.is_empty() {
+        return NO_NAME.into();
+    }
     let mut base = name;
     while let Some(shorter) = base.strip_suffix(" (field)") {
         base = shorter;
     }
-    const OWN: [&str; 12] = [
+    const OWN: [&str; 15] = [
         "units",
+        "value follows",
+        "annotation entry",
+        NO_NAME,
         FIELD_VALUE,
         FIELD_FOOTPRINT,
         FIELD_FITTED,

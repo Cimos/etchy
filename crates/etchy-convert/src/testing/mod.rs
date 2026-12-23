@@ -14,6 +14,10 @@ pub fn sheet(records: &[String]) -> Vec<u8> {
 }
 
 pub fn sheet_that_states(records: &[String], stated: usize) -> Vec<u8> {
+    file(&[(MAIN, stream(records, stated))])
+}
+
+fn stream(records: &[String], stated: usize) -> Vec<u8> {
     let header = "HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0";
     let mut stream = Vec::new();
     let first = format!("{header}|Weight={stated}");
@@ -22,7 +26,7 @@ pub fn sheet_that_states(records: &[String], stated: usize) -> Vec<u8> {
         stream.extend((bytes.len() as u32).to_le_bytes());
         stream.extend(bytes);
     }
-    file(&[(MAIN, stream)])
+    stream
 }
 
 pub fn file(streams: &[(&str, Vec<u8>)]) -> Vec<u8> {
@@ -136,4 +140,22 @@ pub fn fake_python(folder: &Path, version: &str, tweak: &str) -> PathBuf {
     let text = format!("Metadata-Version: 2.1\nName: altium-monkey\nVersion: {version}\n");
     fs::write(about.join("METADATA"), text).unwrap();
     python
+}
+
+/// What etchy's script says when it is asked for the version.
+pub fn run_script(tool: &crate::Tool, forbidden: &[PathBuf]) -> String {
+    let script = include_str!("../altium_read.py");
+    let mut command = Command::new(&tool.path);
+    command.args(["-I", "-S", "-c", script, "version"]);
+    let out = command.args(forbidden).output().unwrap();
+    String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+}
+
+/// A sheet with a harness connector that has this entry.
+pub fn with_harness(drawing: &Drawing, entry: &str) -> Vec<u8> {
+    let entry = format!("RECORD=216|OwnerIndexAdditionalList=T|Name={entry}");
+    let connector = "RECORD=215|Location.X=900|Location.Y=900|XSize=60|YSize=60".to_string();
+    let main = stream(&drawing.0, drawing.0.len());
+    let later = stream(&[connector, entry], 2);
+    file(&[(MAIN, main), ("Additional", later)])
 }

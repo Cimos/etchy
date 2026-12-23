@@ -23,6 +23,7 @@ class AltiumDesign:
     @classmethod
     def from_prjpcb(cls, path):
         design = cls()
+        design.path = path.replace("\\", "/").rsplit("/", 1)[1]
         design.folder = path.replace("\\", "/").rsplit("/", 1)[0] + "/"
         design.text = open(path, encoding="utf-8-sig").read()
         design.files = re.findall(r"DocumentPath=(.*)", design.text)

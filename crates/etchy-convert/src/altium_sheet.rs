@@ -32,29 +32,36 @@ const KINDS: [u16; 46] = [
 /// Those that the later stream can have: harnesses, notes and areas.
 const LATER_KINDS: [u16; 8] = [209, 211, 215, 216, 217, 218, 225, 226];
 
-/// What Altium also writes in UTF-8. Never the kind of a record or what it belongs to.
-const TEXT_KEYS: [&str; 20] = [
-    "AUTHOR",
-    "COMPONENTDESCRIPTION",
-    "DATABASETABLENAME",
-    "DEFAULTVALUE",
-    "DESCRIPTION",
-    "DESIGNATOR",
-    "DESIGNITEMID",
-    "FILENAME",
-    "HARNESSTYPE",
-    "LIBRARYPATH",
-    "LIBREFERENCE",
-    "MODELNAME",
-    "NAME",
-    "SOURCELIBRARYNAME",
-    "SWAPIDPART",
-    "SWAPIDPIN",
-    "TARGETFILENAME",
-    "TEMPLATEFILENAME",
-    "TEXT",
-    "URL",
+/// What etchy reads as a plain number or word. Altium never writes these in UTF-8, and
+/// another program could take that copy for the real one.
+const PLAIN_KEYS: [&str; 18] = [
+    "COLLAPSED",
+    "COMPONENTKIND",
+    "CORNER",
+    "CURRENTPARTID",
+    "DESIMPCOUNT",
+    "DISPLAYMODE",
+    "DISTANCEFROMTOP",
+    "ELECTRICAL",
+    "INDEXINSHEET",
+    "ISCURRENT",
+    "LOCATION",
+    "OWNER",
+    "PARTCOUNT",
+    "PINCONGLOMERATE",
+    "PINLENGTH",
+    "RECORD",
+    "UNIQUEID",
+    "WEIGHT",
 ];
+
+/// Whether this can only be plain: one of those, or the place of a point as in `X12`.
+fn is_plain_key(key: &str) -> bool {
+    let point = key.strip_prefix(['X', 'Y']).unwrap_or_default();
+    let point = point.trim_end_matches("_FRAC").trim_end_matches("SIZE");
+    let is_point = key.starts_with(['X', 'Y']) && point.bytes().all(|b| b.is_ascii_digit());
+    is_point || PLAIN_KEYS.iter().any(|plain| key.starts_with(plain))
+}
 
 /// Parts of the names of what can say a file, a library or a place to get one from. It
 /// is all left out of the copy: no net depends on it.
@@ -110,6 +117,10 @@ pub(crate) struct Sheet {
     /// Every unique id in the file.
     pub ids: BTreeSet<String>,
     pub wires: Vec<Vec<Point>>,
+    pub buses: Vec<Vec<Point>>,
+    /// The names of the ports.
+    pub ports: BTreeSet<String>,
+    pub harnesses: Vec<Harness>,
     /// Areas whose contents Altium leaves out, as two corners.
     pub masks: Vec<(Point, Point)>,
     /// The bytes of all records.
@@ -136,6 +147,14 @@ enum Is {
     SubFile(usize),
 }
 
+/// A harness connector: a box with entries where single nets go in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Harness {
+    low: Point,
+    high: Point,
+    pub entries: Vec<String>,
+}
+
 /// One symbol on a sheet. A part can have several.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Symbol {
@@ -150,12 +169,17 @@ pub(crate) struct Symbol {
     pub fields: BTreeMap<&'static str, String>,
     /// The parameters in the order of the file. A name can be there twice.
     pub parameters: Vec<(String, String)>,
+    /// The pads of the current footprint by pin, where they are called otherwise.
+    pub pads: BTreeMap<String, String>,
     pub pins: Vec<SymbolPin>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct SymbolPin {
+    /// Without blanks at the ends. altium_monkey leaves them out too.
     pub number: String,
+    /// As it is in the file.
+    pub written: String,
     pub name: String,
     pub electrical: &'static str,
     /// Where a wire connects.
@@ -169,6 +193,7 @@ pub(crate) struct SymbolPin {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SubSheet {
     pub id: String,
+    pub location: Point,
     pub name: String,
     pub file: String,
     /// The names of its entries, where nets go in and out.
@@ -240,7 +265,7 @@ impl<'a> Record<'a> {
                 return Err("a record has a name that Altium does not write".into());
             }
             if let Some(plain) = plain {
-                if !TEXT_KEYS.contains(&plain) || std::str::from_utf8(value).is_err() {
+                if is_plain_key(plain) || std::str::from_utf8(value).is_err() {
                     return Err(format!("a record has {name}, which Altium does not write"));
                 }
             }
@@ -388,9 +413,22 @@ pub(crate) fn read_sheet(bytes: &[u8]) -> Result<Sheet, String> {
             .collect::<Result<Vec<_>, _>>()?;
         sheet.take(&records, &ranges, &mut places)?;
         for (name, stream) in &streams[1..] {
-            for range in counted(stream, name)? {
+            // The harness connector that each of its records is.
+            let mut harnesses: HashMap<i64, usize> = HashMap::new();
+            for (n, range) in (0..).zip(counted(stream, name)?) {
                 let record = Record::new(&stream[range])?;
                 let kind = record.kind()?;
+                if kind == 215 {
+                    harnesses.insert(n, sheet.harnesses.len());
+                    sheet.harnesses.push(Harness::new(&record)?);
+                } else if kind == 216 {
+                    let owner = harnesses.get(&record.number("OWNERINDEX")?);
+                    let Some(owner) = owner else {
+                        return Err("it has an entry that belongs to no harness connector".into());
+                    };
+                    let own = &mut sheet.harnesses[*owner];
+                    own.entries.push(record.text("NAME"));
+                }
                 if !LATER_KINDS.contains(&kind) {
                     return Err(format!("it has a record of kind {kind} in its {name}"));
                 }
@@ -440,6 +478,7 @@ impl Sheet {
                     places.push(place(Is::Sub(self.subs.len())));
                     self.subs.push(SubSheet {
                         id: record.text("UNIQUEID"),
+                        location: record.place("LOCATION.X", "LOCATION.Y")?,
                         ..SubSheet::default()
                     });
                 }
@@ -448,8 +487,9 @@ impl Sheet {
                 }
                 18 => {
                     self.labels.insert(record.text("NAME"));
+                    self.ports.insert(record.text("NAME"));
                 }
-                27 => {
+                26 | 27 => {
                     let count = record.number("LOCATIONCOUNT")?;
                     // Every point has a name in the record, or is at 0.
                     if count < 0 || count as usize > ranges[n].len() {
@@ -458,7 +498,10 @@ impl Sheet {
                     let points = (1..=count)
                         .map(|p| record.place(&format!("X{p}"), &format!("Y{p}")))
                         .collect::<Result<_, _>>()?;
-                    self.wires.push(points);
+                    match kinds[n] {
+                        26 => self.buses.push(points),
+                        _ => self.wires.push(points),
+                    }
                 }
                 211 if !record.is_on("COLLAPSED") => {
                     let a = record.place("LOCATION.X", "LOCATION.Y")?;
@@ -479,6 +522,24 @@ impl Sheet {
             }
         }
         let mut pins: HashMap<usize, (usize, usize)> = HashMap::new();
+        // The footprint that each list of pads is for: its part, and whether it is the
+        // current one.
+        let mut maps: HashMap<usize, (usize, bool)> = HashMap::new();
+        for (n, record) in records.iter().enumerate() {
+            if kinds[n] == 45 {
+                if let Some(symbol) = lists.get(&owner(record)?) {
+                    let is_footprint = record.text("MODELTYPE").eq_ignore_ascii_case("PCBLIB");
+                    maps.insert(n, (*symbol, is_footprint && record.is_on("ISCURRENT")));
+                }
+            }
+        }
+        for (n, record) in records.iter().enumerate() {
+            if kinds[n] == 46 {
+                if let Some(map) = maps.get(&owner(record)?).copied() {
+                    maps.insert(n, map);
+                }
+            }
+        }
         for (n, record) in records.iter().enumerate() {
             let place = |is| Place {
                 record: ranges[n].clone(),
@@ -538,13 +599,26 @@ impl Sheet {
                     places.push(place(Is::SubFile(*sub)));
                 }
                 45 => {
-                    let symbol = lists.get(&owner(record)?);
-                    let is_footprint = record.text("MODELTYPE").eq_ignore_ascii_case("PCBLIB");
-                    if let (Some(symbol), true) = (symbol, is_footprint) {
+                    if let Some((symbol, true)) = maps.get(&n) {
+                        let name = record.text("MODELNAME");
                         let own = &mut self.symbols[*symbol];
-                        if record.is_on("ISCURRENT") {
-                            let name = record.text("MODELNAME");
-                            own.fields.insert(etchy_circuit::FIELD_FOOTPRINT, name);
+                        own.fields.insert(etchy_circuit::FIELD_FOOTPRINT, name);
+                    }
+                }
+                47 => {
+                    let Some((symbol, current)) = maps.get(&owner(record)?) else {
+                        return Err("it has a list of pads that belongs to no footprint".into());
+                    };
+                    if *current {
+                        let own = &mut self.symbols[*symbol].pads;
+                        let pads = own.entry(record.text("DESINTF")).or_default();
+                        for pad in 0.. {
+                            let key = format!("DESIMP{pad}");
+                            if !record.has(&key) {
+                                break;
+                            }
+                            *pads += if pads.is_empty() { "" } else { ", " };
+                            *pads += &record.text(&key);
                         }
                     }
                 }
@@ -561,8 +635,31 @@ impl Sheet {
                 }
             }
         }
+        for symbol in &mut self.symbols {
+            // A pad with the number of its pin is what there is without a list.
+            symbol.pads.retain(|pin, pads| pin != pads);
+        }
         places.sort_by_key(|p| p.record.start);
         Ok(())
+    }
+
+    /// A harness entry for a whole bus, or a harness connector with a bus at it.
+    /// altium_monkey does not connect those, and says nothing.
+    pub fn bus_in_harness(&self) -> Option<String> {
+        for harness in &self.harnesses {
+            if let Some(entry) = harness.entries.iter().find(|e| e.contains(['[', ']'])) {
+                return Some(format!("the harness entry {entry}"));
+            }
+            let touches = |bus: &Vec<Point>| {
+                bus.windows(2).any(|w| harness.meets(w[0], w[1]))
+                    || bus.iter().any(|p| harness.meets(*p, *p))
+            };
+            if self.buses.iter().any(touches) {
+                let entries = harness.entries.join(", ");
+                return Some(format!("a bus at the harness connector with {entries}"));
+            }
+        }
+        None
     }
 
     /// Whether Altium leaves out what is at this place.
@@ -785,6 +882,28 @@ pub(crate) struct CopyNames<'a> {
     pub file: &'a dyn Fn(usize) -> String,
 }
 
+impl Harness {
+    fn new(record: &Record<'_>) -> Result<Self, String> {
+        let (x, y) = record.place("LOCATION.X", "LOCATION.Y")?;
+        let (width, height) = record.place("XSIZE", "YSIZE")?;
+        // The place is the top left corner.
+        Ok(Self {
+            low: (x, y - height),
+            high: (x + width, y),
+            entries: Vec::new(),
+        })
+    }
+
+    /// Whether a line is at the box or in it. For a slanted one that is only near it, the
+    /// answer can be yes as well.
+    fn meets(&self, a: Point, b: Point) -> bool {
+        a.0.max(b.0) >= self.low.0
+            && a.0.min(b.0) <= self.high.0
+            && a.1.max(b.1) >= self.low.1
+            && a.1.min(b.1) <= self.high.1
+    }
+}
+
 impl Symbol {
     fn new(record: &Record<'_>) -> Result<Self, String> {
         let unit = record.number("CURRENTPARTID")?;
@@ -838,8 +957,10 @@ impl SymbolPin {
         // What Altium calls this key is not documented, so any that says so counts.
         let named = record.0.keys().find(|k| k.contains("HIDDENNET"));
         let hidden_net = named.map(|key| record.text(key.trim_start_matches("%UTF8%")));
+        let written = record.text("DESIGNATOR");
         Ok(Self {
-            number: record.text("DESIGNATOR"),
+            number: written.trim().into(),
+            written,
             name: record.text("NAME"),
             electrical,
             end,
@@ -987,6 +1108,76 @@ mod tests {
     }
 
     #[test]
+    fn text_of_any_kind_can_be_in_utf_8() {
+        let mut d = Drawing::new();
+        d.add("RECORD=4|%UTF8%Later=\u{3a9}|%UTF8%SheetName=x|%UTF8%XText=y|%UTF8%FileName=z.x");
+        let copy = read(&d);
+        assert!(copy.has_text("%UTF8%Later"));
+    }
+
+    #[test]
+    fn a_bus_in_a_harness_is_seen() {
+        let with = |entry: &str, bus: &str| {
+            let mut main = vec!["RECORD=31"];
+            main.extend(Some(bus).filter(|b| !b.is_empty()));
+            let entry = format!("RECORD=216|OwnerIndexAdditionalList=T|Name={entry}");
+            let bytes = file(&[
+                (MAIN, stream(&main)),
+                (
+                    MORE,
+                    stream(&[
+                        "RECORD=215|Location.X=200|Location.Y=300|XSize=60|YSize=60",
+                        &entry,
+                    ]),
+                ),
+            ]);
+            read_sheet(&bytes).unwrap().bus_in_harness()
+        };
+        let bus = |x: i32, y: i32| format!("RECORD=26|LocationCount=2|X1=100|Y1={y}|X2={x}|Y2={y}");
+        assert!(with("D[0..1]", "").unwrap().contains("entry D[0..1]"));
+        assert!(with("D", &bus(200, 280)).unwrap().contains("a bus at"));
+        assert!(with("D", &bus(400, 250)).is_some());
+        assert_eq!(with("D", ""), None);
+        assert_eq!(with("D", &bus(190, 280)), None);
+        assert_eq!(with("D", &bus(400, 310)), None);
+        let e = error(&file(&[
+            (MAIN, stream(&["RECORD=31"])),
+            (MORE, stream(&["RECORD=216|OwnerIndex=0|Name=X"])),
+        ]));
+        assert!(e.contains("no harness connector"), "{e}");
+    }
+
+    #[test]
+    fn the_pads_of_the_current_footprint_are_read() {
+        let mut d = Drawing::new();
+        let list = d.part("R1", "A", "1", (0, 0)) + 5;
+        assert!(d.0[list].starts_with("RECORD=44"));
+        let mut add = |current: &str, pads: &[&str]| {
+            let model =
+                format!("RECORD=45|OwnerIndex={list}|ModelName=X|ModelType=PCBLIB{current}");
+            let model = d.add(model);
+            let map = d.add(format!("RECORD=46|OwnerIndex={model}"));
+            for pads in pads {
+                d.add(format!("RECORD=47|OwnerIndex={map}|{pads}"));
+            }
+        };
+        add(
+            "|IsCurrent=T",
+            &[
+                "DesIntf=1|DesImpCount=1|DesImp0=2",
+                "DesIntf=2|DesImpCount=2|DesImp0=1|DesImp1=3",
+                "DesIntf=3|DesImpCount=1|DesImp0=3",
+            ],
+        );
+        add("", &["DesIntf=1|DesImpCount=1|DesImp0=9"]);
+        let pads = &read(&d).symbols[0].pads;
+        let pad = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(*pads, [pad("1", "2"), pad("2", "1, 3")].into());
+        d.add("RECORD=47|OwnerIndex=0|DesIntf=1|DesImp0=1");
+        assert!(error(&d.bytes()).contains("belongs to no footprint"));
+    }
+
+    #[test]
     fn hidden_pins_are_seen() {
         let mut d = Drawing::new();
         let at = d.part("U1", "AAA", "74HC00", (0, 0));
@@ -1030,6 +1221,8 @@ mod tests {
             "RECORD=33|%UTF8%RECORD=4",
             "RECORD=4|%UTF8%OwnerIndex=1",
             "RECORD=4|%UTF8%LocationCount=1",
+            "RECORD=4|%UTF8%X1=1",
+            "RECORD=4|%UTF8%Location.X=1",
         ] {
             assert!(
                 with(record).contains("which Altium does not write"),
@@ -1119,7 +1312,7 @@ mod tests {
             file: &own,
         };
         for kind in KINDS {
-            if [2, 16, 33].contains(&kind) {
+            if [2, 16, 33, 47].contains(&kind) {
                 continue; // These need an owner.
             }
             for key in [

@@ -210,36 +210,72 @@ fn on_the_way(path: &Path, mut found: impl FnMut(&Path) -> bool) -> bool {
 /// What a file or folder is, whatever it is called: its text can differ in case, be a
 /// short name or have a prefix, and still be the same one.
 #[cfg(unix)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
-    let found = fs::metadata(path).ok()?;
-    use std::os::unix::fs::MetadataExt;
-    Some((found.dev(), found.ino()))
-}
-
+type Identity = (u64, u64);
 /// Windows gives the one real name of a path, with its own case and in full.
 #[cfg(not(unix))]
-fn identity(path: &Path) -> Option<PathBuf> {
-    fs::canonicalize(path).ok()
+type Identity = PathBuf;
+
+/// `None` only if nothing is there. Any other problem is an error, which never counts as
+/// "not in a design".
+fn identity(path: &Path) -> std::io::Result<Option<Identity>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    #[cfg(unix)]
+    let found = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).map(|found| (found.dev(), found.ino()))
+    };
+    #[cfg(not(unix))]
+    let found = fs::canonicalize(path);
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-/// Whether two paths are one file or folder. One that is not there is nothing.
+/// Whether two paths are one file or folder, or could be.
 pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
-    identity(a).is_some_and(|a| Some(a) == identity(b))
+    match (identity(a), identity(b)) {
+        (Ok(a), Ok(b)) => a.is_some() && a == b,
+        _ => true,
+    }
 }
 
 /// Whether a path is in one of these folders or below it: where it is named, where it
 /// really is, or at any link between. Whoever can change a link on the way decides where
 /// it leads. This is the only rule for what belongs to a design, and it compares folders
-/// and not the text of paths.
+/// and not the text of paths. What can't be told is taken to be in a design.
 pub(crate) fn is_inside(path: &Path, folders: &[PathBuf]) -> bool {
+    is_inside_by(path, folders, identity)
+}
+
+fn is_inside_by(
+    path: &Path,
+    folders: &[PathBuf],
+    identity: impl Fn(&Path) -> std::io::Result<Option<Identity>>,
+) -> bool {
     let Ok(path) = std::path::absolute(path) else {
         return true;
     };
-    let folders: Vec<_> = folders.iter().filter_map(|f| identity(f)).collect();
+    let folders = folders.iter().map(|folder| identity(folder));
+    let Ok(folders) = folders.collect::<Result<Vec<_>, _>>() else {
+        return true;
+    };
+    let is_design = |place: &Path| match identity(place) {
+        Ok(None) => false,
+        Ok(place) => folders.contains(&place),
+        Err(_) => true,
+    };
     // Every folder above a place is a place on the way as well.
-    on_the_way(&path, |place| {
-        identity(place).is_some_and(|p| folders.contains(&p))
-    })
+    if on_the_way(&path, is_design) {
+        return true;
+    }
+    // A drive letter can stand for a folder, and then the folders above that are not on
+    // the way.
+    match fs::canonicalize(&path) {
+        Ok(real) => real.ancestors().any(is_design),
+        Err(_) => identity(&path).is_err(),
+    }
 }
 
 /// With links followed, so that one folder can't pass under two names.
@@ -507,6 +543,52 @@ fn collect(pipe: &Receiver<Vec<u8>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_can_not_be_told_counts_as_inside() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name);
+        for name in ["design", "tools"] {
+            fs::create_dir(at(name)).unwrap();
+        }
+        let refuse = |name: &'static str| {
+            move |path: &Path| match path.ends_with(name) {
+                true => Err(std::io::ErrorKind::PermissionDenied.into()),
+                false => identity(path),
+            }
+        };
+        let inside = |failing| is_inside_by(&at("tools/x"), &[at("design")], refuse(failing));
+        assert!(!inside("nothing"));
+        assert!(inside("design"), "the design's own folder");
+        assert!(inside("tools"), "a folder on the way");
+        // Only a folder that is not there is nothing.
+        assert!(!is_inside(&at("tools/x"), &[at("gone")]));
+        assert!(!is_same(&at("gone"), &at("gone")));
+        assert!(is_same(&at("tools"), &at("design/../tools")));
+    }
+
+    /// `subst` gives a folder a drive letter of its own.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_letter_for_a_folder_of_a_design_is_inside() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("design").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let subst = |args: &[&OsStr]| {
+            let done = Command::new("subst").args(args).status();
+            done.is_ok_and(|s| s.success())
+        };
+        let drive = ["Q:", "R:", "V:", "W:"]
+            .into_iter()
+            .find(|d| !Path::new(&format!(r"{d}\")).exists() && subst(&[d.as_ref(), bin.as_ref()]))
+            .expect("a free drive letter");
+        let found = is_inside(
+            Path::new(&format!(r"{drive}\x.exe")),
+            &[t.path().join("design")],
+        );
+        subst(&[drive.as_ref(), "/D".as_ref()]);
+        assert!(found);
+    }
 
     /// On Windows and macOS `DESIGN` is `design`. Elsewhere it is another folder, and
     /// there is nothing to test.

@@ -204,11 +204,11 @@ What etchy checks, because altium_monkey reports success without them:
   one is not in the answer. altium_monkey leaves out a sheet that it can't read, a second
   top sheet of a project with sheet symbols, and everything after the number of records
   that a file states.
-- **Plain connections.** Pins that touch, or are joined by wires that meet at an end, have
-  to be on one net in the answer.
+- **Plain connections.** Which kinds of connection etchy checks is in the table below.
 - **Fields and variants come from the files.** For each unit of a part, etchy takes the
-  parameters, footprint and symbol from the sheet, and what a variant changes from the
-  project file. Where altium_monkey has the same text, the two have to agree.
+  parameters, footprint, its map of pins to pads and the symbol from the sheet, and what a
+  variant changes from the project file. Where altium_monkey has the same text, the two
+  have to agree, apart from blanks at the ends, which it leaves out.
 - **Text made from other text,** such as `=Value`, is filled in if it is a single name that
   can mean only one thing: a parameter of the part, or one that all sheets, sheet symbols
   and the project above it agree on. Otherwise it is compared as written with all that it
@@ -217,6 +217,28 @@ What etchy checks, because altium_monkey reports success without them:
   `NetR3_1` as made up only if R3.1 is on the net and no label or port says so.
 - **Several nets of one name** that are not connected are all kept, and shown with their
   sheets.
+- **The project's own numbers for parts in channels** come from the `.Annotation` file. An
+  entry that has no effect in altium_monkey, or that does not clearly say which part it is
+  for, gives a warning and is compared as text on the parts it could be for. The number on
+  the board can then be another one than etchy shows.
+
+Who answers for each kind of connection:
+
+| Connection | etchy |
+|---|---|
+| Pins that touch, and wires that meet at an end or in a T | checks that they are one net |
+| A junction dot where two wires cross | relies on altium_monkey |
+| Net labels, power ports and off-sheet connectors | relies on altium_monkey; a name that is on no net in the answer gives a warning; one that starts with `=` is refused |
+| Ports and sheet entries | relies on altium_monkey; one that leads nowhere gives a warning, and an error if the files have both sides |
+| Buses, also through sheet entries | relies on altium_monkey |
+| Single nets in a signal harness, also a harness in a harness | relies on altium_monkey |
+| A bus in a signal harness | refuses: altium_monkey leaves it unconnected and says nothing |
+| `Repeat(...)` sheet entries, one net of a bus for each channel | refuses, for the same reason |
+| A hidden pin joined to a net by name | refuses if the file says the net and altium_monkey does not have it there; if the file does not say it, a warning |
+| Pins that are not connected | checks that every pin is in the answer |
+
+"Relies" means that a mistake of altium_monkey is not seen. Each of these was tried on small
+designs made for it, and the example projects use most of them.
 
 On the six example projects of altium_monkey 2026.11.26 that come with a board, all
 2,848 pins are on the net that the board has, apart from two nets that one schematic joins
@@ -231,6 +253,8 @@ here too, and:
   templates, pictures and drawn text are left out, and the copy is read again to see that
   this is so. The `.Annotation` file of a project, which numbers parts in channels, goes
   along in the same way.
+- **What belongs to a design is told by the folder itself** and not by how its path is
+  written, at every link on the way. What can't be told counts as belonging to it.
 - **What etchy does not know, it refuses:** a record of an unknown kind, or one written in
   another way than Altium writes it. The same goes for a project file with an odd character
   in a line, where another program could see a new line and so a sheet that etchy does not.
@@ -245,31 +269,29 @@ here too, and:
   package does.
 - Reading stops at 5,000 sheets, 100,000 parts or 60 MB of records, with every sheet
   counted each time it is used. altium_monkey can take a few gigabytes of memory near that
-  limit, and is stopped after two minutes.
+  limit. It is stopped after two minutes, or later for a large project, up to 15 minutes.
 
 These give an error, because altium_monkey 2026.11.26 gets them wrong or can't say, and a
 change could be missed:
 
-- A sheet entry such as `Repeat(IN)`, which gives each channel its own net of a bus. It is
-  left unconnected without a word. Channels without such entries work.
-- A hidden pin that Altium joins to a net by name. If the file does not say which net, a
-  warning names the pin instead.
+- A sheet entry such as `Repeat(IN)`, which gives each channel its own net of a bus.
+  Channels without such entries work.
+- A bus at a harness connector, or a harness entry with a range such as `D[0..7]`.
+- A hidden pin that Altium joins to a net by name.
 - A net label or port that starts with `=`.
-- A sheet symbol whose sheet is not in the project, and anything that altium_monkey itself
-  calls an error, such as a sheet entry without a port.
+- A sheet symbol whose sheet is not in the project, and anything else that altium_monkey
+  itself calls an error.
 
 What etchy can't catch:
 
-- **A wrong net that is not a plain wire:** a connection that altium_monkey adds, or one it
-  loses at a junction in the middle of two wires, a label, port, bus, harness or sheet
-  entry. Comparing with the board is planned as a check on this. A label that is on no net
-  in the answer gives a warning.
+- **What the table above leaves to altium_monkey,** and any connection that it adds.
+  Comparing with the board is planned as a check on this.
 - **How Altium itself reads the file.** etchy has not been compared with Altium.
 
 What is not compared:
 
-- Parts under a compile mask and graphical symbols, which are in no netlist. A warning names
-  each. A mask that is folded up does nothing.
+- Parts and sheet symbols under a compile mask, and graphical symbols, which are in no
+  netlist. A warning names each. A mask that is folded up does nothing.
 - Net classes, differential pairs and other directives, no-ERC marks, parameters of pins,
   footprints other than the current one, and names that the `.Annotation` file gives nets.
 - What a variant says of a part that is gone, and what an alternate part is: its entry in

@@ -301,6 +301,20 @@ fn channels_annotations_and_second_top_sheets() {
     let repeated = edit(&tool, &project, "parent.SchDoc", channels);
     assert_eq!(load(&tool, &repeated).circuit.parts().len(), 2 + 2 * 4);
 
+    // A port without an entry, and an entry without a port, are what an unfinished design
+    // has. Which ones they are is in the warnings, and the nets show what came off.
+    let rename = "next(p for p in d.ports if p.name == 'OUT').name = 'SPARE'";
+    let open = load(&tool, &edit(&tool, &project, "child.SchDoc", rename));
+    let texts: Vec<&str> = open.warnings.iter().map(|w| w.text.as_str()).collect();
+    for part in [
+        "sheet entry OUT has no port",
+        "port SPARE has no sheet entry",
+    ] {
+        assert!(texts.iter().any(|t| t.contains(part)), "{texts:?}");
+    }
+    let report = compare_schematics(&load(&tool, &project), &open).unwrap();
+    assert!(report.summary().contains("NETS"), "{}", report.summary());
+
     // altium_monkey leaves out a second top sheet and says nothing.
     let listed =
         fs::read_to_string(&copy).unwrap() + "\n[Document99]\nDocumentPath=second.SchDoc\n";

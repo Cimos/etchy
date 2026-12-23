@@ -52,19 +52,33 @@ def places(path):
 
 
 def identity(path):
-    """What a file or folder is, whatever it is called. As os.path.samefile compares."""
+    """What a file or folder is, whatever it is called, as os.path.samefile compares. None
+    only if nothing is there. Any other problem is raised, and so refuses what was asked."""
     try:
         found = os.stat(path)
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     return (found.st_dev, found.st_ino) if found.st_ino else os.path.normcase(os.path.realpath(path))
+
+
+def above(path):
+    while True:
+        yield path
+        path, last = os.path.dirname(path), path
+        if path == last:
+            return
 
 
 def inside(path, folders):
     """Whether a path is in one of these folders, given by their identity: where it is
     named, where it really is, or at any link between. Whoever can change a link decides
-    where it leads. Every folder above a place is a place on the way as well."""
-    return any(identity(place) in folders for place in places(path))
+    where it leads. Every folder above a place is a place on the way as well, but not where
+    a drive letter stands for a folder, so those above the real path are looked at too."""
+    if not folders:
+        return False
+    if any(identity(place) in folders for place in places(path)):
+        return True
+    return any(identity(place) in folders for place in above(os.path.realpath(path)))
 
 
 def refuse(path, what):
@@ -323,7 +337,10 @@ def version():
 
 def main(command, *args):
     folders = args[2 if command == "read" else 0 :]
-    folders = {identity(f) for f in folders} - {None}
+    try:
+        folders = {identity(f) for f in folders} - {None}
+    except OSError as problem:
+        sys.exit(f"etchy can't tell what is in the folder of a design: {problem}")
     own = {identity(os.path.dirname(args[1]))} if command == "read" else set()
     add_packages(folders)
     keep_out(folders, own)

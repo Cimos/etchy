@@ -733,6 +733,361 @@ fn a_way_into_either_design_is_refused() {
     }
 }
 
+/// A design's folder that is there but can't be looked at could be anywhere.
+#[cfg(unix)]
+#[test]
+fn a_design_folder_that_can_not_be_told_refuses_everything() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = Bench::new();
+    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
+    fs::create_dir_all(b.at("locked/other")).unwrap();
+    let set = |mode| fs::set_permissions(b.at("locked"), fs::Permissions::from_mode(mode)).unwrap();
+    set(0o000);
+    // Nothing is locked for root.
+    let is_root = fs::metadata(b.at("locked/other")).is_ok();
+    let forbidden = [b.at("locked/other")];
+    let got = load_altium(&path, &b.tool, &forbidden, &Cancel::default());
+    let script = etchy_convert::testing::run_script(&b.tool, &forbidden);
+    set(0o755);
+    if !is_root {
+        assert!(got.is_err());
+        assert!(
+            script.contains("can't tell what is in the folder"),
+            "{script}"
+        );
+    }
+}
+
+fn nets(s: &Schematic) -> Vec<(String, Vec<String>)> {
+    let pins = |n: &etchy_circuit::Net| n.pins.iter().map(|p| p.to_string()).collect();
+    let nets = s.circuit.nets().values();
+    nets.map(|n| (n.name.clone(), pins(n))).collect()
+}
+
+#[test]
+fn a_map_of_pins_to_pads_is_listed() {
+    let b = Bench::new();
+    let with = |pads: &[&str]| {
+        let mut d = drawing();
+        // The footprint of R1 is the sixth record after its part.
+        let map = d.add("RECORD=46|OwnerIndex=7");
+        assert!(d.0[7].starts_with("RECORD=45"));
+        for pad in pads {
+            d.add(format!("RECORD=47|OwnerIndex={map}|{pad}"));
+        }
+        d
+    };
+    let plain = with(&["DesIntf=1|DesImpCount=1|DesImp0=1"]);
+    let text = b.compare(&with(&[]), &plain, ["", ""]);
+    assert!(text.starts_with("No changes."), "{text}");
+    let swapped = with(&[
+        "DesIntf=1|DesImpCount=1|DesImp0=2",
+        "DesIntf=2|DesImpCount=1|DesImp0=1",
+    ]);
+    let text = b.compare(&plain, &swapped, ["", ""]);
+    assert!(
+        text.contains("pin 1 pad") && text.contains("pin 2 pad"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_bus_in_a_harness_is_refused() {
+    use etchy_convert::testing::with_harness;
+    let b = Bench::new();
+    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
+    fs::write(b.at("design/main.SchDoc"), with_harness(&drawing(), "CLK")).unwrap();
+    assert!(b.try_load(&path).is_ok());
+    fs::write(
+        b.at("design/main.SchDoc"),
+        with_harness(&drawing(), "D[0..1]"),
+    )
+    .unwrap();
+    let e = b.try_load(&path).unwrap_err().to_string();
+    assert!(
+        e.contains("D[0..1]") && e.contains("could be missed"),
+        "{e}"
+    );
+}
+
+/// altium_monkey leaves out blanks at the ends of text.
+#[test]
+fn blanks_at_the_ends_are_compared_and_no_error() {
+    let b = Bench::answering(
+        "\n    for c in p['components']:\n        \
+         c['parameters'] = {k.strip(): v.strip() for k, v in c['parameters'].items()}\n        \
+         c['value'], c['footprint'], c['library_ref'] = [c[k].strip() for k in ('value', 'footprint', 'library_ref')]\n    \
+         for n in p['nets']:\n        \
+         for e in n['endpoints']: e['pin'] = e['pin'].strip()",
+    );
+    let with = |from: &str, to: &str| {
+        let mut d = drawing();
+        d.add("RECORD=41|OwnerIndex=1|Name=MPN|Text=X1");
+        d.add("RECORD=41|OwnerIndex=1|Name=|Text=nameless");
+        let changed = d.0.iter().filter(|r| r.contains(from)).count();
+        assert!(changed > 0, "{from}");
+        let first = d.0.iter_mut().find(|r| r.contains(from)).unwrap();
+        *first = first.replace(from, to);
+        d
+    };
+    let old = with("Text=X1", "Text=X1");
+    for (from, to, listed) in [
+        ("Text=X1", "Text=X1 ", "MPN"),
+        ("Text=X1", "Text= X1", "MPN"),
+        ("Name=MPN", "Name=MPN ", "MPN"),
+        ("ModelName=R0402", "ModelName=R0402 ", "footprint"),
+        ("LibReference=RES", "LibReference= RES", "symbol"),
+        (
+            "Name=P1|Designator=1",
+            "Name=P1|Designator=1 ",
+            "pin 1 is written",
+        ),
+        ("Text=nameless", "Text=changed", "(no name)"),
+    ] {
+        let text = b.compare(&old, &with(from, to), ["", ""]);
+        assert!(text.contains(listed), "{to}: {text}");
+        assert!(text.contains("0 net changes"), "{to}: {text}");
+    }
+}
+
+#[test]
+fn what_the_value_follows_is_listed() {
+    let b = Bench::new();
+    let with = |comment: &str, name: &str| {
+        let mut d = Drawing::new();
+        let at = d.part("R1", "RAAA", comment, (0, 0));
+        if !name.is_empty() {
+            d.add(format!("RECORD=41|OwnerIndex={at}|Name={name}|Text=47k"));
+        }
+        d
+    };
+    for (old, new, listed) in [
+        (
+            with("=Value", "Value"),
+            with("=Resistance", "Resistance"),
+            "Resistance",
+        ),
+        (with("47k", ""), with("=Value", "Value"), "Value"),
+        (with("=Value", "Value"), with("47k", ""), "Value"),
+        (with("47k", ""), with("47k", "Value"), "Value"),
+    ] {
+        let text = b.compare(&old, &new, ["", ""]);
+        assert!(
+            text.contains(listed) && text.contains("1 part change"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_without_a_port_is_a_warning() {
+    let mut top = Drawing::new();
+    let at = top.sub("U_IO", "SUBA", "io.SchDoc");
+    top.add(format!("RECORD=16|OwnerIndex={at}|Name=OPEN"));
+    top.add(format!("RECORD=16|OwnerIndex={at}|Name=BOTH"));
+    let mut io = drawing();
+    io.add("RECORD=18|Name=BOTH");
+    io.add("RECORD=18|Name=SPARE");
+    let sheets = [("top.SchDoc", &top), ("io.SchDoc", &io)];
+    let says = |code: &str, text: &str| {
+        Bench::answering(&format!(
+            "p['diagnostics'] = [{{'severity': 'error', 'code': '{code}', 'message': '{text} at 1mil,2mil'}}]"
+        ))
+    };
+    let entry = "sheet_entry_not_linked_to_port";
+    let port = "port_not_linked_to_sheet_symbol";
+    let open = says(entry, "Sheet-Entry OPEN not matched to Port").load(&sheets, "");
+    let found = |s: &Schematic| {
+        let mut all = s.warnings.iter();
+        all.find(|w| w.kind == WarningKind::LeadsNowhere)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(found(&open).name, "OPEN");
+    let spare = says(port, "Port SPARE not matched to Sheet Entry").load(&sheets, "");
+    assert_eq!(found(&spare).name, "SPARE");
+    // Where the files have both sides, altium_monkey has lost it.
+    for (code, text) in [
+        (entry, "Sheet-Entry BOTH not matched to Port"),
+        (port, "Port BOTH not matched to Sheet Entry"),
+    ] {
+        let e = says(code, text).error(&sheets, "");
+        assert!(e.contains("did not connect BOTH"), "{e}");
+    }
+    let e = says("other", "Sheet-Entry OPEN not matched to Port").error(&sheets, "");
+    assert!(e.contains("found errors"), "{e}");
+}
+
+/// The stand-in does not follow the file, which is a case of its own here.
+#[test]
+fn an_annotation_that_is_not_followed_is_listed() {
+    let look = "def before(self):\n    \
+        print(open(self.folder + self.path.replace('.PrjPcb', '.Annotation')).read().replace('\\n', ' ; '))\n\
+        AltiumDesign.before = before\n\
+        def tweak(self, p):\n    p['compile']['annotation']['status'] = 'loaded'\n\
+        AltiumDesign.tweak = tweak";
+    let b = Bench::with(look);
+    let mut top = Drawing::new();
+    top.sub("Repeat(CH,1,2)", "SUBA", "io.SchDoc");
+    top.sub("U_X", "SUBB", "x.SchDoc");
+    let mut x = Drawing::new();
+    x.part("Q1", "XAAA", "1k", (0, 0));
+    let load = |side: &str, uid: &str, logical: &str, physical: &str| {
+        let sheets = [
+            ("top.SchDoc", &top),
+            ("io.SchDoc", &drawing()),
+            ("x.SchDoc", &x),
+        ];
+        let path = b.project(side, &sheets, "");
+        let text = format!(
+            "[DesignatorManager]\nLogicalDesignator0={logical}\nUniqueID0={uid}\nPhysicalDesignator0={physical}\n"
+        );
+        fs::write(path.with_extension("Annotation"), text).unwrap();
+        b.try_load(&path).unwrap()
+    };
+    let changed = |a: &Schematic, b: &Schematic| compare_schematics(a, b).unwrap().summary();
+    let q1 = r"\SUBB\XAAA";
+    let number = load("old", "", "", "")
+        .circuit
+        .parts()
+        .keys()
+        .find(|k| k.starts_with('Q'))
+        .unwrap()
+        .clone();
+    // Every way to write the same path is understood, and one that is followed is quiet.
+    for uid in [
+        q1,
+        r"SUBB\XAAA",
+        r"\subb\xaaa",
+        r"\SUBB\XAAA@1",
+        r"\1SUBB\XAAA",
+    ] {
+        let s = load("old", uid, "Q1", &number);
+        let passed_on = s
+            .warnings
+            .iter()
+            .any(|w| w.text.contains("UniqueID0=\\AAA"));
+        assert!(passed_on, "{uid}: {:?}", s.warnings);
+        assert!(
+            !s.circuit.parts()[&number]
+                .fields
+                .contains_key("annotation entry"),
+            "{uid}"
+        );
+    }
+    // Not followed, or not clear: on the part, with a warning.
+    for (uid, logical, on) in [
+        (q1, "Q1", &number[..]),
+        (r"\XAAA", "Q1", &number),
+        (r"\OLD\XAAA", "Q1", &number),
+        (r"\NOTHING", "Q1", &number),
+        (r"\SUBA\RAAA", "R1", "R1"),
+        (r"\RAAA", "R1", "R1"),
+    ] {
+        let old = load("old", uid, logical, "N7");
+        assert!(
+            old.warnings
+                .iter()
+                .any(|w| w.text.contains(".Annotation") && w.text.contains(on)),
+            "{uid}"
+        );
+        let new = load("new", uid, logical, "N8");
+        let text = changed(&old, &new);
+        assert!(
+            text.contains("PhysicalDesignator=N8") && text.contains(on),
+            "{uid}: {text}"
+        );
+    }
+    // Of a part that is gone, nothing is said.
+    let s = load("old", r"\GONE", "R99", "N7");
+    assert!(
+        !s.warnings.iter().any(|w| w.text.contains("R99,")),
+        "{:?}",
+        s.warnings
+    );
+}
+
+#[test]
+fn a_sheet_symbol_under_a_mask_is_said() {
+    let mut top = Drawing::new();
+    top.sub("U_IO", "SUBA", "io.SchDoc");
+    top.add("RECORD=211|Location.X=-10|Location.Y=-10|Corner.X=200|Corner.Y=10");
+    top.part("T1", "TAAA", "1k", (500, 500));
+    let b = Bench::answering(
+        "g = p['compiled_schematic_graph']; g['page_occurrences'].pop(); \
+         g['component_occurrences'] = g['component_occurrences'][:1]; p['components'] = p['components'][:1]; \
+         p['nets'] = [n for n in p['nets'] if n['endpoints'][0]['designator'] == 'T1']",
+    );
+    let s = b.load(&[("top.SchDoc", &top), ("io.SchDoc", &drawing())], "");
+    assert_eq!(s.circuit.parts().len(), 1);
+    assert!(
+        s.warnings[0]
+            .text
+            .contains("under a compile mask where its sheet symbol is"),
+        "{:?}",
+        s.warnings
+    );
+}
+
+#[test]
+fn an_entry_for_several_parts_is_text() {
+    let b = Bench::new();
+    let mut top = Drawing::new();
+    top.sub("Repeat(CH,1,2)", "SUBA", "io.SchDoc");
+    let sheets = [("top.SchDoc", &top), ("io.SchDoc", &drawing())];
+    let with = |value: &str| {
+        let text = format!(
+            "[ProjectVariant1]\nDescription=Lite\nParamDesignator1=R1\n\
+             ParamVariation1=ParameterName=MPN|VariantValue={value}\n"
+        );
+        b.load(&sheets, &text)
+    };
+    let s = with("X");
+    assert!(
+        !s.warnings
+            .iter()
+            .any(|w| w.text.contains("not in the design")),
+        "{:?}",
+        s.warnings
+    );
+    assert!(
+        s.warnings[0].text.contains("several parts"),
+        "{:?}",
+        s.warnings
+    );
+    let text = compare_schematics(&s, &with("Y")).unwrap().summary();
+    assert!(text.contains("VariantValue=Y"), "{text}");
+}
+
+#[test]
+fn how_channels_are_named_is_passed_on() {
+    let b = Bench::with(
+        "def before(self):\n    \
+         assert 'ChannelDesignatorFormatString=$Component/$RoomName:x' in self.text, self.text\n\
+         AltiumDesign.before = before",
+    );
+    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
+    let text = fs::read_to_string(&path).unwrap();
+    let format = "[Design]\nChannelDesignatorFormatString=$Component/$RoomName:x\n";
+    fs::write(&path, text.replace("[Design]\n", format)).unwrap();
+    b.try_load(&path).unwrap();
+}
+
+/// Of several pins with odd numbers, each gets its own back.
+#[test]
+fn numbers_that_are_read_otherwise_stay_the_files_own() {
+    let b = Bench::answering(
+        "\n    for n in p['nets']:\n        \
+         for e in n['endpoints']: e['pin'] = e['pin'].replace(chr(0xb5), '?')",
+    );
+    let mut d = drawing();
+    for record in d.0.iter_mut().filter(|r| r.contains("Designator=1")) {
+        *record = record.replace("Designator=1", "%UTF8%Designator=\u{b5}|Designator=1");
+    }
+    let s = b.load(&[("main.SchDoc", &d)], "");
+    assert_eq!(nets(&s)[0].1, ["R1.\u{b5}"]);
+}
+
 #[test]
 fn a_project_with_odd_text_is_refused() {
     let b = Bench::new();
