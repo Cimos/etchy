@@ -1,0 +1,275 @@
+//! Comparing schematics from the command line, with a stand-in for KiCad.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
+use std::{env, fs};
+
+/// Held by each test. Linux won't start a program that is open for writing, and
+/// a program started by another test could hold a copy open for a moment.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Two revisions of a design with R1 on the net `A`, and a fake KiCad.
+struct Bench(tempfile::TempDir);
+
+impl Bench {
+    fn new() -> Self {
+        let bench = Self(tempfile::tempdir().unwrap());
+        for side in ["old", "new"] {
+            bench.write(
+                &format!("{side}/main.kicad_sch"),
+                r#"(kicad_sch (version 20250114) (generator_version "9.0") (uuid "x")
+                (symbol (lib_id "L:R") (unit 1) (uuid "id") (property "Reference" "R1")))"#,
+            );
+            bench.write(&format!("{side}/main.kicad_pro"), "{}");
+            bench.netlist(side, "1k", "A");
+        }
+        let kicad = bench.kicad();
+        fs::copy(env!("CARGO_BIN_EXE_fake-kicad-cli"), &kicad).unwrap();
+        // The netlist travels with the design under a name that etchy copies.
+        let plan = "version 10.0.5\ncopy-beside netlist.kicad_sym\n";
+        fs::write(kicad.with_extension("plan"), plan).unwrap();
+        bench
+    }
+
+    fn kicad(&self) -> PathBuf {
+        let name = format!("kicad-cli{}", env::consts::EXE_SUFFIX);
+        fs::create_dir_all(self.path("bin")).unwrap();
+        self.path("bin").join(name)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn netlist(&self, side: &str, value: &str, net: &str) {
+        let text = format!(
+            r#"<export version="E"><design><tool>Eeschema 10.0.5</tool>
+            <sheet name="/" tstamps="/"/></design><components><comp ref="R1">
+            <value>{value}</value><libsource lib="L" part="R"/>
+            <sheetpath names="/" tstamps="/"/><tstamps>id</tstamps>
+            <units><unit name="A"><pins><pin num="1"/><pin num="2"/></pins></unit></units></comp>
+            </components><nets><net name="{net}"><node ref="R1" pin="1"/><node ref="R1" pin="2"/>
+            </net></nets></export>"#
+        );
+        self.write(&format!("{side}/netlist.kicad_sym"), &text);
+    }
+
+    fn etchy(&self, args: &[&str]) -> Ran {
+        self.run_with(Some(&self.kicad()), args)
+    }
+
+    fn run_with(&self, kicad: Option<&Path>, args: &[&str]) -> Ran {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_etchy"));
+        command.current_dir(self.0.path()).args(args);
+        match kicad {
+            Some(path) => command.env("ETCHY_KICAD_CLI", path),
+            None => command.env_remove("ETCHY_KICAD_CLI").env("PATH", ""),
+        };
+        let out = command.output().unwrap();
+        Ran {
+            code: out.status.code().unwrap(),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::from_utf8(out.stderr).unwrap(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Ran {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+const PAIR: [&str; 2] = ["old/main.kicad_sch", "new/main.kicad_sch"];
+
+#[test]
+fn a_change_exits_1() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.netlist("new", "2k", "A");
+    let ran = b.etchy(&PAIR);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(
+        ran.stdout.contains("~ R1         value 1k -> 2k\n"),
+        "{ran:?}"
+    );
+    assert!(ran.stdout.contains("Read with KiCad 10.0.5\n"), "{ran:?}");
+}
+
+#[test]
+fn no_change_exits_0() {
+    let _one = one_at_a_time();
+    let ran = Bench::new().etchy(&PAIR);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert!(
+        ran.stdout.starts_with("No changes.\nRead 1 part and 1 net"),
+        "{ran:?}"
+    );
+}
+
+#[test]
+fn only_made_up_names_exit_0() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.netlist("old", "1k", "Net-(R1-Pad1)");
+    b.netlist("new", "1k", "Net-(R1-Pad2)");
+    let ran = b.etchy(&PAIR);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert!(
+        ran.stdout.contains("1 made-up net name changed."),
+        "{ran:?}"
+    );
+}
+
+/// Not where KiCad is installed: the usual folders are always searched.
+#[test]
+fn missing_kicad_exits_2_and_names_the_variable() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let ran = b.run_with(Some(&b.path("nowhere")), &PAIR);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(ran.stderr.contains("ETCHY_KICAD_CLI"), "{ran:?}");
+    if !Path::new("/usr/bin/kicad-cli").exists() && cfg!(target_os = "linux") {
+        let ran = b.run_with(None, &PAIR);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        assert!(ran.stderr.contains("ETCHY_KICAD_CLI"), "{ran:?}");
+    }
+}
+
+#[test]
+fn a_kicad_in_either_design_folder_is_not_run() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    for side in ["old", "new"] {
+        let inside = b.path(side).join(b.kicad().file_name().unwrap());
+        fs::copy(b.kicad(), &inside).unwrap();
+        let ran = b.run_with(Some(&inside), &PAIR);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        assert!(ran.stderr.contains("design folder"), "{ran:?}");
+    }
+}
+
+#[test]
+fn the_old_side_is_reported_first() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    for side in ["old", "new"] {
+        fs::remove_file(b.path(side).join("main.kicad_sch")).unwrap();
+        fs::remove_file(b.path(side).join("main.kicad_pro")).unwrap();
+    }
+    let ran = b.etchy(&PAIR);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(
+        ran.stderr.contains("old revision") && !ran.stderr.contains("new revision"),
+        "{ran:?}"
+    );
+}
+
+#[test]
+fn schematic_against_a_folder_exits_2() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write("file.pdf", "%PDF-1.4");
+    for pair in [
+        ["old/main.kicad_sch", "new"],
+        ["old", "new/main.kicad_sch"],
+        ["old/main.kicad_sch", "file.pdf"],
+        ["file.pdf", "new/main.kicad_sch"],
+    ] {
+        let ran = b.etchy(&pair);
+        assert_eq!(ran.code, 2, "{pair:?} {ran:?}");
+        assert!(ran.stderr.contains("schematic"), "{pair:?} {ran:?}");
+    }
+}
+
+#[test]
+fn copper_options_are_refused() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write(
+        "w.toml",
+        "[[waiver]]\nlayer = \"top-copper\"\nbox = [0.0, 0.0, 1.0, 1.0]\nreason = \"x\"\n",
+    );
+    for option in [
+        &["--svg", "out"][..],
+        &["--waivers", "w.toml"],
+        &["--fail-on-area", "1"],
+        &["--fail-on-regions", "1"],
+        &["--gate-layers", "copper"],
+        &["--dpi", "300"],
+        &["--out", "out"],
+        &["--min-region-px", "2"],
+        &["--git"],
+    ] {
+        let ran = b.etchy(&[&PAIR, option].concat());
+        assert_eq!(ran.code, 2, "{option:?} {ran:?}");
+        assert!(ran.stderr.contains(option[0]), "{option:?} {ran:?}");
+        assert!(ran.stdout.is_empty(), "{option:?} {ran:?}");
+    }
+    assert!(!b.path("out").exists());
+    // A folder in the repository, with two git refs.
+    let ran = b.etchy(&["v1", "v2", "hw/main.kicad_sch"]);
+    assert_eq!(ran.code, 2);
+    assert!(ran.stderr.contains("git"), "{ran:?}");
+}
+
+#[test]
+fn json_is_a_circuit_report() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    for option in [&["--format", "json"][..], &["--json"]] {
+        let ran = b.etchy(&[&PAIR, option].concat());
+        let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+        assert_eq!(json["kind"], "circuit");
+        assert_eq!(json["old"]["label"], "old/main.kicad_sch");
+    }
+}
+
+#[test]
+fn markdown_and_html_work() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.netlist("new", "2k", "A");
+    let ran = b.etchy(&[&PAIR[..], &["--format", "md", "--html", "out.html"]].concat());
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(
+        ran.stdout.contains("| `~` | R1 | value 1k -&gt; 2k |"),
+        "{ran:?}"
+    );
+    let html = fs::read_to_string(b.path("out.html")).unwrap();
+    assert!(html.contains("value 1k -&gt; 2k"), "{html}");
+}
+
+#[test]
+fn kicad_pro_works() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let ran = b.etchy(&["old/main.kicad_pro", "new/main.kicad_sch"]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+}
+
+#[test]
+fn altium_files_say_not_yet() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    for name in ["a.SchDoc", "a.PrjPcb", "a.PcbDoc", "a.kicad_pcb"] {
+        b.write(name, "x");
+        for pair in [[name, name], [name, "old"], ["old/main.kicad_sch", name]] {
+            let ran = b.etchy(&pair);
+            assert_eq!(ran.code, 2, "{pair:?} {ran:?}");
+            assert!(ran.stderr.contains("can't open"), "{pair:?} {ran:?}");
+            assert!(ran.stderr.contains(name), "{pair:?} {ran:?}");
+        }
+    }
+}

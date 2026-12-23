@@ -10,6 +10,11 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ## [Unreleased]
 
 ### Added
+- Compare two KiCad schematics (`.kicad_sch` or `.kicad_pro`) as circuits:
+  changed parts, values, other fields and nets, with JSON, Markdown and HTML
+  reports. Needs KiCad 9 or 10 installed; set `ETCHY_KICAD_CLI` if it isn't
+  found. Every list is checked by rebuilding the new circuit from it.
+- KiCad 10 design variants are compared by name.
 - The viewer opens as a small window that asks for the old and new revision:
   drop them, browse, pick a pack next to the one already loaded, or reopen a
   recent pair. Compare then opens the full viewer in the same window (#389).
@@ -18,6 +23,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   any file in a Gerber folder to open the whole folder (#389).
 
 ### Changed
+- Altium files and KiCad boards given as input now say that etchy can't open them
+  yet, instead of "not a directory".
 - The viewer window appears at once and loads in the background, with progress
   and Cancel. A failed or cancelled load leaves the comparison as it was (#389).
 - `etchy-gui` with a bad path now shows the error in its window. Before, it

@@ -6,6 +6,7 @@
 //! - `flood N`: writes N bytes to both
 //! - `sleep SECONDS`, `exit CODE`
 //! - `copy FILE`: writes FILE's content to the path after `--output`
+//! - `copy-beside NAME`: the same, for the file NAME beside the input
 //! - `record FILE`: writes the arguments and the current folder to FILE
 //! - `litter FILE`: writes FILE beside the input, as KiCad does
 
@@ -39,10 +40,15 @@ fn main() {
             }
             "sleep" => thread::sleep(Duration::from_secs(value.parse().expect("seconds"))),
             "exit" => process::exit(value.parse().expect("a code")),
-            "copy" => {
+            "copy" | "copy-beside" => {
                 let at = args.iter().position(|a| a == "--output");
                 let to = &args[at.expect("--output is given") + 1];
-                fs::copy(value, to).expect("copy the output");
+                let input = Path::new(args.last().expect("an input"));
+                let from = match key {
+                    "copy" => value.into(),
+                    _ => input.with_file_name(value),
+                };
+                fs::copy(from, to).expect("copy the output");
             }
             "record" => {
                 let folder = env::current_dir().expect("current folder");

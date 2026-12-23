@@ -235,6 +235,31 @@ page    old  new present     added_px removed_px changed_px  changed%  regions
 result: differences found</pre>
     <p>The PDF path lives behind the <code class="inline">pdf</code> cargo feature so its rasterizer stays out of a plain build — but the release binaries and the container are built with it on, so a downloaded etchy already has it. From source, add <code class="inline">--features pdf</code>. It is pure Rust: no PDFium, no C++ toolchain.</p>
 
+    <h3 id="schematics" style="font-size:17px;margin:22px 0 4px">KiCad schematics</h3>
+    <p>From v0.5.0, hand etchy two <code class="inline">.kicad_sch</code> or <code class="inline">.kicad_pro</code> files and it compares the circuits: which parts, values and nets changed. Moving or redrawing something is not a change. A pin that ends up on another net always is, even if the net was renamed at the same time.</p>
+    <pre class="code"><span class="k">$</span> etchy old/main.kicad_sch new/main.kicad_sch
+NETS (2)
+! 3V3_IMU    lost U4.8, gained U7.3, gained C41.1 (new part)
+! GND        gained C41.2 (new part)
+RENAMED NETS (1)
+= SPI1_CK    now SPI1_SCK
+PARTS (2)
+~ R12        value 10k -&gt; 100k
++ C41        100nF, 0402: 1 on 3V3_IMU, 2 on GND
+
+2 net changes, 1 rename, 2 part changes.
+Read 412 parts and 268 nets, then 413 parts and 268 nets.
+Read with KiCad 10.0.5</pre>
+    <ul>
+      <li><strong>You need KiCad 9 or 10 installed.</strong> etchy runs its <code class="inline">kicad-cli</code> on a temporary copy, so nothing is written to the design folder. It looks on <code class="inline">PATH</code> and in the usual install folders. If it isn't found, set <code class="inline">ETCHY_KICAD_CLI</code> to its full path. A program inside either design folder is never run.</li>
+      <li><strong>Open the root sheet.</strong> All its sub-sheets are read. A sub-sheet on its own is refused, with the name of the file to open.</li>
+      <li><strong>Every list is checked.</strong> etchy rebuilds the new circuit from the old one and the list, and gives an error if anything differs. It also reads the sheet files itself, because KiCad reports success when a sheet is missing or two parts have the same number.</li>
+      <li><strong>Design variants</strong> (KiCad 10) are compared by name: parts not fitted, and other fields that differ from the base design.</li>
+      <li><strong>Net names KiCad made up</strong>, like <code class="inline">Net-(R1-Pad1)</code>, are counted when they change, but don't count as a difference.</li>
+      <li><strong>Not compared:</strong> net classes, no-connect marks on pins that stay unconnected, and anything only drawn, such as text and graphics.</li>
+    </ul>
+    <p><code class="inline">--format json</code>, <code class="inline">--format md</code> and <code class="inline">--html</code> work. The JSON has <code class="inline">"kind": "circuit"</code> and its own schema version, apart from the board report's. Options about copper, such as <code class="inline">--fail-on-area</code> and <code class="inline">--waivers</code>, are refused, and git refs are not supported here yet.</p>
+
     <p><strong>Exit codes</strong> — designed for CI. These three are the whole contract:</p>
     <table>
       <tr><th>Code</th><th>Meaning</th></tr>
@@ -362,10 +387,10 @@ result: differences found</pre>
     <ul>
       <li><strong>Fail loud, never wrong-but-quiet.</strong> Mismatched boards error rather than diff.</li>
       <li><strong>Same-board revisions only.</strong> No registration / auto-alignment — by design.</li>
-      <li><strong>Inputs:</strong> Gerber RS-274X/X2, Excellon drill, pick-and-place centroid files (moved, rotated, added and removed parts diff as placement geometry — not as a BOM), and schematic PDFs page by page.</li>
+      <li><strong>Inputs:</strong> Gerber RS-274X/X2, Excellon drill, pick-and-place centroid files (moved, rotated, added and removed parts diff as placement geometry — not as a BOM), schematic PDFs page by page, and from v0.5.0 KiCad schematics, with your own KiCad.</li>
       <li><strong>Nothing is hidden silently.</strong> A real change too small to draw to scale becomes a fixed-size marker dot rather than disappearing, and anything the noise filter suppresses is counted and shown on screen.</li>
       <li><strong>Non-goals:</strong> DRC and IPC-2581 / ODB++ ingestion. etchy shows what changed; it doesn't judge whether the change is right.</li>
-      <li><strong>Planned for 0.5.0:</strong> compare two revisions of a KiCad schematic or an Altium project and list the changed parts, values and nets, and open KiCad boards without a Gerber export. etchy will use the KiCad or altium_monkey you already have installed. A built-in KiCad board reader comes later.</li>
+      <li><strong>Planned:</strong> compare Altium projects the same way as KiCad schematics, and open KiCad boards without a Gerber export. etchy will use the KiCad or altium_monkey you already have installed. A built-in KiCad board reader comes later.</li>
     </ul>
   </section>
   </main>
