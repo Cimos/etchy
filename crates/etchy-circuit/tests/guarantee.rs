@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use etchy_circuit::{
-    check_for_tests, compare, Circuit, Comparison, Net, Part, PartChange, Pin, FIELD_FOOTPRINT,
-    FIELD_VALUE,
+    check_for_tests, compare, Circuit, CircuitReport, Comparison, Net, NetKind, Part, PartChange,
+    Pin, SideInfo, FIELD_FOOTPRINT, FIELD_VALUE,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -513,6 +513,50 @@ proptest! {
                 let pin = c.nets.changes[i].gained.remove(p);
                 prop_assert!(check_for_tests(&old, &new, &c).is_err(), "without gained {pin}");
             }
+        }
+    }
+
+    /// The text form shows every pin that moved, and "no changes" is only said
+    /// when nothing but made-up net names differs.
+    #[test]
+    fn the_report_leaves_nothing_out((old, new) in edited()) {
+        let (old, new) = (old.circuit(), new.circuit());
+        let c = compare(&old, &new).unwrap();
+        let side = |c: &Circuit| SideInfo {
+            label: String::new(),
+            parts: c.parts().len(),
+            nets: c.nets().len(),
+            warnings: vec![],
+        };
+        let report = CircuitReport::new(c.clone(), side(&old), side(&new), "test".into());
+        let text = report.summary();
+        for change in &c.nets.changes {
+            let name = change.new.as_ref().or(change.old.as_ref()).unwrap();
+            if matches!(change.kind, NetKind::Renamed | NetKind::AutoRenamed) {
+                continue;
+            }
+            let row = text.lines().find(|l| l.split_whitespace().take(2).eq(["!", name]));
+            prop_assert!(row.is_some(), "{name} is not in\n{text}");
+        }
+        let words: Vec<&str> = text.split([',', '\n']).map(str::trim).collect();
+        for (verb, pins) in [
+            ("lost", c.nets.changes.iter().flat_map(|n| &n.lost).collect::<Vec<_>>()),
+            ("gained", c.nets.changes.iter().flat_map(|n| &n.gained).collect()),
+        ] {
+            let shown = words.iter().filter(|w| w.contains(&format!("{verb} "))).count();
+            prop_assert_eq!(shown, pins.len(), "{} in\n{}", verb, text);
+        }
+
+        if !report.any_changes() {
+            prop_assert!(text.starts_with("No changes."));
+            let parts = |c: &Circuit| -> Vec<_> {
+                c.parts().values().map(|p| (p.designator.clone(), p.fields.clone(), p.pins.clone())).collect()
+            };
+            let nets = |c: &Circuit| -> BTreeSet<_> {
+                c.nets().values().map(|n| ((!n.auto_named).then(|| n.name.clone()), n.pins.clone())).collect()
+            };
+            prop_assert_eq!(parts(&old), parts(&new));
+            prop_assert_eq!(nets(&old), nets(&new));
         }
     }
 }

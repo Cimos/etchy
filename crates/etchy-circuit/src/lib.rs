@@ -7,6 +7,7 @@ mod model;
 mod nets;
 mod parts;
 mod rebuild;
+mod report;
 #[cfg(test)]
 mod testing;
 
@@ -19,3 +20,4 @@ pub use parts::PartChange;
 #[doc(hidden)]
 pub use rebuild::check_for_tests;
 pub use rebuild::{compare, CompareError, Comparison};
+pub use report::{CircuitReport, SideInfo};

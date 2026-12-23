@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "kind": "circuit",
+  "tool_version": "VERSION",
+  "read_with": "KiCad 10.0.5",
+  "any_changes": true,
+  "by_designator_only": false,
+  "old": {
+    "label": "old/main.kicad_sch",
+    "parts": 412,
+    "nets": 268,
+    "warnings": []
+  },
+  "new": {
+    "label": "new/main.kicad_sch",
+    "parts": 413,
+    "nets": 268,
+    "warnings": []
+  },
+  "parts": [
+    {
+      "kind": "field",
+      "designator": "R12",
+      "field": "value",
+      "old": "10k",
+      "new": "100k",
+      "same_value": false
+    },
+    {
+      "kind": "added",
+      "designator": "C41",
+      "ids": [
+        "c41"
+      ],
+      "fields": {
+        "footprint": "0402",
+        "value": "100nF"
+      },
+      "pins": {
+        "1": "",
+        "2": ""
+      }
+    }
+  ],
+  "nets": {
+    "changes": [
+      {
+        "kind": "connections",
+        "old": "3V3_IMU",
+        "new": "3V3_IMU",
+        "lost": [
+          {
+            "part": "U4",
+            "number": "8"
+          }
+        ],
+        "gained": [
+          {
+            "part": "C41",
+            "number": "1"
+          },
+          {
+            "part": "U7",
+            "number": "3"
+          }
+        ],
+        "from_removed_parts": [],
+        "joined_from": [],
+        "split_into": []
+      },
+      {
+        "kind": "connections",
+        "old": "GND",
+        "new": "GND",
+        "lost": [],
+        "gained": [
+          {
+            "part": "C41",
+            "number": "2"
+          }
+        ],
+        "from_removed_parts": [],
+        "joined_from": [],
+        "split_into": []
+      },
+      {
+        "kind": "renamed",
+        "old": "SPI1_CK",
+        "new": "SPI1_SCK",
+        "lost": [],
+        "gained": [],
+        "from_removed_parts": [],
+        "joined_from": [],
+        "split_into": []
+      }
+    ],
+    "sheet_renames": []
+  }
+}
