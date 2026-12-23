@@ -9,6 +9,11 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Changed
+- Boards load faster: the files of a fab pack are parsed in parallel, and the
+  command line loads both revisions at the same time. Results, warnings and
+  errors are the same as before.
+
 ## [0.3.1] - 2026-12-23
 
 ### Added

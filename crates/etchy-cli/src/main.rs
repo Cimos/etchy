@@ -729,16 +729,21 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         }
         let old_ref = cli.old.to_string_lossy();
         let new_ref = cli.new.to_string_lossy();
-        let (old, of, ow) = load_board_git(&old_ref, subdir)
-            .with_context(|| format!("loading old revision {old_ref}:{subdir}"))?;
-        let (new, nf, nw) = load_board_git(&new_ref, subdir)
-            .with_context(|| format!("loading new revision {new_ref}:{subdir}"))?;
+        let (old, new) = both(
+            || load_board_git(&old_ref, subdir),
+            || load_board_git(&new_ref, subdir),
+        );
+        let (old, of, ow) =
+            old.with_context(|| format!("loading old revision {old_ref}:{subdir}"))?;
+        let (new, nf, nw) =
+            new.with_context(|| format!("loading new revision {new_ref}:{subdir}"))?;
         (old, of, ow, new, nf, nw)
     } else {
-        let (old, of, ow) = load_board(&cli.old)
-            .with_context(|| format!("loading old revision {}", cli.old.display()))?;
-        let (new, nf, nw) = load_board(&cli.new)
-            .with_context(|| format!("loading new revision {}", cli.new.display()))?;
+        let (old, new) = both(|| load_board(&cli.old), || load_board(&cli.new));
+        let (old, of, ow) =
+            old.with_context(|| format!("loading old revision {}", cli.old.display()))?;
+        let (new, nf, nw) =
+            new.with_context(|| format!("loading new revision {}", cli.new.display()))?;
         (old, of, ow, new, nf, nw)
     };
 
@@ -904,21 +909,32 @@ fn board_json(
 /// or junk file is a quick OOM (#82). 100 MiB is far above any real fab layer.
 const MAX_LAYER_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
+/// Load the two revisions at the same time. The caller checks old first, so a
+/// run where both fail reports the same error every time.
+fn both<T: Send>(old: impl FnOnce() -> T + Send, new: impl FnOnce() -> T) -> (T, T) {
+    std::thread::scope(|s| {
+        let old = s.spawn(old);
+        let new = new();
+        match old.join() {
+            Ok(old) => (old, new),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 /// Enforce the CLI byte limit, then hand named inputs to the core builder.
 fn board_from_files(
     files: Vec<(String, Vec<u8>)>,
 ) -> Result<(Board, Option<GerberFormat>, Vec<String>)> {
-    let mut builder = etchy_core::BoardBuilder::new();
-    for (name, bytes) in files {
+    for (name, bytes) in &files {
         if bytes.len() as u64 > MAX_LAYER_FILE_BYTES {
             anyhow::bail!(
                 "{name} is {} bytes, over the {MAX_LAYER_FILE_BYTES}-byte per-file limit",
                 bytes.len()
             );
         }
-        builder.push(name, bytes)?;
     }
-    Ok(builder.finish())
+    Ok(etchy_core::board_from_bytes(files)?)
 }
 
 /// Walk a directory (one level) and load it as a revision.
