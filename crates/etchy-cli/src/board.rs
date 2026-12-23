@@ -4,7 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use etchy_convert::{
-    board_folders, how_read, load_board, match_drills, BoardOptions, ConvertError, NativeBoard,
+    all_stale_fills, board_folders, compare_designs, how_read, load_board, match_drills,
+    BoardOptions, ConvertError, NativeBoard, STALE_RESULT,
 };
 use etchy_core::{Board, GerberFormat};
 use serde::Serialize;
@@ -24,6 +25,13 @@ pub(crate) struct Native {
     read_with: String,
     old: Side,
     new: Side,
+    /// Zones whose saved copper may not fit the board any more. Changes can be hidden
+    /// under it, whatever the result says. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stale_fills: Vec<String>,
+    /// For the report's list of warnings.
+    #[serde(skip)]
+    warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -42,7 +50,64 @@ impl Native {
     pub(crate) fn add_to_html(&self, html: &str) -> String {
         let line = self.line();
         let line = line.replace('&', "&amp;").replace('<', "&lt;");
-        html.replacen("</header>\n", &format!("</header>\n<p>{line}</p>\n"), 1)
+        let stale = match self.stale_fills.is_empty() {
+            true => String::new(),
+            false => format!("<div class=\"warn\"><b>[!] {STALE_RESULT}</b></div>\n"),
+        };
+        let line = format!("</header>\n{stale}<p>{line}</p>\n");
+        let html = html.replacen("</header>\n", &line, 1);
+        self.not_clean(html)
+    }
+
+    /// Puts what can hide a change before all other warnings.
+    pub(crate) fn add_warnings(&self, warnings: &mut Vec<String>) {
+        let own = self.stale_fills.iter().chain(&self.warnings);
+        warnings.splice(0..0, own.cloned());
+    }
+
+    /// "No differences" is only half of the truth if a fill can be out of date.
+    fn not_clean(&self, text: String) -> String {
+        if self.stale_fills.is_empty() {
+            return text;
+        }
+        text.replace(
+            "✅ **No differences found.**",
+            "**No differences in the plots.**",
+        )
+        .replace(
+            "result: no differences",
+            "result: no differences in the plots",
+        )
+        .replace(
+            "No changes — the two revisions are identical.",
+            "No changes in the plots.",
+        )
+    }
+
+    /// The text of the summary, with what belongs beside its last line.
+    pub(crate) fn add_to_summary(&self, summary: String) -> String {
+        let stale = match self.stale_fills.is_empty() {
+            true => String::new(),
+            false => format!("\nBUT {STALE_RESULT}"),
+        };
+        format!("{}{stale}\n{}", self.not_clean(summary), self.line())
+    }
+
+    /// The same for Markdown, where the result is at the top.
+    pub(crate) fn add_to_markdown(&self, text: String) -> String {
+        let mut text = self.not_clean(text);
+        if !self.stale_fills.is_empty() {
+            // Under the result if that is all there is, or under the heading.
+            let result = "**No differences in the plots.**\n";
+            let at = text.find(result).map(|at| at + result.len());
+            let at = at
+                .or_else(|| text.find("\n\n").map(|at| at + 1))
+                .unwrap_or(0);
+            let mut line = STALE_RESULT.to_string();
+            line.replace_range(..1, "T");
+            text.insert_str(at, &format!("\n⚠️ **{line}.**\n"));
+        }
+        format!("{text}\n{}\n", self.line())
     }
 }
 
@@ -79,6 +144,7 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     let mut old = old.with_context(in_old)?;
     let mut new = new.with_context(in_new)?;
     match_drills(&mut old, &mut new);
+    let notes = compare_designs(&old.design, &new.design);
     let native = Native {
         read_with: old.read_with.clone(),
         old: Side {
@@ -87,13 +153,16 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
         new: Side {
             left_out: std::mem::take(&mut new.left_out),
         },
+        stale_fills: all_stale_fills(&old.stale_fills, &new.stale_fills, &notes.stale_fills),
+        warnings: notes.warnings,
     };
     let read = |side: NativeBoard| -> Result<Loaded> {
         let (board, format, mut warnings) = board_from_files(side.files)?;
         warnings.splice(0..0, side.warnings);
         Ok((board, format, warnings))
     };
-    let (old, new) = both(|| read(old), || read(new));
+    // One after the other: each is read on all cores already, and takes much memory.
+    let (old, new) = (read(old), read(new));
     let loaded = (old.with_context(in_old)?, new.with_context(in_new)?, native);
     // Whoever stopped it does not want a result, and the exit code has to say so.
     if cancel.is_cancelled() {

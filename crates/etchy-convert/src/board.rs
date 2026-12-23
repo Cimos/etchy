@@ -1,15 +1,19 @@
 //! One KiCad board to the Gerber and drill files KiCad makes of it, checked against the
 //! board file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::{env, fs, thread};
 
 use etchy_kicad::Node;
 
 use crate::board_copy::copy_board;
-use crate::board_plan::{kicad_for, plan_tree, read_tree, BoardPlan, Drawn, DrillFile, Point};
+use crate::board_plan::{
+    kicad_for, plan_tree, read_tree, BoardPlan, Drawn, DrillFile, Layers, Point, UnfilledZone,
+};
+use crate::fills::{stale_between, Fills};
 use crate::kicad::{folders_of, is_about_the_computer, read_up_to, without_time};
 use crate::kicad::{EXPORT_LIMIT, TESTED};
 use crate::netlist::major_version;
@@ -43,7 +47,79 @@ pub struct NativeBoard {
     pub folders: Vec<PathBuf>,
     /// Layers with something on them that are not compared.
     pub left_out: Vec<String>,
+    /// Zones whose saved copper does not fit the rest of the board. A change can be
+    /// hidden by that, so these go before everything else.
+    pub stale_fills: Vec<String>,
     pub warnings: Vec<String>,
+    /// For [`compare_designs`].
+    pub design: Arc<DesignFacts>,
+}
+
+/// What is compared of two boards besides their plots.
+#[derive(Debug, Default)]
+pub struct DesignFacts {
+    fills: Fills,
+    plot_settings: BTreeMap<String, String>,
+}
+
+/// What two boards say about each other that is in no plot.
+#[derive(Debug, Default)]
+pub struct DesignNotes {
+    /// Like [`NativeBoard::stale_fills`].
+    pub stale_fills: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Everything there is to say about stale fills of two boards, for a report.
+pub fn all_stale_fills(old: &[String], new: &[String], between: &[String]) -> Vec<String> {
+    let both = old.iter().filter(|line| new.contains(line));
+    let both = both.map(|line| format!("in both boards, {line}"));
+    let old_only = old.iter().filter(|line| !new.contains(line));
+    let old_only = old_only.map(|line| format!("in the old board, {line}"));
+    let new_only = new.iter().filter(|line| !old.contains(line));
+    let new_only = new_only.map(|line| format!("in the new board, {line}"));
+    let between = between.iter().cloned();
+    between
+        .chain(new_only)
+        .chain(both)
+        .chain(old_only)
+        .collect()
+}
+
+/// Whether a warning is one of those that say a fill may be out of date.
+pub fn is_about_stale_fill(warning: &str) -> bool {
+    warning.contains("the copper fill") && warning.contains("may be out of date")
+}
+
+/// What to say beside a result when there are stale fills.
+pub const STALE_RESULT: &str =
+    "the copper fill may be out of date, so changes can be missing here: refill all zones in \
+     KiCad (B), save and compare again";
+
+/// Compares what is not in the plots: zones that changed while their copper did not, and
+/// the plot settings.
+pub fn compare_designs(old: &DesignFacts, new: &DesignFacts) -> DesignNotes {
+    let (o, n) = (&old.plot_settings, &new.plot_settings);
+    let names: BTreeSet<&String> = o.keys().chain(n.keys()).collect();
+    let names = names
+        .into_iter()
+        .filter(|name| o.get(*name) != n.get(*name));
+    let of = |side: &BTreeMap<String, String>, name: &String| {
+        side.get(name).cloned().unwrap_or("not set".into())
+    };
+    let differ = names.map(|name| format!("{name}: old {}, new {}", of(o, name), of(n, name)));
+    let differ: Vec<String> = differ.collect();
+    let mut warnings = Vec::new();
+    if !differ.is_empty() {
+        warnings.push(format!(
+            "the plot settings saved in the boards differ, which etchy does not use or compare: {}",
+            differ.join("; ")
+        ));
+    }
+    DesignNotes {
+        stale_fills: stale_between(&old.fills, &new.fills),
+        warnings,
+    }
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -122,6 +198,8 @@ pub fn board_folders(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
     Ok(folders_of(&board_files(path)?))
 }
 
+static ONE_TREE: Mutex<()> = Mutex::new(());
+
 /// Has KiCad plot a copy of the board and checks that nothing is missing.
 pub fn load_board(
     path: &Path,
@@ -129,6 +207,9 @@ pub fn load_board(
     options: &BoardOptions,
     cancel: &Cancel,
 ) -> Result<NativeBoard, ConvertError> {
+    // The tree of an 85 MB board takes a gigabyte or more. When both sides are loaded at
+    // the same time, only one of them has such a tree at any moment.
+    let one_tree = ONE_TREE.lock().unwrap_or_else(|e| e.into_inner());
     let Design {
         root,
         plan,
@@ -165,7 +246,7 @@ pub fn load_board(
         ));
     }
     if !plan.unfilled.is_empty() {
-        let zones = unfilled_zones(&plan);
+        let zones = zones_named(&plan.unfilled);
         if !options.allow_unfilled_zones {
             return Err(ConvertError::UnfilledZones(format!(
                 "{shown} has zones that are not filled: {zones}. KiCad would leave them out \
@@ -176,11 +257,31 @@ pub fn load_board(
             "these zones are not filled, so nothing of them is compared: {zones}"
         ));
     }
+    if !plan.without_copper.is_empty() {
+        warnings.push(format!(
+            "these zones are filled but have no copper there, as when another zone covers them: {}",
+            zones_named(&plan.without_copper)
+        ));
+    }
+    if !plan.plot_settings.is_empty() {
+        let settings = plan.plot_settings.iter();
+        let settings: Vec<String> = settings.map(|(n, t)| format!("{n} {t}")).collect();
+        warnings.push(format!(
+            "the board has plot settings that etchy does not use, so the maker's files can \
+             differ from what is compared: {}",
+            settings.join(", ")
+        ));
+    }
+    let facts = Layers::read(&root).map(|layers| DesignFacts {
+        fills: Fills::read(&root, &layers, project.as_ref(), rules.as_deref()),
+        plot_settings: plan.plot_settings.clone(),
+    });
+    let facts = Arc::new(facts.map_err(|e| about(path, e))?);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let copied = copy_board(&board, root, project.as_ref(), &name, &plan.layers)
         .map_err(|e| about(path, e))?;
-    // A large board takes a gigabyte, which KiCad may need next.
     drop(board);
+    drop(one_tree);
     warnings.extend(plan.notes.iter().cloned());
     warnings.extend(copied.notes);
 
@@ -235,7 +336,7 @@ pub fn load_board(
         };
         let mut out = run_within(tool, &args, EXPORT_LIMIT, cancel, &bounds)?;
         for text in [&mut out.stdout, &mut out.stderr] {
-            *text = plain(text, &at.design, &name);
+            *text = plain(text, at, &name);
         }
         if !out.ok {
             return bad(format!(
@@ -270,10 +371,12 @@ pub fn load_board(
     let files = check(&plan, written)
         .map_err(|e| ConvertError::Tool(format!("{what} {e}, for {shown}")))?;
 
-    for out in &said {
-        for line in out.stderr.lines().chain(out.stdout.lines()) {
+    for (n, out) in said.iter().enumerate() {
+        // The drill files come second.
+        let printed = without_progress(&out.stdout, n == 1);
+        for line in out.stderr.lines().chain(printed) {
             let line = without_time(line.trim());
-            if line.is_empty() || is_about_the_computer(line) || is_progress(line) {
+            if line.is_empty() || is_about_the_computer(line) || line.contains(OUTPUT) {
                 continue;
             }
             let line = format!("{}: {line}", tool.name);
@@ -290,7 +393,9 @@ pub fn load_board(
         sources,
         folders,
         left_out: plan.left_out,
+        stale_fills: facts.fills.problems(),
         warnings,
+        design: facts,
     })
 }
 
@@ -301,8 +406,8 @@ struct Folders {
     output: PathBuf,
 }
 
-fn unfilled_zones(plan: &BoardPlan) -> String {
-    let named = plan.unfilled.iter().take(5).map(|zone| {
+fn zones_named(zones: &[UnfilledZone]) -> String {
+    let named = zones.iter().take(5).map(|zone| {
         let what = match (zone.name.as_str(), zone.net.as_str()) {
             ("", "") => "one with no net".to_string(),
             ("", net) => net.to_string(),
@@ -312,29 +417,47 @@ fn unfilled_zones(plan: &BoardPlan) -> String {
         format!("{what} on {}", zone.layers.join(" and "))
     });
     let named = named.collect::<Vec<_>>().join(", ");
-    match plan.unfilled.len().saturating_sub(5) {
+    match zones.len().saturating_sub(5) {
         0 => named,
         more => format!("{named} and {more} more"),
     }
 }
 
-/// What KiCad says of each file it has written.
-fn is_progress(line: &str) -> bool {
-    line == "Done." || line.starts_with("Plotted to '") || line.starts_with("Created file '")
+/// What stands for the folder KiCad writes to, in what it said. It is in no design, as no
+/// file can have it in its name.
+const OUTPUT: &str = "\0output";
+
+/// KiCad has a line for each file it has written, and after all drill files one that only
+/// says it is done. They are in the user's language, but the first have the name of the
+/// folder in them.
+fn without_progress(said: &str, is_drill: bool) -> Vec<&str> {
+    let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+    let is_file = |line: &str| line.contains(OUTPUT);
+    let ends = matches!(lines[..], [.., file, end] if is_file(file) && !is_file(end));
+    let count = lines.len() - usize::from(is_drill && ends);
+    let lines = lines.into_iter().take(count);
+    lines.filter(|line| !is_file(line)).collect()
 }
 
 /// A message without the names that only the copy has.
-fn plain(text: &str, copy: &Path, name: &str) -> String {
-    let real = fs::canonicalize(copy).unwrap_or_else(|_| copy.into());
+fn plain(text: &str, at: &Folders, name: &str) -> String {
     let mut text = text.to_string();
-    for folder in [real.display().to_string(), copy.display().to_string()] {
-        for folder in [folder.replace('\\', "/"), folder] {
-            for slash in ["/", "\\"] {
-                text = text.replace(&format!("{folder}{slash}"), "");
+    let mut put = |folder: &Path, with: &str| {
+        let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
+        for folder in [real.display().to_string(), folder.display().to_string()] {
+            for folder in [folder.replace('\\', "/"), folder] {
+                if with.is_empty() {
+                    for slash in ["/", "\\"] {
+                        text = text.replace(&format!("{folder}{slash}"), "");
+                    }
+                }
+                text = text.replace(&folder, if with.is_empty() { "." } else { with });
             }
-            text = text.replace(&folder, ".");
         }
-    }
+    };
+    put(&at.output, OUTPUT);
+    put(&at.design, "");
+    put(&at.cache, "KiCad's cache");
     text.replace("board.kicad_pcb", name)
 }
 
@@ -392,15 +515,19 @@ fn plot_of(layer: &str, copper: usize) -> (Vec<String>, String) {
     (stems, function)
 }
 
+/// What KiCad calls a copper layer in the name of a drill file.
+fn short(layer: &str) -> String {
+    match layer {
+        "F.Cu" => "front".to_string(),
+        "B.Cu" => "back".into(),
+        inner => inner.trim_end_matches(".Cu").to_lowercase(),
+    }
+}
+
 /// The name KiCad gives a drill file, and the name etchy gives it, which says whether the
 /// holes are plated. KiCad's names leave that out for holes that do not go through.
 fn drill_names(file: &DrillFile, copper: &[String]) -> (String, String) {
     let through = |from: &str, to: &str| from == "F.Cu" && to == "B.Cu";
-    let short = |layer: &str| match layer {
-        "F.Cu" => "front".to_string(),
-        "B.Cu" => "back".into(),
-        inner => inner.trim_end_matches(".Cu").to_lowercase(),
-    };
     let number = |layer: &String| copper.iter().position(|l| l == layer).unwrap_or(0) + 1;
     match file {
         DrillFile::NonPlated => ("board-NPTH.drl".into(), "board-NPTH.drl".into()),
@@ -411,11 +538,30 @@ fn drill_names(file: &DrillFile, copper: &[String]) -> (String, String) {
             let span = format!("{}-{}", short(from), short(to));
             (format!("board-{span}.drl"), format!("board-PTH-{span}.drl"))
         }
+        // KiCad writes this one twice, see `second_names`.
         DrillFile::Back(from, to) => (
             format!("board_Backdrills_Drill_{}_{}.drl", number(from), number(to)),
             format!("board-NPTH-back-drilled-{}-{}.drl", short(from), short(to)),
         ),
     }
+}
+
+/// KiCad's other names for a file of back-drilled holes, with the same holes in it. The
+/// layers go from the top in 10.0.9, and from the side that is drilled in 10.0.5.
+fn second_names(file: &DrillFile) -> Vec<String> {
+    let DrillFile::Back(from, to) = file else {
+        return Vec::new();
+    };
+    let (from, to) = (short(from), short(to));
+    [(&from, &to), (&to, &from)]
+        .map(|(a, b)| format!("board-{a}-{b}-backdrill.drl"))
+        .into()
+}
+
+/// The holes of a drill file, without KiCad's remarks.
+fn holes_in(bytes: &[u8]) -> Vec<&[u8]> {
+    let lines = bytes.split(|b| *b == b'\n').map(<[u8]>::trim_ascii);
+    lines.filter(|l| !l.is_empty() && l[0] != b';').collect()
 }
 
 /// Compares what KiCad wrote with what the board has. The message continues "KiCad
@@ -464,6 +610,17 @@ fn check(
         };
         check_drill(&bytes, holes)
             .map_err(|e| format!("reported success but the drill file {theirs} {e}"))?;
+        // There may be only one.
+        for name in second_names(file) {
+            let Some(other) = written.remove(&name) else {
+                continue;
+            };
+            if holes_in(&other) != holes_in(&bytes) {
+                return Err(format!(
+                    "wrote back-drilled holes twice, and {theirs} differs from {name}"
+                ));
+            }
+        }
         files.push((ours, bytes));
     }
     written.remove("board-job.gbrjob");

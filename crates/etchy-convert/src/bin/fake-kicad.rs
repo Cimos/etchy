@@ -22,6 +22,9 @@
 //!   after `--output`, depending on what is asked for
 //! - `plots-if WORD FOLDER`: the same, if the input has WORD in it
 //! - `sparse FILE MIB`: writes an empty file of that size to the folder after `--output`
+//! - `print-filled TEXT`, `complain-filled TEXT`: with the folder after `--output` in
+//!   place of OUTPUT, and that of the input in place of FOLDER
+//! - `print-drill TEXT`: written to output if drill files are asked for
 //! - `log FILE`: adds the arguments to FILE, on one line
 
 use std::io::Write;
@@ -52,6 +55,10 @@ fn main() {
     for (key, value) in steps {
         match key {
             "print" => println!("{value}"),
+            "print-drill" if args.iter().any(|a| a == "drill") => println!("{value}"),
+            "print-drill" => {}
+            "print-filled" => println!("{}", place_filled(value, &args)),
+            "complain-filled" => eprintln!("{}", place_filled(value, &args)),
             "complain" => eprintln!("{}", filled(value, args.last())),
             "flood" => {
                 let block = vec![b'x'; value.parse().expect("a size")];
@@ -149,6 +156,13 @@ fn main() {
             other => panic!("unknown step {other}"),
         }
     }
+}
+
+fn place_filled(text: &str, args: &[String]) -> String {
+    let input = Path::new(args.last().expect("an input"));
+    let folder = input.parent().expect("a folder").display().to_string();
+    text.replace("OUTPUT", &output(args).display().to_string())
+        .replace("FOLDER", &folder)
 }
 
 fn output(args: &[String]) -> &Path {

@@ -11,7 +11,8 @@ use std::time::Duration;
 use std::{env, fs};
 
 use etchy_convert::{
-    find_kicad, load_board, match_drills, run, BoardOptions, Cancel, FindOptions, NativeBoard, Tool,
+    all_stale_fills, compare_designs, find_kicad, load_board, match_drills, run, BoardOptions,
+    Cancel, FindOptions, NativeBoard, Tool,
 };
 use etchy_core::{board_from_bytes, compare_detailed, Board, BoardDiff, LayerStatus};
 
@@ -54,7 +55,9 @@ fn compare(old: &NativeBoard, new: &NativeBoard) -> BoardDiff {
         sources: vec![],
         folders: vec![],
         left_out: vec![],
+        stale_fills: vec![],
         warnings: vec![],
+        design: b.design.clone(),
     };
     let (mut old, mut new) = (copy(old), copy(new));
     match_drills(&mut old, &mut new);
@@ -136,7 +139,13 @@ fn mad_rp2040_boards() {
         load(&mad("old"), &tool).unwrap(),
         load(&mad("new"), &tool).unwrap(),
     );
-    assert_eq!(old.warnings, [""; 0]);
+    assert_eq!((&old.warnings, &new.warnings), (&vec![], &vec![]));
+    // Its rings on the inner layers do touch the filled areas, also in the Gerbers of
+    // that release: KiCad drew them later than it filled the zones.
+    assert_eq!(old.stale_fills.len(), 3, "{:?}", old.stale_fills);
+    assert_eq!(new.stale_fills, [""; 0]);
+    let notes = compare_designs(&old.design, &new.design);
+    assert_eq!(notes.stale_fills, [""; 0]);
     let diff = compare(&old, &new);
     assert_eq!(diff.report.layers.len(), 13);
     assert_eq!(changed(&diff).len(), 10, "{:?}", changed(&diff));
@@ -435,6 +444,253 @@ fn a_track_under_a_fill_makes_no_difference() {
     );
 }
 
+/// Changes that the plots can't show, because no one filled the zones again.
+#[test]
+fn stale_fills_are_said_where_the_plots_are_silent() {
+    let Some(tool) = kicad() else { return };
+    let text = fs::read_to_string(mad("new")).unwrap();
+    let before = load(&mad("new"), &tool).unwrap();
+    let copper = [
+        "top-copper",
+        "inner-copper1",
+        "inner-copper2",
+        "bottom-copper",
+    ];
+    let added = |item: &str| {
+        let end = text.trim_end().len() - 1;
+        format!("{}{item}\n)\n", &text[..end])
+    };
+    // Middle of the ground plane on In2.Cu.
+    let track = |net: u32| {
+        format!(
+            "\t(segment (start 196.5 107) (end 197.5 107) (width 0.2) (layer \"In2.Cu\") (net {net}) \
+             (uuid \"00000000-0000-4000-8000-000000000001\"))"
+        )
+    };
+    let gnd: u32 = {
+        let line = text
+            .lines()
+            .find(|l| l.ends_with(" \"GND\")") && l.contains("(net "));
+        line.unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let zone = item(&text, "\t(zone", "(uuid \"827ce465-");
+    let edits = [
+        ("another net", added(&track(gnd + 1)), "a track of"),
+        ("its own net", added(&track(gnd)), ""),
+        (
+            "clearance",
+            once(
+                &text,
+                zone,
+                &once(zone, "(clearance 0.1524)", "(clearance 0.16)"),
+            ),
+            "clearance",
+        ),
+        (
+            "priority",
+            once(
+                &text,
+                zone,
+                &once(zone, "\t\t(hatch", "\t\t(priority 7)\n\t\t(hatch"),
+            ),
+            "priority",
+        ),
+        (
+            "outline",
+            once(&text, zone, &moved_in(zone, "(polygon", "xy", -1.0)),
+            "outline",
+        ),
+    ];
+    for (what, edited, part) in edits {
+        assert_ne!(edited, text, "{what}");
+        let new = load_text(&edited, &tool).unwrap();
+        let changed = changed(&compare(&before, &new));
+        assert!(
+            !changed.iter().any(|c| copper.contains(&c.as_str())),
+            "{what}: {changed:?}"
+        );
+        let notes = compare_designs(&before.design, &new.design);
+        let said = all_stale_fills(&before.stale_fills, &new.stale_fills, &notes.stale_fills);
+        let said = said.join("\n");
+        assert_eq!(said.is_empty(), part.is_empty(), "{what}: {said}");
+        assert!(said.contains(part), "{what}: {said}");
+    }
+}
+
+/// The same with a board that KiCad 10 has saved. It writes other things than the version
+/// that made the board: nets by name, and no ids for teardrops.
+#[test]
+fn stale_fills_are_found_in_a_board_saved_again() {
+    let Some(tool) = kicad().filter(is_ten) else {
+        return;
+    };
+    let (_folder, path) = folder_with(&fs::read_to_string(mad("new")).unwrap());
+    let args = ["pcb", "upgrade", "--force"].map(OsStr::new);
+    let args = [&args[..], &[path.as_os_str()]].concat();
+    let limit = Duration::from_secs(120);
+    assert!(run(&tool, &args, limit, &Cancel::default()).unwrap().ok);
+    let text = fs::read_to_string(&path).unwrap();
+    let before = load(&path, &tool).unwrap();
+    assert_eq!(before.stale_fills, [""; 0]);
+
+    let zone = item(&text, "\t(zone", "(uuid \"827ce465-");
+    let track = item(&text, "\t(segment", "(end 173.8141 56.7566)");
+    let edge = item(&text, "\t(gr_arc", "(layer \"Edge.Cuts\")");
+    let edits = [
+        (
+            once(
+                &text,
+                zone,
+                &once(zone, "(clearance 0.1524)", "(clearance 0.16)"),
+            ),
+            "its clearance or pad connections changed",
+        ),
+        (once(&text, track, ""), "still goes around it"),
+        (
+            once(&text, edge, &moved(edge, "start", 0.5)),
+            "the board's edge changed",
+        ),
+    ];
+    for (edited, part) in edits {
+        assert_ne!(edited, text);
+        let new = load_text(&edited, &tool).unwrap();
+        let notes = compare_designs(&before.design, &new.design);
+        let said = notes.stale_fills.join("\n");
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+/// `moved` for the first `(name x y)` after `start`.
+fn moved_in(item: &str, start: &str, name: &str, by: f64) -> String {
+    let at = item.find(start).unwrap();
+    format!("{}{}", &item[..at], moved(&item[at..], name, by))
+}
+
+/// Vias drilled again from one side, which KiCad 10 writes to two files each.
+#[test]
+fn back_drilled_vias_are_read() {
+    let Some(tool) = kicad().filter(is_ten) else {
+        return;
+    };
+    let text = fs::read_to_string(fixture("via_spans")).unwrap();
+    let text = once(&text, "20221018", "20260206");
+    let through = "(layers \"F.Cu\" \"B.Cu\")";
+    let with = |drills: &str| {
+        let text = once(&text, through, &format!("{through} {drills}"));
+        load_text(&text, &tool)
+    };
+    let names = |b: &NativeBoard| -> Vec<String> {
+        let names = b.files.iter().map(|(n, _)| n.clone());
+        names.filter(|n| n.contains("back-drilled")).collect()
+    };
+    let bottom =
+        |size: &str, to: &str| format!("(backdrill (size {size}) (layers \"B.Cu\" \"{to}\"))");
+    let top = "(tertiary_drill (size 0.9) (layers \"F.Cu\" \"In1.Cu\"))";
+    let one = with(&bottom("0.8", "In2.Cu")).unwrap();
+    assert_eq!(names(&one), ["board-NPTH-back-drilled-back-in2.drl"]);
+    assert_eq!(
+        names(&with(top).unwrap()),
+        ["board-NPTH-back-drilled-front-in1.drl"]
+    );
+    let both = with(&format!("{} {top}", bottom("0.8", "In2.Cu"))).unwrap();
+    assert_eq!(names(&both).len(), 2);
+    // Another depth, another size, and none at all each show.
+    let none = load_text(&text, &tool).unwrap();
+    for other in [
+        with(&bottom("0.8", "In1.Cu")).unwrap(),
+        with(&bottom("0.9", "In2.Cu")).unwrap(),
+        none,
+    ] {
+        let changed = changed(&compare(&one, &other));
+        assert!(changed.iter().all(|l| l == "drill-npth"), "{changed:?}");
+        assert!(!changed.is_empty());
+    }
+    let same = with(&bottom("0.8", "In2.Cu")).unwrap();
+    assert_eq!(changed(&compare(&one, &same)), [""; 0]);
+}
+
+/// Layers that no one plots can be switched off, and settings that etchy does not use are
+/// said where KiCad would plot something else with them.
+#[test]
+fn switched_off_layers_and_saved_plot_settings() {
+    let Some(tool) = kicad() else { return };
+    let text = fs::read_to_string(mad("new")).unwrap();
+    let before = load(&mad("new"), &tool).unwrap();
+    let without = once(&text, "\t\t(35 \"F.Fab\" user)\n", "");
+    let new = load_text(&without, &tool).unwrap();
+    assert_eq!(changed(&compare(&before, &new)), [""; 0]);
+    assert!(!new.left_out.contains(&"F.Fab".into()));
+
+    let (_folder, path) = folder_with(&once(
+        &text,
+        "(subtractmaskfromsilk no)",
+        "(subtractmaskfromsilk yes)",
+    ));
+    let new = load(&path, &tool).unwrap();
+    assert!(
+        new.warnings[0].contains("subtractmaskfromsilk yes"),
+        "{:?}",
+        new.warnings
+    );
+    let notes = compare_designs(&before.design, &new.design);
+    assert!(notes.warnings[0].contains("subtractmaskfromsilk"));
+    let out = tempfile::tempdir().unwrap();
+    let args = ["gerbers", "--layers", "B.SilkS", "--board-plot-params"];
+    assert!(raw(&tool, &path, out.path(), &args));
+    let theirs = contents(out.path());
+    let (_, silk) = theirs
+        .iter()
+        .find(|(name, _)| name.to_string_lossy().contains("B_Silk"))
+        .unwrap();
+    let (_, ours) = new
+        .files
+        .iter()
+        .find(|(n, _)| n.contains("B_Silk"))
+        .unwrap();
+    assert_ne!(drawing(silk), drawing(ours));
+}
+
+#[test]
+fn a_via_with_almost_no_drill_is_named() {
+    let Some(tool) = kicad() else { return };
+    let text = fs::read_to_string(fixture("via_spans")).unwrap();
+    let (_folder, path) = folder_with(&once(&text, "(drill 0.6)", "(drill 0.00001)"));
+    let e = load(&path, &tool).unwrap_err();
+    assert!(
+        e.contains("almost no drill") && e.contains("10.000, 10.000 mm"),
+        "{e}"
+    );
+    // This is what KiCad makes of it.
+    let out = tempfile::tempdir().unwrap();
+    assert!(raw(
+        &tool,
+        &path,
+        out.path(),
+        &["drill", "--excellon-separate-th"]
+    ));
+    let all: Vec<u8> = contents(out.path()).into_values().flatten().collect();
+    assert!(String::from_utf8(all).unwrap().contains("C0.000"));
+}
+
+/// KiCad's board templates, which are beside its demos.
+#[test]
+fn every_template_is_read_whole() {
+    let Some(tool) = kicad() else { return };
+    let folder = env::var_os("ETCHY_KICAD_TEMPLATES");
+    let folder = folder.map_or("/usr/share/kicad/template".into(), PathBuf::from);
+    if !folder.is_dir() {
+        return;
+    }
+    let (read, wrong) = read_all(&folder, &tool);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(read, 19);
+}
+
 #[test]
 fn via_spans_keep_their_layers() {
     let Some(tool) = kicad() else { return };
@@ -528,8 +784,13 @@ fn every_fixture_plots() {
         let name = path.file_stem().unwrap().to_str().unwrap().to_string();
         let board = load(&path, &tool);
         if name == "unfilled_zone" {
-            let e = board.unwrap_err();
-            assert!(e.contains("GND on F.Cu"), "{e}");
+            // The file says that the zone was filled.
+            let board = board.unwrap();
+            let said = board.warnings.join("\n");
+            assert!(said.contains("no copper there") && said.contains("GND on F.Cu"));
+            let text = fs::read_to_string(&path).unwrap();
+            let e = load_text(&once(&text, "(fill yes", "(fill"), &tool).unwrap_err();
+            assert!(e.contains("not filled: GND on F.Cu"), "{e}");
             // KiCad says nothing of it.
             let folder = tempfile::tempdir().unwrap();
             assert!(raw(
@@ -628,9 +889,14 @@ fn text_variables_are_compared_as_plotted() {
         ("${FILEPATH}", "FILEPATH"),
         ("${CURRENT_DATE}", "CURRENT_DATE"),
         ("${NOT_THERE}", "${NOT_THERE}"),
+        // The same with KiCad's signs for the brackets.
+        ("{dollar}{brace}FILEPATH}", "FILEPATH"),
+        ("{dollar}{brace}FILENAME}", "board-v1.kicad_pcb"),
+        ("{dollar}{brace}REV}", "A"),
     ];
     if is_ten(&tool) {
         cases.extend([
+            ("a{slash}{dollar}{brace}FILEPATH}", "a/FILEPATH"),
             // KiCad 9 draws what is in the variable as it is written.
             ("${DEEP}", "xA"),
             ("${U1:VALUE}", "V1"),
@@ -749,40 +1015,70 @@ fn a_board_can_not_lead_kicad_elsewhere() {
     assert!(e.contains("x.ttf"), "{e}");
 }
 
+/// Compares every board in a folder with itself, as the command line does, and its plots
+/// with those of the design. Returns how many could be read, and what was wrong.
+fn read_all(folder: &Path, tool: &Tool) -> (usize, Vec<String>) {
+    let mut read = 0;
+    let mut wrong = Vec::new();
+    for path in contents(folder).into_keys() {
+        if path.extension() != Some(OsStr::new("kicad_pcb")) {
+            continue;
+        }
+        let start = std::time::Instant::now();
+        let shown = path.display();
+        let board = match load(&path, tool) {
+            Ok(board) => board,
+            // The older KiCad can't read all of them.
+            Err(e) if e.contains("needs KiCad 10") => {
+                eprintln!("{e}");
+                continue;
+            }
+            // The one of KiCad 9 goes on after its last bracket.
+            Err(e) if e.contains("Feather") && e.contains("trailing data") => continue,
+            // Its vias have a drill of 0.00001 mm.
+            Err(e) if e.contains("RoyalBlue54L-Feather") => {
+                assert!(e.contains("183 vias or pads with almost no drill"), "{e}");
+                continue;
+            }
+            // One of the templates has a zone that no one ever filled.
+            Err(e) if e.contains("stm32f100-discovery-shield") => {
+                assert!(e.contains("not filled: GND on B.Cu"), "{e}");
+                let options = BoardOptions {
+                    allow_unfilled_zones: true,
+                };
+                load_board(&path, tool, &options, &Cancel::default()).unwrap()
+            }
+            Err(e) => {
+                wrong.push(e);
+                continue;
+            }
+        };
+        read += 1;
+        eprintln!(
+            "{shown}: {} files, {:?}, left out {:?}\n{:#?}{:#?}",
+            board.files.len(),
+            start.elapsed(),
+            board.left_out,
+            board.stale_fills,
+            board.warnings
+        );
+        if let Err(e) = same_as_the_design(&path, tool, &board) {
+            wrong.push(format!("{shown}: {e}"));
+        }
+        if changed(&compare(&board, &board)) != [""; 0] {
+            wrong.push(format!("{shown} differs from itself"));
+        }
+    }
+    (read, wrong)
+}
+
 #[test]
 fn every_demo_board_is_read_whole() {
     let Some(tool) = kicad() else { return };
     let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
         return;
     };
-    let mut wrong = Vec::new();
-    let options = BoardOptions {
-        allow_unfilled_zones: true,
-    };
-    for path in contents(Path::new(&demos)).into_keys() {
-        if path.extension() != Some(OsStr::new("kicad_pcb")) {
-            continue;
-        }
-        let start = std::time::Instant::now();
-        match load_board(&path, &tool, &options, &Cancel::default()) {
-            Ok(b) => {
-                eprintln!(
-                    "{}: {} files, {:?}, left out {:?}, {:#?}",
-                    path.display(),
-                    b.files.len(),
-                    start.elapsed(),
-                    b.left_out,
-                    b.warnings
-                );
-                if let Err(e) = same_as_the_design(&path, &tool, &b) {
-                    wrong.push(format!("{}: {e}", path.display()));
-                }
-            }
-            // The older KiCad can't read all of them.
-            Err(e) if e.to_string().contains("needs KiCad 10") => eprintln!("{e}"),
-            Err(e) => wrong.push(e.to_string()),
-        }
-    }
+    let (_, wrong) = read_all(Path::new(&demos), &tool);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

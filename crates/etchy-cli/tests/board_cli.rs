@@ -244,6 +244,91 @@ fn unfilled_zone_exits_2_and_names_the_option() {
     assert!(ran.stderr.contains("GND on B.Cu"), "{ran:?}");
 }
 
+/// A track moved into the copper of another net, with nothing to see in the plots: every
+/// output has to say so beside its result, and the exit code stays as it is.
+#[test]
+fn a_stale_fill_is_said_beside_the_result() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let zone = r#"(zone (net "GND") (layer "B.Cu") (connect_pads (clearance 0.2)) (fill yes)
+        (polygon (pts (xy 20 0) (xy 29 0) (xy 29 9) (xy 20 9)))
+        (filled_polygon (layer "B.Cu") (pts (xy 20 0) (xy 29 0) (xy 29 9) (xy 20 9))))"#;
+    let old = b.read(PAIR[0]);
+    let old = old.replacen("(segment", &format!("{zone} (segment"), 1);
+    b.write(PAIR[0], &old);
+    let track = r#"(segment (start 23 3) (end 25 3) (width 0.2) (layer "B.Cu") (net "SDA"))"#;
+    b.write(
+        "moved/main.kicad_pcb",
+        &old.replacen("(segment", &format!("{track} (segment"), 1),
+    );
+    let plot = gerber("Copper,L2,Bot", &[(20, 0), (29, 9), (23, 3), (25, 3)]);
+    b.write("plots-old/gerbers/board-B_Cu.gbl", &plot);
+    let args = |more: &[&'static str]| [&[PAIR[0], "moved/main.kicad_pcb"][..], more].concat();
+
+    let clean = b.etchy(&[PAIR[0], PAIR[0]]);
+    assert!(
+        clean.stdout.contains("result: no differences\n"),
+        "{clean:?}"
+    );
+    assert!(!clean.stdout.contains("out of date"), "{clean:?}");
+
+    let ran = b.etchy(&args(&["--html", "stale.html"]));
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let beside = "result: no differences in the plots\nBUT the copper fill may be out of date";
+    assert!(ran.stdout.contains(beside), "{ran:?}");
+    assert!(
+        ran.stdout.contains("refill all zones in KiCad (B)"),
+        "{ran:?}"
+    );
+    let first = "warnings:\n  - in the new board, the copper fill of the zone GND on B.Cu";
+    assert!(ran.stderr.contains(first), "{ran:?}");
+    assert!(
+        ran.stderr.contains("a track of SDA at 23.00, 3.00 mm"),
+        "{ran:?}"
+    );
+
+    let html = b.read("stale.html");
+    let body = &html[html.find("</header>").unwrap()..];
+    assert!(
+        body[..200].contains("the copper fill may be out of date"),
+        "{body}"
+    );
+    assert!(!html.contains("are identical"), "{html}");
+
+    let ran = b.etchy(&args(&["--format", "md"]));
+    assert!(!ran.stdout.contains("No differences found"), "{ran:?}");
+    let beside = "**No differences in the plots.**\n\n⚠️ **The copper fill may be out of date";
+    assert!(ran.stdout.contains(beside), "{ran:?}");
+
+    let ran = b.etchy(&args(&["--format", "json"]));
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(json["any_changes"], false);
+    let said = json["native"]["stale_fills"][0].as_str().unwrap();
+    assert!(said.contains("the zone GND on B.Cu"));
+    assert_eq!(json["warnings"][0], said);
+
+    // With other changes, beside those.
+    b.write(
+        PAIR[1],
+        &b.read(PAIR[1])
+            .replacen("(segment", &format!("{zone} {track} (segment"), 1),
+    );
+    b.write("plots-new/gerbers/board-B_Cu.gbl", &plot);
+    let ran = b.pair(&[]);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(
+        ran.stdout
+            .contains("differences found\nBUT the copper fill"),
+        "{ran:?}"
+    );
+    let ran = b.pair(&["--format", "md"]);
+    assert!(
+        ran.stdout[..300].contains("The copper fill may be out of date"),
+        "{ran:?}"
+    );
+}
+
 #[test]
 fn options_for_other_inputs_are_refused() {
     let _one = one_at_a_time();

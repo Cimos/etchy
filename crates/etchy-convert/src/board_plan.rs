@@ -45,8 +45,13 @@ pub struct BoardPlan {
     pub backdrill_spans: BTreeSet<(String, String)>,
     pub plated: bool,
     pub non_plated: bool,
-    /// Zones with no saved copper on a layer they are on.
+    /// Zones that were never filled.
     pub unfilled: Vec<UnfilledZone>,
+    /// Zones that were filled and have no copper on a layer, as where another zone covers
+    /// all of it.
+    pub without_copper: Vec<UnfilledZone>,
+    /// Plot settings in the board that etchy does not use, by name, as they are written.
+    pub plot_settings: BTreeMap<String, String>,
     /// What a fab gets from KiCad in no file, or what etchy can't compare.
     pub notes: Vec<String>,
     /// The file's format.
@@ -98,11 +103,11 @@ impl LayerSet {
         Self(1 << at)
     }
 
-    fn and(self, other: Self) -> Self {
+    pub fn and(self, other: Self) -> Self {
         Self(self.0 & other.0)
     }
 
-    fn with(self, other: Self) -> Self {
+    pub fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
@@ -110,7 +115,7 @@ impl LayerSet {
         Self(self.0 & !other.0)
     }
 
-    fn is_empty(self) -> bool {
+    pub fn is_empty(self) -> bool {
         self.0 == 0
     }
 
@@ -207,20 +212,39 @@ pub(crate) fn plan_tree(root: &Node) -> Result<BoardPlan, ConvertError> {
         plotted: plotted.fold(LayerSet::default(), LayerSet::with),
         masks: layers.sides(".Mask"),
         something: LayerSet::default(),
+        lost_openings: BTreeSet::new(),
+        tiny: (0, (0, 0)),
         layers,
         plan: &mut plan,
     };
     for node in root.as_list().unwrap_or_default() {
         reader.item(node, None)?;
     }
-    let (used, layers) = (reader.used, reader.layers);
-    plan.left_out = layers.names(used.without(reader.plotted));
+    if let (count @ 1.., (x, y)) = reader.tiny {
+        return bad(format!(
+            "has {count} vias or pads with almost no drill, the first at {:.3}, {:.3} mm; KiCad \
+             writes a drill of 0 mm for them, which no one can make or compare. Give them a \
+             real drill size",
+            x as f64 / 1e6,
+            y as f64 / 1e6
+        ));
+    }
+    let lost: Vec<String> = reader.lost_openings.iter().cloned().collect();
+    let (used, plotted, layers) = (reader.used, reader.plotted, reader.layers);
+    if !lost.is_empty() {
+        plan.notes.push(format!(
+            "the board has pads with openings on {}, which it does not have; no one gets those",
+            lost.join(" and ")
+        ));
+    }
+    plan.left_out = layers.names(used.without(plotted));
     let outline = layers.find("Edge.Cuts").unwrap_or_default();
     if used.and(outline).is_empty() {
         plan.notes
             .push("the board has no outline: nothing is drawn on Edge.Cuts".into());
     }
     plan.notes.extend(notes(root));
+    plan.plot_settings = plot_settings(root);
     let through = (String::from("F.Cu"), String::from("B.Cu"));
     for file in plan.holes.keys() {
         match file {
@@ -242,14 +266,14 @@ const ABOVE: [&str; 3] = ["F.SilkS", "F.Paste", "F.Mask"];
 const BELOW: [&str; 4] = ["B.Mask", "B.Paste", "B.SilkS", "Edge.Cuts"];
 
 /// The layers of a board, by KiCad's own names.
-struct Layers {
+pub(crate) struct Layers {
     copper: Vec<String>,
     /// All that the board has, the copper first.
     all: Vec<String>,
 }
 
 impl Layers {
-    fn read(root: &Node) -> Result<Self, ConvertError> {
+    pub fn read(root: &Node) -> Result<Self, ConvertError> {
         let mut tables = lists(root, "layers");
         let (Some(table), None) = (tables.next(), tables.next()) else {
             return bad("does not have one table of layers");
@@ -317,7 +341,7 @@ impl Layers {
         [some(&ABOVE), self.copper.clone(), some(&BELOW)].concat()
     }
 
-    fn find(&self, name: &str) -> Option<LayerSet> {
+    pub fn find(&self, name: &str) -> Option<LayerSet> {
         let at = self.all.iter().position(|n| n == name)?;
         Some(LayerSet::one(at))
     }
@@ -335,35 +359,62 @@ impl Layers {
         layers.fold(LayerSet::default(), LayerSet::with)
     }
 
-    fn names(&self, layers: LayerSet) -> Vec<String> {
+    pub fn names(&self, layers: LayerSet) -> Vec<String> {
         let all = self.all.iter().enumerate();
         all.filter(|(at, _)| layers.has(*at))
             .map(|(_, name)| name.clone())
             .collect()
     }
 
-    /// The layers that a name in the file stands for: itself, or several for `*.Cu`.
-    fn named(&self, name: &str) -> Result<LayerSet, ConvertError> {
-        let last = self.copper.len() - 1;
-        match name {
-            "*.Cu" => return Ok(self.copper(0, last)),
-            "*In.Cu" => return Ok(self.copper(1, last - 1)),
-            "F&B.Cu" => return Ok(self.sides(".Cu")),
-            "*.Adhes" | "*.Paste" | "*.Mask" | "*.SilkS" | "*.Fab" | "*.CrtYd" => {
-                return Ok(self.sides(&name[1..]))
-            }
-            _ => {}
-        }
-        // KiCad says nothing about an item on a layer that the board does not have, and
-        // plots it nowhere.
-        match self.find(name) {
-            Some(layer) => Ok(layer),
-            None => bad(format!(
-                "has something on the layer {name}, which is not in its table of layers; \
-                 KiCad would leave it out"
-            )),
+    pub fn all_copper(&self) -> LayerSet {
+        self.copper(0, self.copper.len() - 1)
+    }
+
+    /// The copper from the first to the last of these.
+    pub fn between(&self, layers: LayerSet) -> LayerSet {
+        let on = |at: &usize| layers.has(*at);
+        let first = (0..self.copper.len()).find(on);
+        let last = (0..self.copper.len()).rev().find(on);
+        match (first, last) {
+            (Some(first), Some(last)) => self.copper(first, last),
+            _ => LayerSet::default(),
         }
     }
+
+    /// The layers that a name in the file stands for: itself, or several for `*.Cu`.
+    /// `None` is a layer that the board does not have.
+    fn named(&self, name: &str) -> Option<LayerSet> {
+        let last = self.copper.len() - 1;
+        match name {
+            "*.Cu" => Some(self.all_copper()),
+            "*In.Cu" => Some(self.copper(1, last - 1)),
+            "F&B.Cu" => Some(self.sides(".Cu")),
+            "*.Adhes" | "*.Paste" | "*.Mask" | "*.SilkS" | "*.Fab" | "*.CrtYd" => {
+                Some(self.sides(&name[1..]))
+            }
+            _ => self.find(name),
+        }
+    }
+
+    /// Every layer named for an item, leaving out those that the board does not have.
+    pub fn set_of(&self, node: &Node) -> LayerSet {
+        let sets = names_of(node).filter_map(|name| self.named(name));
+        sets.fold(LayerSet::default(), LayerSet::with)
+    }
+}
+
+/// The names of the layers that an item is on, as they are written.
+fn names_of(node: &Node) -> impl Iterator<Item = &str> {
+    let all = lists(node, "layer").chain(lists(node, "layers"));
+    let names = all.flat_map(|l| l.as_list().unwrap_or_default().iter().skip(1));
+    // `(layer "F.SilkS" knockout)`
+    names.filter_map(Node::text).filter(|n| *n != "knockout")
+}
+
+/// Whether a layer with this name is one that is plotted.
+fn would_be_plotted(name: &str) -> bool {
+    let kinds = [".Cu", ".Mask", ".Paste", ".SilkS", ".Silkscreen"];
+    name == "Edge.Cuts" || kinds.iter().any(|kind| name.ends_with(kind))
 }
 
 /// Where a footprint is and how it is turned.
@@ -446,6 +497,10 @@ struct Reader<'a> {
     used: LayerSet,
     plotted: LayerSet,
     masks: LayerSet,
+    /// Layers with openings for pads that the board does not have.
+    lost_openings: BTreeSet<String>,
+    /// Holes too small to be holes, and the first of them.
+    tiny: (usize, Point),
     /// Layers that are known to have something on them.
     something: LayerSet,
     plan: &'a mut BoardPlan,
@@ -519,23 +574,31 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// The layers an item is on.
-    fn layers_of(&self, node: &Node) -> Result<LayerSet, ConvertError> {
+    /// The layers an item is on. KiCad says nothing about one on a layer that the board
+    /// does not have, and plots it nowhere. That is an error if there is something to lose.
+    fn layers_of(&mut self, node: &Node) -> Result<LayerSet, ConvertError> {
         let mut found = LayerSet::default();
-        for list in lists(node, "layer").chain(lists(node, "layers")) {
-            let names = list.as_list().unwrap_or_default().iter().skip(1);
-            for name in names.filter_map(Node::text) {
-                // `(layer "F.SilkS" knockout)`
-                if name != "knockout" {
-                    found = found.with(self.layers.named(name)?);
-                }
+        let mut missing = Vec::new();
+        for name in names_of(node) {
+            match self.layers.named(name) {
+                Some(layers) => found = found.with(layers),
+                None => missing.push(name),
+            }
+        }
+        let is_pad = head(node) == Some("pad");
+        let has_copper = !found.and(self.layers.all_copper()).is_empty();
+        for name in missing.into_iter().filter(|name| would_be_plotted(name)) {
+            if is_pad && !name.ends_with(".Cu") {
+                self.lost_openings.insert(name.to_string());
+            } else if !(is_pad && has_copper) {
+                return bad(format!(
+                    "has something on the layer {name}, which is not in its table of layers, \
+                     at line {}; KiCad would leave it out",
+                    node.span.start.line
+                ));
             }
         }
         Ok(found)
-    }
-
-    fn all_copper(&self) -> LayerSet {
-        self.layers.copper(0, self.layers.copper.len() - 1)
     }
 
     fn mark(&mut self, node: &Node) -> Result<LayerSet, ConvertError> {
@@ -544,8 +607,12 @@ impl Reader<'_> {
         Ok(layers)
     }
 
-    fn need_copper(&self, node: &Node, what: &str) -> Result<(), ConvertError> {
-        if !self.layers_of(node)?.and(self.all_copper()).is_empty() {
+    fn need_copper(&mut self, node: &Node, what: &str) -> Result<(), ConvertError> {
+        if !self
+            .layers_of(node)?
+            .and(self.layers.all_copper())
+            .is_empty()
+        {
             return Ok(());
         }
         bad(format!(
@@ -640,6 +707,7 @@ impl Reader<'_> {
         }
         let drill = lists(node, "drill").next();
         let drill = drill.map(|d| length(d, 1)).transpose()?;
+        self.see_hole(drill, at);
         if drill != Some(0) {
             let file = DrillFile::Plated(
                 self.layers.copper[from].clone(),
@@ -669,6 +737,14 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// KiCad writes sizes with three digits after the point, so this one becomes 0.
+    fn see_hole(&mut self, size: Option<i64>, at: Point) {
+        if size.is_some_and(|size| (1..500).contains(&size)) {
+            let (count, first) = self.tiny;
+            self.tiny = (count + 1, if count == 0 { at } else { first });
+        }
+    }
+
     /// The place of a copper layer in the stack.
     fn copper_at(&self, name: &str, node: &Node) -> Result<usize, ConvertError> {
         match self.layers.copper.iter().position(|n| n == name) {
@@ -689,7 +765,7 @@ impl Reader<'_> {
         if kind == "thru_hole" {
             // KiCad gives a plated hole a ring on every layer, also where the file has
             // `F&B.Cu` for it.
-            layers = layers.with(self.all_copper());
+            layers = layers.with(self.layers.all_copper());
         }
 
         let own = Place::read(node)?;
@@ -728,15 +804,23 @@ impl Reader<'_> {
         }
 
         // An opening can be smaller than its pad, but not all of them are gone.
-        let openings = layers.without(self.all_copper());
+        let openings = layers.without(self.layers.all_copper());
         self.expect(openings, node, "pad", vec![])?;
+        if kind.ends_with("thru_hole") {
+            self.see_hole(hole.or(Some(1)), centre);
+        }
         let plain = matches!(shape, "circle" | "oval" | "rect" | "roundrect")
             && kind != "np_thru_hole"
             && !is_set(node, "remove_unused_layers")
             && lists(node, "padstack").next().is_none()
             && lists(node, "size").all(|s| length(s, 1).is_ok_and(|n| n > 0));
         if plain {
-            self.expect(layers.and(self.all_copper()), node, "pad", vec![drawn_at])?;
+            self.expect(
+                layers.and(self.layers.all_copper()),
+                node,
+                "pad",
+                vec![drawn_at],
+            )?;
         }
         Ok(())
     }
@@ -761,16 +845,21 @@ impl Reader<'_> {
         }
         let missing = layers.and(self.plotted).without(filled);
         if !missing.is_empty() {
-            if self.plan.unfilled.len() >= MAX_UNFILLED {
-                return bad(format!(
-                    "has more than {MAX_UNFILLED} zones that are not filled"
-                ));
+            // `(fill yes ...)` is a zone that has been filled.
+            let mut fills = lists(node, "fill").flat_map(|f| f.as_list().unwrap_or_default());
+            let was_filled = fills.any(|word| word.as_atom() == Some("yes"));
+            let list = match was_filled {
+                true => &mut self.plan.without_copper,
+                false => &mut self.plan.unfilled,
+            };
+            if list.len() >= MAX_UNFILLED {
+                return bad(format!("has more than {MAX_UNFILLED} zones without copper"));
             }
             let net = value(node, "net_name").or_else(|| {
                 // From KiCad 10 the net itself is the name.
                 value(node, "net").filter(|n| n.parse::<u64>().is_err())
             });
-            self.plan.unfilled.push(UnfilledZone {
+            list.push(UnfilledZone {
                 net: net.unwrap_or_default().into(),
                 name: value(node, "name").unwrap_or_default().into(),
                 layers: self.layers.names(missing),
@@ -778,6 +867,39 @@ impl Reader<'_> {
         }
         Ok(())
     }
+}
+
+/// Settings for Gerbers that a board has saved and etchy does not use, where they differ
+/// from what it does use. They change what a maker gets.
+fn plot_settings(root: &Node) -> BTreeMap<String, String> {
+    let setup = lists(root, "setup").flat_map(|n| lists(n, "pcbplotparams"));
+    let mut found = BTreeMap::new();
+    for line in setup.flat_map(|n| n.as_list().unwrap_or_default()) {
+        let (Some(name), Some(words)) = (head(line), line.as_list()) else {
+            continue;
+        };
+        let text = words.get(1).and_then(Node::text).unwrap_or_default();
+        let is_on = matches!(text, "yes" | "true");
+        let differs = match name {
+            "subtractmaskfromsilk"
+            | "useauxorigin"
+            | "mirror"
+            | "psnegative"
+            | "plotinvisibletext" => is_on,
+            "plotreference" | "plotvalue" | "plotfptext" | "excludeedgelayer" => !is_on,
+            // A bit for each layer that is drawn on all the others.
+            "plot_on_all_layers_selection" => text
+                .trim_start_matches("0x")
+                .bytes()
+                .any(|b| b != b'0' && b != b'_'),
+            "gerberprecision" => text != "6",
+            _ => false,
+        };
+        if differs {
+            found.insert(name.to_string(), text.to_string());
+        }
+    }
+    found
 }
 
 /// What KiCad puts in none of the files.
@@ -912,7 +1034,17 @@ mod tests {
             name: String::new(),
             layers: names(&["F.Cu"]),
         };
-        assert_eq!(fixture("unfilled_zone").unfilled, [zone]);
+        // It says that it was filled, so there may be no room for copper.
+        let plan = fixture("unfilled_zone");
+        assert_eq!(plan.unfilled, []);
+        assert_eq!(plan.without_copper, std::slice::from_ref(&zone));
+        let text = corpus("fixtures/kicad7/unfilled_zone.kicad_pcb");
+        let text = String::from_utf8(text)
+            .unwrap()
+            .replace("(fill yes", "(fill");
+        let plan = plan_board(text.as_bytes()).unwrap();
+        assert_eq!(plan.unfilled, [zone]);
+        assert_eq!(plan.without_copper, []);
     }
 
     #[test]
@@ -1111,15 +1243,76 @@ mod tests {
                 r#"(gr_line (start 0 0) (end 1 1) (layer "B.SilkS"))"#,
                 "B.SilkS",
             ),
-            (r#"(gr_line (start 0 0) (end 1 1) (layer "Nope"))"#, "Nope"),
             (
-                r#"(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste"))"#,
-                "F.Paste",
+                r#"(pad "1" smd rect (at 0 0) (size 1 1) (layers "In5.Cu" "F.Mask"))"#,
+                "In5.Cu",
+            ),
+            (r#"(zone (layers "F.Cu" "In5.Cu"))"#, "In5.Cu"),
+            (
+                r#"(gr_line (start 0 0) (end 1 1) (layer "Inner2.Cu"))"#,
+                "Inner2.Cu",
             ),
         ] {
             let e = error(item);
             assert!(e.contains(part), "{e}");
         }
+    }
+
+    /// Nothing of these would be plotted, whatever the layer.
+    #[test]
+    fn items_on_layers_that_are_switched_off_are_fine() {
+        for item in [
+            r#"(gr_line (start 0 0) (end 1 1) (layer "B.Fab"))"#,
+            r#"(gr_text "x" (at 0 0) (layer "User.7"))"#,
+            r#"(gr_line (start 0 0) (end 1 1) (layer "Nope"))"#,
+            r#"(footprint "x" (layer "F.Cu") (fp_text user "x" (at 0 0) (layer "B.CrtYd")))"#,
+            // KiCad's templates have both of these.
+            r#"(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu" "In5.Cu"))"#,
+            r#"(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "In5.Cu"))"#,
+        ] {
+            assert_eq!(plan(item).left_out, [""; 0], "{item}");
+        }
+        // Openings are lost, but the maker's files have no such layer either.
+        let pad = r#"(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste"))"#;
+        let notes = plan(pad).notes;
+        assert!(
+            notes.iter().any(|n| n.contains("openings on F.Paste")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn holes_of_no_size_are_named() {
+        let via = r#"(via (at 3 4) (size 0.5) (drill 0.00001) (layers "F.Cu" "B.Cu"))"#;
+        let e = error(&format!("{via}{via}"));
+        assert!(
+            e.contains("2 vias or pads") && e.contains("3.000, 4.000 mm"),
+            "{e}"
+        );
+        assert!(
+            error(r#"(pad "1" thru_hole circle (at 0 0) (size 1 1) (layers "*.Cu"))"#)
+                .contains("almost no drill")
+        );
+        plan(r#"(via (at 3 4) (size 0.5) (drill 0.001) (layers "F.Cu" "B.Cu"))"#);
+    }
+
+    #[test]
+    fn plot_settings_that_matter_are_listed() {
+        let settings = |text: &str| {
+            let plan = plan(&format!("(setup (pcbplotparams {text}))"));
+            plan.plot_settings.into_keys().collect::<Vec<_>>()
+        };
+        let usual = "(subtractmaskfromsilk no) (useauxorigin no) (gerberprecision 6) \
+            (plot_on_all_layers_selection 0x00000000_00000000) (plotreference yes) (hidednponfab yes)";
+        assert_eq!(settings(usual), [""; 0]);
+        assert_eq!(
+            settings("(subtractmaskfromsilk yes)"),
+            ["subtractmaskfromsilk"]
+        );
+        assert_eq!(
+            settings("(plot_on_all_layers_selection 0x00000000_00000080) (plotvalue false)"),
+            ["plot_on_all_layers_selection", "plotvalue"]
+        );
     }
 
     #[test]

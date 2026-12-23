@@ -1295,6 +1295,10 @@ struct NativeInfo {
     left_out: Vec<String>,
     /// The folders of the design. No program in them is to be run.
     folders: Vec<std::path::PathBuf>,
+    /// Zones whose saved copper does not fit the board.
+    stale_fills: Vec<String>,
+    /// What is compared besides the plots.
+    design: std::sync::Arc<etchy_convert::DesignFacts>,
 }
 
 /// One loaded schematic PDF revision (#63): the raw bytes, rasterized when both
@@ -3061,6 +3065,17 @@ impl ViewApp {
         self.measure_mode = false;
     }
 
+    /// The saved copper of a KiCad zone may not fit its board any more, so the changes on
+    /// screen may not be all.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fill_may_be_stale(&self) -> bool {
+        let native = [&self.src_old, &self.src_new].into_iter().flatten();
+        let mut native =
+            native.filter(|s| matches!(s, LoadedSource::Board(b) if b.native.is_some()));
+        let mut warnings = self.diff.report.warnings.iter();
+        native.next().is_some() && warnings.any(|w| etchy_convert::is_about_stale_fill(w))
+    }
+
     /// A list of circuit changes is on screen, so there is no canvas.
     fn circuit_shown(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -3713,8 +3728,17 @@ fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<Boa
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let (Some(o), Some(n)) = (&old.native, &new.native) {
-        let line = etchy_convert::how_read(&o.read_with, &o.left_out, &n.left_out);
-        d.report.warnings.insert(0, line);
+        let notes = etchy_convert::compare_designs(&o.design, &n.design);
+        let between = &notes.stale_fills;
+        // What can hide a change comes first.
+        let mut first = etchy_convert::all_stale_fills(&o.stale_fills, &n.stale_fills, between);
+        first.push(etchy_convert::how_read(
+            &o.read_with,
+            &o.left_out,
+            &n.left_out,
+        ));
+        first.extend(notes.warnings);
+        d.report.warnings.splice(0..0, first);
     }
     Ok(d)
 }
@@ -3755,7 +3779,8 @@ fn single_from_source(src: &LoadedSource) -> anyhow::Result<BoardDiff> {
             if let Some(native) = &b.native {
                 let left_out = &native.left_out;
                 let line = etchy_convert::how_read(&native.read_with, left_out, left_out);
-                d.report.warnings.insert(0, line);
+                let first = native.stale_fills.iter().cloned().chain([line]);
+                d.report.warnings.splice(0..0, first);
             }
             Ok(d)
         }
@@ -4152,6 +4177,8 @@ fn load_source_any(
                 read_with: plotted.read_with,
                 left_out: plotted.left_out,
                 folders: plotted.folders,
+                stale_fills: plotted.stale_fills,
+                design: plotted.design,
             })),
         }));
     }
@@ -4805,6 +4832,13 @@ impl eframe::App for ViewApp {
                             .size(14.0)
                             .strong(),
                         );
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if self.fill_may_be_stale() {
+                            ui.add_space(10.0);
+                            let text = egui::RichText::new("[!] copper fill may be out of date");
+                            ui.label(text.size(14.0).strong().color(C_REMOVED))
+                                .on_hover_text(etchy_convert::STALE_RESULT);
+                        }
                     }
                 });
             });

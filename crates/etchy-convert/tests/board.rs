@@ -7,7 +7,8 @@ use std::time::Instant;
 use std::{env, fs};
 
 use etchy_convert::{
-    board_files, load_board, match_drills, BoardOptions, Cancel, ConvertError, NativeBoard, Tool,
+    board_files, compare_designs, load_board, match_drills, BoardOptions, Cancel, ConvertError,
+    NativeBoard, Tool,
 };
 
 /// The fake tool. `ETCHY_FAKE_KICAD` names it when the tests run on another
@@ -387,7 +388,7 @@ fn tool_warnings_are_kept() {
     let _one = one_at_a_time();
     let bench = Bench::new();
     let plan = format!(
-        "{PLOT}\ncomplain 12:10:01: Font 'X' not found\nprint Plotted to '/tmp/x'.\nprint Done.\n\
+        "{PLOT}\ncomplain 12:10:01: Font 'X' not found\nprint-filled Plotted to 'OUTPUT/x'.\nprint-drill Done.\n\
          complain Fontconfig error: x"
     );
     let board = bench
@@ -395,6 +396,131 @@ fn tool_warnings_are_kept() {
         .unwrap();
     // Both runs say it, and it is listed once.
     assert_eq!(board.warnings, ["KiCad: Font 'X' not found"]);
+}
+
+/// KiCad's progress is in the user's language.
+#[test]
+fn progress_in_any_language_is_no_warning() {
+    let _one = one_at_a_time();
+    let bench = Bench::new();
+    let plan = format!(
+        "{PLOT}\nprint-filled Plot in \"OUTPUT/board-F_Cu.gtl\" geschrieben.\n\
+         print-filled Datei \"OUTPUT/board-NPTH.drl\" wurde erstellt\nprint-drill Fertig.\n\
+         complain Schriftart 'X' fehlt in FOLDER/board.kicad_pcb"
+    );
+    let plan = plan.replace("complain", "complain-filled");
+    let board = bench
+        .load_with("10.0.9", &plan, BoardOptions::default())
+        .unwrap();
+    assert_eq!(
+        board.warnings,
+        ["KiCad: Schriftart 'X' fehlt in main.kicad_pcb"]
+    );
+    // Anything else on the same output stays.
+    let plan = format!("{PLOT}\nprint Etwas ist falsch\nprint Fertig.");
+    let board = bench
+        .load_with("10.0.9", &plan, BoardOptions::default())
+        .unwrap();
+    assert_eq!(board.warnings.len(), 2);
+}
+
+/// KiCad 10 writes the holes that are drilled from the back twice, under two names.
+#[test]
+fn back_drills_are_compared_once() {
+    let _one = one_at_a_time();
+    let back = |layers: &str, name: &str| {
+        let bench = Bench::new();
+        bench.edit(
+            "design/main.kicad_pcb",
+            "(drill 0.3) (layers \"F.Cu\" \"B.Cu\")",
+            &format!(
+                "(drill 0.3) (layers \"F.Cu\" \"B.Cu\") (backdrill (size 0.5) (layers {layers}))"
+            ),
+        );
+        bench.write(&format!("plots/drill/{name}"), &drill("0.500", 1));
+        bench
+    };
+    for (layers, numbers, second, ours) in [
+        ("\"B.Cu\" \"In2.Cu\"", "4_3", "in2-back", "back-in2"),
+        ("\"F.Cu\" \"In1.Cu\"", "1_2", "front-in1", "front-in1"),
+        ("\"B.Cu\" \"In1.Cu\"", "4_2", "in1-back", "back-in1"),
+    ] {
+        let first = format!("board_Backdrills_Drill_{numbers}.drl");
+        let bench = back(layers, &first);
+        let name = format!("board-NPTH-back-drilled-{ours}.drl");
+        let has = |b: &NativeBoard| b.files.iter().filter(|(n, _)| *n == name).count();
+        assert_eq!(has(&bench.load().unwrap()), 1, "{first}");
+        // KiCad 10.0.5 has the layers the other way round.
+        let (a, b) = second.split_once('-').unwrap();
+        let turned = format!("plots/drill/board-{b}-{a}-backdrill.drl");
+        bench.write(&turned, &drill("0.500", 1));
+        assert_eq!(has(&bench.load().unwrap()), 1, "{turned}");
+        bench.write(&turned, &drill("0.500", 2));
+        assert!(bench.error().contains("twice"));
+        fs::remove_file(bench.path(&turned)).unwrap();
+        let second = format!("plots/drill/board-{second}-backdrill.drl");
+        bench.write(&second, &format!("; a remark\n{}", drill("0.500", 1)));
+        assert_eq!(has(&bench.load().unwrap()), 1, "{second}");
+        bench.write(&second, &drill("0.500", 2));
+        assert!(bench.error().contains("twice"));
+        bench.write(&second, &drill("0.600", 1));
+        assert!(bench.error().contains("twice"));
+        // The second name alone is not enough.
+        fs::remove_file(bench.path(&format!("plots/drill/{first}"))).unwrap();
+        assert!(bench.error().contains("Backdrills_Drill"));
+    }
+}
+
+/// A track in the copper of another net, which nothing in the plots shows.
+#[test]
+fn stale_fills_are_found() {
+    let _one = one_at_a_time();
+    let bench = Bench::new();
+    let old = bench.load().unwrap();
+    assert_eq!(old.stale_fills, [""; 0]);
+    bench.edit(
+        "design/main.kicad_pcb",
+        "(zone (net 1)",
+        "(segment (start 5 1) (end 6 1) (width 0.2) (layer \"In2.Cu\") (net 2)) (zone (net 1)",
+    );
+    bench.edit(
+        "plots/gerbers/board-In2_Cu.g2",
+        "M02*",
+        "X5000000Y-1000000D03*\nM02*",
+    );
+    let new = bench.load().unwrap();
+    assert_eq!(new.stale_fills.len(), 1);
+    assert!(new.stale_fills[0].contains("GND on In2.Cu"));
+    // The zone changed and its copper did not.
+    bench.write("design/main.kicad_pcb", BOARD);
+    bench.edit(
+        "design/main.kicad_pcb",
+        "(xy 9 0) (xy 9 9)",
+        "(xy 9 0) (xy 9 12)",
+    );
+    let new = bench.load().unwrap();
+    let notes = compare_designs(&old.design, &new.design);
+    assert!(notes.stale_fills[0].contains("outline"), "{notes:?}");
+    assert_eq!(
+        compare_designs(&old.design, &old.design).stale_fills,
+        [""; 0]
+    );
+}
+
+#[test]
+fn saved_plot_settings_are_listed() {
+    let _one = one_at_a_time();
+    let bench = Bench::new();
+    let old = bench.load().unwrap();
+    bench.edit(
+        "design/main.kicad_pcb",
+        "(net 0 \"\")",
+        "(setup (pcbplotparams (subtractmaskfromsilk yes))) (net 0 \"\")",
+    );
+    let new = bench.load().unwrap();
+    assert!(new.warnings[0].contains("subtractmaskfromsilk yes"));
+    let notes = compare_designs(&old.design, &new.design);
+    assert!(notes.warnings[0].contains("subtractmaskfromsilk: old not set, new yes"));
 }
 
 #[test]

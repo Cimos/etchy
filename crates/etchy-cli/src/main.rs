@@ -809,6 +809,10 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     let mut diff = compare_detailed(&old, &new).context("comparing revisions")?;
     let mut report = report_with_load_warnings(&diff, ow, nw, of, nf);
 
+    if let Some(native) = &native {
+        native.add_warnings(&mut report.warnings);
+    }
+
     // Waivers (#425) apply to the same diff every output reads. Their warnings
     // (stale waivers, partial overlaps) join the report's warnings so no output
     // can drop them.
@@ -863,7 +867,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
                 s.push_str(&w.to_markdown(limit));
             }
             if let Some(native) = &native {
-                s.push_str(&format!("\n{}\n", native.line()));
+                s = native.add_to_markdown(s);
             }
             verdict.append_markdown_note(&mut s);
             s
@@ -876,11 +880,11 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
                     eprintln!("  - {w}");
                 }
             }
-            let mut s = format_summary(&report, &verdict, waived.as_ref());
-            if let Some(native) = &native {
-                s.push_str(&format!("\n{}", native.line()));
+            let s = format_summary(&report, &verdict, waived.as_ref());
+            match &native {
+                Some(native) => native.add_to_summary(s),
+                None => s,
             }
-            s
         }
     };
     write_stdout(&out, Exit::from_passed(verdict.passed))?;

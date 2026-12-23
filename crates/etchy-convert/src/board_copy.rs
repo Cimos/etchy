@@ -198,11 +198,7 @@ impl Changes {
 
     fn collect(&mut self, node: &Node, fill: &Fill) -> Result<(), ConvertError> {
         if let Some(text) = node.text() {
-            let settled = if has_variables(text) {
-                fill.settle(text)
-            } else {
-                text.into()
-            };
+            let settled = fill.settle(text);
             if settled == text {
                 self.nodes += 1;
             } else {
@@ -444,6 +440,11 @@ const FROM_OUTSIDE: [&str; 6] = [
 /// Those that KiCad takes from the name of the file, which is another in the copy.
 const FROM_NAME: [&str; 2] = ["FILENAME", "PROJECTNAME"];
 
+/// The same before KiCad's escapes are read.
+fn may_have_variables(text: &str) -> bool {
+    has_variables(text) || text.contains("{dollar}") || text.contains("{brace}")
+}
+
 fn has_variables(text: &str) -> bool {
     text.contains("${") || text.contains("@{")
 }
@@ -484,6 +485,62 @@ fn first_variable(text: &str) -> Option<(&str, char, &str, &str)> {
     None
 }
 
+/// Text as KiCad draws it: `{slash}` is `/` there, and `{dollar}{brace}X}` is `${X}`,
+/// which it then fills in.
+fn unescaped(text: &str) -> String {
+    unescaped_to(text, 0)
+}
+
+fn unescaped_to(text: &str, level: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let mut open = 1;
+        let end = after.bytes().position(|b| {
+            open += i32::from(b == b'{') - i32::from(b == b'}');
+            open == 0
+        });
+        let inside = &after[..end.unwrap_or(after.len())];
+        // One of these signs before the bracket gives it another meaning.
+        let is_kept = before.ends_with(['$', '~', '^', '_']);
+        let put = match inside {
+            _ if is_kept || end.is_none() => None,
+            "dblquote" => Some("\""),
+            "quote" => Some("'"),
+            "lt" => Some("<"),
+            "gt" => Some(">"),
+            "backslash" => Some("\\"),
+            "slash" => Some("/"),
+            "bar" => Some("|"),
+            "comma" => Some(","),
+            "colon" => Some(":"),
+            "space" => Some(" "),
+            "dollar" => Some("$"),
+            "tab" => Some("\t"),
+            "return" => Some("\n"),
+            "brace" => Some("{"),
+            _ => None,
+        };
+        match put {
+            Some(put) => out.push_str(put),
+            None => {
+                out.push('{');
+                match level < MAX_LEVELS {
+                    true => out.push_str(&unescaped_to(inside, level + 1)),
+                    false => out.push_str(inside),
+                }
+                if end.is_some() {
+                    out.push('}');
+                }
+            }
+        }
+        rest = end.map_or("", |end| &after[end + 1..]);
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Fills in what KiCad would take from the computer and not from the design.
 struct Fill<'a> {
     name: &'a str,
@@ -497,7 +554,17 @@ impl Fill<'_> {
     /// The date, the time, a path and git's state become their own names, which are the
     /// same on both sides. The name of the file is filled in as it is.
     fn settle(&self, text: &str) -> String {
-        self.settle_to(text, 0)
+        if !may_have_variables(text) {
+            return text.into();
+        }
+        let shown = unescaped(text);
+        let settled = self.settle_to(&shown, 0);
+        // Text that stays the same is left as it was written.
+        if settled == shown {
+            text.into()
+        } else {
+            settled
+        }
     }
 
     fn write(&self, out: &mut String, text: &str) {
@@ -574,6 +641,8 @@ impl Texts {
     }
 
     fn add(&mut self, name: &str, text: &str) {
+        let shown = may_have_variables(text).then(|| unescaped(text));
+        let text = shown.as_deref().unwrap_or(text);
         let values = self.values.entry(name.to_ascii_lowercase()).or_default();
         if !values.contains(text) {
             values.insert(text.into());
@@ -607,11 +676,12 @@ impl Texts {
                 }
                 _ => None,
             };
+            let text = text.filter(|t| may_have_variables(t)).map(unescaped);
             if let Some(text) = text.filter(|t| has_variables(t)) {
                 let mut layers = lists(child, "layer").chain(lists(node, "layer"));
                 let layer = layers.next().and_then(|l| l.as_list()?.get(1)?.text());
                 let is_plotted = layer.is_none_or(|l| plotted.iter().any(|p| p == l));
-                self.shown.push((text.into(), is_plotted));
+                self.shown.push((text, is_plotted));
             }
         }
     }
@@ -978,6 +1048,19 @@ mod tests {
             ),
             ("@{1+1}", "@{1+1}", ""),
             ("${A", "${A", ""),
+            // KiCad reads these as the ones above.
+            ("{dollar}{brace}FILEPATH}", "FILEPATH", "${FILEPATH}"),
+            (
+                "a{slash}{dollar}{brace}FILENAME}",
+                "a/my.v1.kicad_pcb",
+                "${FILENAME}",
+            ),
+            (
+                "{slash}{dollar}{brace}REVISION}",
+                "{slash}{dollar}{brace}REVISION}",
+                "",
+            ),
+            ("{brace}x}", "{brace}x}", ""),
             ("}{${", "}{${", ""),
         ] {
             let (got, notes) = text(given);
@@ -1032,6 +1115,9 @@ mod tests {
         // text is drawn.
         assert!(read(&text(&"${FILENAME}".repeat(100_000))).is_err());
         assert!(read(&format!("(net 1 \"{}\")", "${FILENAME}".repeat(1_400_000))).is_err());
+        // The same behind KiCad's signs for brackets.
+        assert!(read(&text(&"{dollar}{brace}B}".repeat(2))).is_err());
+        let _ = read(&text(&"{".repeat(1_000_000)));
         // One inside another, and none that ends.
         let deep = format!("{}{}", "${".repeat(300_000), "}".repeat(300_000));
         // It is not of use what these give, only that they end.

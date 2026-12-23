@@ -894,6 +894,8 @@ mod tests {
                 read_with: read_with.into(),
                 left_out: vec!["F.Fab".into()],
                 folders: vec![std::path::PathBuf::from("/b").join(label)],
+                stale_fills: vec![],
+                design: Default::default(),
             })),
         })
     }
@@ -947,6 +949,47 @@ mod tests {
         assert_eq!(report.layers.len(), 3);
         assert_eq!(report.totals.layers_changed, 2);
         draw(&mut app);
+    }
+
+    /// Nothing on the canvas shows that a track lies in old copper, so the bar does.
+    #[test]
+    fn a_stale_fill_is_said_beside_the_result() {
+        let mut app = app();
+        app.src_old = Some(native("a", "KiCad 10.0.9", &[TOP]));
+        app.src_new = Some(native("b", "KiCad 10.0.9", &[TOP]));
+        app.run_now(app.compare_request());
+        assert!(!app.fill_may_be_stale());
+        let warnings = app.diff.report.warnings.len();
+
+        if let Some(LoadedSource::Board(b)) = &mut app.src_new {
+            let said = "the copper fill of the zone GND on F.Cu may be out of date: x";
+            let info = NativeInfo {
+                read_with: "KiCad 10.0.9".into(),
+                left_out: vec![],
+                folders: vec![],
+                stale_fills: vec![said.into()],
+                design: Default::default(),
+            };
+            b.native = Some(std::sync::Arc::new(info));
+        }
+        app.run_now(app.compare_request());
+        assert!(app.fill_may_be_stale());
+        assert_eq!(app.diff.report.warnings.len(), warnings + 1);
+        assert!(app.diff.report.warnings[0].starts_with("in the new board, the copper fill"));
+        draw(&mut app);
+        app.run_now(app.swap_request());
+        assert!(app.fill_may_be_stale());
+        assert!(app.diff.report.warnings[0].starts_with("in the old board"));
+
+        // The same words in a fab pack are only a file's name.
+        let p = Packs::new("not-stale", &["rev1", "rev2"]);
+        app.open_pair(
+            p.0.join("rev1"),
+            p.0.join("rev2"),
+            &egui::Context::default(),
+        );
+        settle(&mut app);
+        assert!(!app.fill_may_be_stale());
     }
 
     #[test]
