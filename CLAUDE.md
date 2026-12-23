@@ -13,10 +13,10 @@ ground-up in **Rust**. Successor to the Python tool gerber-diff (frozen at
 `Cimos/Gerber-Diff-Tool` v0.11). `etchy old/ new/` → crisp SVG overlay + change
 heatmap + JSON magnitudes, on any Gerber/Excellon fab pack.
 
-**Status (2026-11-23):** v0.3.0 is prepared (tag pending) with `etchy log`,
-waivers, Gerber drill tables, the single-set viewer, a Linux ARM64 CLI and
-signed build provenance. v0.2.0 was released 2026-10-26.
-Native KiCad input is planned for v0.4.0.
+**Status (2026-12-23):** v0.3.1 is prepared (tag pending): reload on file change,
+a PDF DPI setting, fuzz fixes and the Windows shortcut icon. v0.3.0 was released
+2026-11-23. Next is v0.4.0, a small opening window and faster loading. Native
+KiCad input is planned for v0.5.0.
 
 ## Decisions that constrain the work (from `docs/PRODUCT_DISCOVERY.md`)
 
@@ -60,5 +60,6 @@ Native KiCad input is planned for v0.4.0.
 ## Next work
 
 See `docs/ROADMAP.md` "Where we are" and `docs/REQUIREMENTS.md` for statuses.
-Current front: native KiCad parsing (0.4.0 plan in `docs/design/native-cad-ingestion/plan.md`); WSLg clicks (#203).
-v0.3.0 is prepared and v0.2.0 is released (2026-10-26); the container is on ghcr and the repo is public.
+Current front: the opening window and faster loading (0.4.0, #389); then native KiCad parsing
+(0.5.0, `docs/design/native-cad-ingestion/plan.md`); WSLg clicks (#203).
+v0.3.1 is prepared and v0.3.0 is released (2026-11-23); the container is on ghcr and the repo is public.

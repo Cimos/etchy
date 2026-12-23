@@ -37,7 +37,9 @@ and machine-readable magnitudes — on any Gerber/Excellon fab pack.
 DRC/rule-checking, IPC-2581 / ODB++ ingestion, native schematic files
 (`.kicad_sch` / `.SchDoc`). Anything here is "Beyond 1.0", not forgotten — see
 the bottom.
-**Next (0.4.0):** native KiCad `.kicad_pcb` boards, parsed directly, with a
+**Next (0.4.0):** a small opening window for picking the two revisions (#389) and
+faster loading.
+**Then (0.5.0):** native KiCad `.kicad_pcb` boards, parsed directly, with a
 per-layer diff plus a list of changed objects. Altium `.PcbDoc` follows as an
 experimental feature. Tracked in #122; spec and phased plan in
 [`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md).
@@ -49,7 +51,7 @@ experimental feature. Tracked in #122; spec and phased plan in
 Time estimates are deliberately omitted (solo, open-source cadence); milestones
 are ordered by dependency and each is independently shippable.
 
-### Where we are — 2026-11-23
+### Where we are — 2026-12-23
 
 Phase 0, M1, M2, and **M3 are all done**, and the **GUI shell redesign has
 merged** (requirements in [`REQUIREMENTS.md`](REQUIREMENTS.md) §6–§9, spec in
@@ -62,11 +64,13 @@ with four archives plus `SHA256SUMS`. **M4 is done: `v0.1.0` was released on
 2026-10-02 with the container on ghcr, and the repository is public.** The remaining tracked
 non-blockers are the WSLg native-click defect (#203, a fractional-scale pointer offset — the Windows
 cross-build sidesteps it) and post-1.0 "accepted future" work (more EDA
-filename schemes, KiCad ingestion in 0.4.0, the perf design tasks). `v0.2.0` was
-released on 2026-10-26. The 0.3.0 milestone is ready for release: `etchy log`
+filename schemes, KiCad ingestion in 0.5.0, the perf design tasks). `v0.2.0` was
+released on 2026-10-26. `v0.3.0` was released on 2026-11-23 with `etchy log`
 (#424), waivers (#425), Gerber drill tables and drill count diffs (#457, #456),
 the viewer change navigator (#419) and single-set view (#466), a Linux ARM64 CLI,
-and build provenance plus SBOMs (#348, #455).
+and build provenance plus SBOMs (#348, #455). `v0.3.1` is ready for release: the
+viewer reloads when files change (#423), PDF DPI is a setting (#223), G75 arcs with
+mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 
 | Milestone | Status | Notes |
 |---|---|---|
@@ -77,7 +81,9 @@ and build provenance plus SBOMs (#348, #455).
 | GUI shell redesign | ✅ done | VS Code-style shell (activity rail, Layers + Export tabs, Measure as a plain tool toggle with no panel, Settings rail panel, hotkey editor, trust chips) and the eyes-only **Focus** visibility model (#224) — merged via #167→#175→#182→#202 plus the follow-up polish (#226/#229/#232/#233) |
 | M4 — 1.0 (distribution / docs) | ✅ done | `v0.1.0` released 2026-10-02 (4 archives + `SHA256SUMS`), container on `ghcr.io/cimos/etchy`, landing/docs site live, repository public |
 | 0.2.0 — reports and CI | ✅ done | Changed-region lists with X2 labels (#442), drill table diff (#451), release-binary Action and GitLab recipe (#450), and fixes; released 2026-10-26 |
-| 0.3.0 — CI gates and history | ✅ done | `etchy log` lists layer changes per commit in a git range (#424); waivers accept known changes in CI gates (#425); drill tables for Gerber drill layers (#457) and hole-count changes count as a diff (#456); single-set viewer (#466); Eagle, OrCAD/Allegro, EasyEDA and Protel filenames (#426); compact X2 label storage (#443); web drops load as one set (#453); viewer change navigator (#419); Linux ARM64 CLI (#455); build provenance attestations and SBOMs (#348); release prepared 2026-11-23, tag pending |
+| 0.3.0 — CI gates and history | ✅ done | `etchy log` lists layer changes per commit in a git range (#424); waivers accept known changes in CI gates (#425); drill tables for Gerber drill layers (#457) and hole-count changes count as a diff (#456); single-set viewer (#466); Eagle, OrCAD/Allegro, EasyEDA and Protel filenames (#426); compact X2 label storage (#443); web drops load as one set (#453); viewer change navigator (#419); Linux ARM64 CLI (#455); build provenance attestations and SBOMs (#348); released 2026-11-23 |
+| 0.3.1 — fixes | ✅ done | Reload on file change (#423), PDF DPI setting (#223), G75 radius check (#491), 13 fuzz fixes, Windows shortcut icon; release prepared 2026-12-23, tag pending |
+| 0.4.0 — opening and speed | 🔜 next | Small opening window with Old and New slots, swap and recent pairs (#389); background loading; fab pack files parsed in parallel |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the

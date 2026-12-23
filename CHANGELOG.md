@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
 ### Added
 - Desktop viewer reloads and re-diffs when the opened files change on disk,
   for example after a re-export, so it no longer has to be reopened. It waits
@@ -29,15 +31,14 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   pair that does not fit even at 72 DPI still fails loud (#223).
 
 ### Fixed
-- Windows installer: the desktop shortcut now carries the etchy icon, like the
-  Start menu shortcut. Before, it borrowed the exe's icon through Windows' icon
-  cache, so upgrading over an old build kept a blank desktop icon. The release
-  build now fails if any installer shortcut has no icon.
 - A G75 arc whose start and end points are not the same distance from its
   centre now fails with an error naming both radii. Before, etchy drew a shape
   the file never defined, without a warning. Rounding to the file's coordinate
   grid is allowed for (#491).
-- Site download links and release status now point to the published v0.3.0 release (#483).
+- Windows installer: the desktop shortcut now carries the etchy icon, like the
+  Start menu shortcut. Before, it borrowed the exe's icon through Windows' icon
+  cache, so upgrading over an old build kept a blank desktop icon. The release
+  build now fails if any installer shortcut has no icon.
 - A pick-and-place file with a line holding only a quoted field (such as
   `""`) now fails with a parse error instead of crashing.
 - A Gerber `%FS` format with more than six decimal digits now fails with a
@@ -476,7 +477,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Cimos/etchy/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Cimos/etchy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Cimos/etchy/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/Cimos/etchy/compare/v0.1.1...v0.1.2
