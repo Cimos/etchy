@@ -17,7 +17,7 @@ use crate::opening::{tidy, Opener};
 use crate::sheets::{
     has_extension, larger_design, read_sheets, schematic_root, Scope, SheetTree, Written,
 };
-use crate::tool::{first_words, is_inside, run, Cancel, Output, Tool};
+use crate::tool::{first_words, is_inside, run_apart, Cancel, Environment, Output, Tool};
 use crate::units::complete;
 use crate::variables::Variables;
 use crate::ConvertError;
@@ -60,6 +60,17 @@ pub fn load_schematic(
     tool: &Tool,
     cancel: &Cancel,
 ) -> Result<Schematic, ConvertError> {
+    load_kicad(path, tool, &[], cancel)
+}
+
+/// The same, with the folders of the other designs that are being compared. KiCad finds
+/// no program in them either.
+pub(crate) fn load_kicad(
+    path: &Path,
+    tool: &Tool,
+    forbidden: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Schematic, ConvertError> {
     let root = schematic_root(path)?;
     let tree = read_sheets(&root)?;
     let shown = path.display();
@@ -69,7 +80,8 @@ pub fn load_schematic(
     let files = files_of(&root, &tree);
     let folders = folders_of(&files);
     // Whoever chose the program may not have known every folder of the design.
-    if is_inside(&tool.path, &folders) {
+    let kept_out = [folders.as_slice(), forbidden].concat();
+    if is_inside(&tool.path, &kept_out) {
         return bad(format!(
             "{} is inside the design folder, so etchy will not run it",
             tool.path.display()
@@ -121,7 +133,8 @@ pub fn load_schematic(
     let mut args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     args.push(output.as_os_str());
     args.push(copy.root.as_os_str());
-    let out = run(tool, &args, EXPORT_LIMIT, cancel)?;
+    let most = Environment::Most;
+    let out = run_apart(tool, &args, EXPORT_LIMIT, cancel, most, &kept_out)?;
     if !out.ok {
         // KiCad does not say when a file is too new for it.
         if let Some((version, file)) = &tree.saved_by {

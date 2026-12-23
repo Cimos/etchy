@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::kicad::load_kicad;
 use crate::sheets::has_extension;
 use crate::{
-    find_altium_python, find_kicad, load_altium, load_schematic, Cancel, ConvertError, FindOptions,
-    Schematic, Tool,
+    find_altium_python, find_kicad, load_altium, Cancel, ConvertError, FindOptions, Schematic, Tool,
 };
 
 /// Whether a path is named like an Altium project, or like one of its sheets: that is
@@ -33,7 +33,7 @@ pub fn load_design(
 ) -> Result<Schematic, ConvertError> {
     match is_altium(path) {
         true => load_altium(path, tool, forbidden, cancel),
-        false => load_schematic(path, tool, cancel),
+        false => load_kicad(path, tool, forbidden, cancel),
     }
 }
 

@@ -176,6 +176,39 @@ fn a_way_into_the_other_design_is_refused() {
     assert!(ran.stderr.contains("way.pth leads to"), "{ran:?}");
 }
 
+/// Python gets only what it needs, and no way to a program that came with a design.
+#[test]
+fn python_gets_an_environment_of_its_own() {
+    let look = "import os\n\
+        for name in os.environ:\n    \
+        assert name.upper() in ('PATH', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'LC_CTYPE', \
+        'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'NUMBER_OF_PROCESSORS'), name\n\
+        path = os.environ['PATH']\n\
+        assert 'old' not in path and 'new' not in path, path\n\
+        assert [os.path.basename(p) for p in path.split(os.pathsep)] == ['tools'], path\n";
+    let b = Bench::with(look);
+    fs::create_dir(b.path("tools")).unwrap();
+    let path = [
+        b.path("old"),
+        "".into(),
+        b.path("new"),
+        ".".into(),
+        b.path("tools"),
+    ];
+    let out = Command::new(env!("CARGO_BIN_EXE_etchy"))
+        .current_dir(b.folder.path())
+        .args(PAIR)
+        .env("ETCHY_ALTIUM_PYTHON", &b.python)
+        .env("PATH", env::join_paths(path).unwrap())
+        .env("PYTHONPATH", b.path("new"))
+        .env("PYTHONSTARTUP", b.path("new"))
+        .env("SOMETHING_ELSE", "x")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{error}");
+}
+
 #[test]
 fn kicad_against_altium_is_refused() {
     let b = Bench::new();

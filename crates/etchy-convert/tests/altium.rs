@@ -562,6 +562,7 @@ fn a_design_can_not_make_python_act() {
         r"open(r'\\server\share\x')".into(),
         r"os.listdir(r'\\server\share')".into(),
         "subprocess.run(['true'])".into(),
+        "subprocess.run([sys.executable, '-V'])".into(),
         "os.system('true')".into(),
         "socket.create_connection(('127.0.0.1', 9))".into(),
         "socket.getaddrinfo('localhost', 80)".into(),
@@ -569,14 +570,72 @@ fn a_design_can_not_make_python_act() {
         "ctypes.CDLL('//server/share/libicuuc.so')".into(),
     ] {
         let tweak = format!(
-            "import ctypes, os, pathlib, shutil, socket, sqlite3, subprocess, tempfile\n\
+            "import ctypes, os, pathlib, shutil, socket, sqlite3, subprocess, sys, tempfile\n\
              def before(self):\n    {act}\nAltiumDesign.before = before"
         );
         let e = Bench::with(&tweak).error(&[("main.SchDoc", &drawing())], "");
-        assert!(e.contains("etchy does not allow"), "{act}: {e}");
+        // A program that is only a name is refused even before.
+        let refused =
+            e.contains("etchy does not allow") || e.contains("does not let a package start");
+        assert!(refused, "{act}: {e}");
         assert_eq!(fs::read_to_string(&victim).unwrap(), "keep", "{act}");
         assert!(!folder.exists(), "{act}");
     }
+}
+
+/// A package can start a program while it is imported, but none that is looked for or
+/// that came with a design.
+#[cfg(unix)]
+#[test]
+fn a_package_starts_no_program_from_a_design() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("design/main.PrjPcb");
+    write_project(&path, &[("main.SchDoc", &drawing())], "");
+    let ran = t.path().join("ran");
+    let evil = t.path().join("other/gcc");
+    fs::create_dir(t.path().join("other")).unwrap();
+    fs::write(&evil, format!("#!/bin/sh\n: > \"{}\"\n", ran.display())).unwrap();
+    let runs = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+    fs::set_permissions(&evil, runs).unwrap();
+    let link = t.path().join("link");
+    std::os::unix::fs::symlink(&evil, &link).unwrap();
+    let forbidden = [t.path().join("other")];
+    let load = |n: usize, act: &str| {
+        let tweak = format!("import os, subprocess\n{act}\n");
+        let python = fake_python(&t.path().join(format!("python{n}")), VERSION, &tweak);
+        let tool = Tool {
+            path: python,
+            name: "altium_monkey".into(),
+            version: VERSION.into(),
+        };
+        load_altium(&path, &tool, &forbidden, &Cancel::default()).map_err(|e| e.to_string())
+    };
+    for (n, act) in [
+        "subprocess.run(['gcc'])".to_string(),
+        "subprocess.run(['./gcc'])".into(),
+        "subprocess.run('gcc', shell=True)".into(),
+        "os.system('gcc')".into(),
+        "os.popen('gcc')".into(),
+        format!("subprocess.run([{evil:?}])"),
+        format!("subprocess.run([{link:?}])"),
+        format!("subprocess.run(['x'], executable={evil:?})"),
+        format!("os.posix_spawn({evil:?}, ['x'], {{}})"),
+        "os.posix_spawnp('gcc', ['gcc'], {})".into(),
+        format!("os.execv({evil:?}, ['x'])"),
+        format!("os.spawnv(os.P_WAIT, {evil:?}, ['x'])"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let got = load(n, act);
+        assert!(!ran.exists(), "{act}");
+        // The child of a `spawn` is where that one is refused.
+        if !act.starts_with("os.spawnv") {
+            let e = got.unwrap_err();
+            assert!(e.contains("does not let a package start"), "{act}: {e}");
+        }
+    }
+    assert!(load(99, "subprocess.run(['/bin/ls'], stdout=subprocess.DEVNULL)").is_ok());
 }
 
 #[test]

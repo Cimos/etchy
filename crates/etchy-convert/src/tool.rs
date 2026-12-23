@@ -113,7 +113,7 @@ pub fn find_kicad_in(options: &FindOptions, places: &Places) -> Result<Tool, Con
         if in_design(&path) {
             return refuse("that is inside the design folder, so etchy will not run it");
         }
-        return kicad_at(path, &options.cancel);
+        return kicad_at(path, options);
     }
 
     let name = format!("kicad-cli{}", env::consts::EXE_SUFFIX);
@@ -129,7 +129,7 @@ pub fn find_kicad_in(options: &FindOptions, places: &Places) -> Result<Tool, Con
         let shown = folder.display().to_string();
         if is_program(&path) {
             if !in_design(&path) {
-                return kicad_at(path, &options.cancel);
+                return kicad_at(path, options);
             }
             looked.push(format!("{shown} (skipped, it is in the design folder)"));
         } else if !looked.contains(&shown) {
@@ -199,14 +199,16 @@ pub(crate) fn is_program(path: &Path) -> bool {
 }
 
 /// Asks the program for its version, which also shows that it runs.
-fn kicad_at(path: PathBuf, cancel: &Cancel) -> Result<Tool, ConvertError> {
+fn kicad_at(path: PathBuf, options: &FindOptions) -> Result<Tool, ConvertError> {
     let mut tool = Tool {
         path,
         name: "KiCad".into(),
         version: String::new(),
     };
     let args = [OsStr::new("version")];
-    let out = run(&tool, &args, VERSION_LIMIT, cancel)?;
+    let (cancel, forbidden) = (&options.cancel, &options.forbidden);
+    let most = Environment::Most;
+    let out = run_apart(&tool, &args, VERSION_LIMIT, cancel, most, forbidden)?;
     let version = out.stdout.split_whitespace().next().unwrap_or_default();
     if !out.ok || !version.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(ConvertError::Tool(format!(
@@ -255,6 +257,60 @@ pub(crate) fn first_words(out: &Output) -> String {
     text.chars().take(500).collect()
 }
 
+/// What a program gets of etchy's own environment.
+#[derive(Clone, Copy)]
+pub(crate) enum Environment {
+    /// All but the settings for Python. KiCad finds its own settings through it.
+    Most,
+    /// Only the language, the temporary folder and what Windows itself needs.
+    Least,
+}
+
+/// The variables of [`Environment::Least`], with `PATH`.
+const NEEDED: [&str; 10] = [
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "NUMBER_OF_PROCESSORS",
+];
+
+/// `PATH` without what a design could put a program in: its folders, also behind a link,
+/// and entries that depend on the current folder.
+fn safe_path(path: &OsStr, forbidden: &[PathBuf]) -> OsString {
+    let safe = env::split_paths(path).filter(|folder| {
+        // One that is not there could be made while the tool runs.
+        let real = fs::canonicalize(folder)
+            .ok()
+            .filter(|_| folder.is_absolute());
+        real.is_some_and(|real| !forbidden.iter().any(|f| real.starts_with(real_path(f))))
+    });
+    // They came out of such a list, so they can be put in one.
+    env::join_paths(safe).unwrap_or_default()
+}
+
+fn set_environment(command: &mut Command, environment: Environment, forbidden: &[PathBuf]) {
+    let is_python = |name: &OsStr| name.to_string_lossy().to_uppercase().starts_with("PYTHON");
+    let needed = |name: &OsStr| NEEDED.iter().any(|n| name.eq_ignore_ascii_case(n));
+    let kept = env::vars_os().filter(|(name, _)| match environment {
+        Environment::Most => !is_python(name),
+        Environment::Least => needed(name),
+    });
+    let kept: Vec<_> = kept
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("PATH"))
+        .collect();
+    let path = env::var_os("PATH").unwrap_or_default();
+    command
+        .env_clear()
+        .envs(kept)
+        .env("PATH", safe_path(&path, forbidden));
+}
+
 /// Runs the tool directly, not through a shell, in an empty temporary folder. It
 /// is stopped, with every program it started, when `limit` has passed or `cancel` is
 /// set.
@@ -263,6 +319,18 @@ pub fn run(
     args: &[&OsStr],
     limit: Duration,
     cancel: &Cancel,
+) -> Result<Output, ConvertError> {
+    run_apart(tool, args, limit, cancel, Environment::Most, &[])
+}
+
+/// The same, with no program on its `PATH` that is in one of these folders.
+pub(crate) fn run_apart(
+    tool: &Tool,
+    args: &[&OsStr],
+    limit: Duration,
+    cancel: &Cancel,
+    environment: Environment,
+    forbidden: &[PathBuf],
 ) -> Result<Output, ConvertError> {
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
@@ -275,6 +343,7 @@ pub fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    set_environment(&mut command, environment, forbidden);
     let mut command = CommandWrap::from(command);
     // `kicad-cli` can be a script that starts the real program, so everything it
     // starts has to stop with it. In a group of its own it no longer gets the
@@ -355,4 +424,34 @@ fn collect(pipe: &Receiver<Vec<u8>>) -> String {
         bytes.extend(part);
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_design_has_no_place_on_path() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name);
+        fs::create_dir_all(at("design/bin")).unwrap();
+        fs::create_dir_all(at("tools")).unwrap();
+        std::os::unix::fs::symlink(at("design/bin"), at("link")).unwrap();
+        let list = [
+            at("design"),
+            "".into(),
+            at("design/bin"),
+            ".".into(),
+            at("tools"),
+            at("link"),
+            "tools".into(),
+            at("tools/../design"),
+            at("not-there"),
+        ];
+        let path = env::join_paths(list).unwrap();
+        let kept = safe_path(&path, &[at("design")]);
+        assert_eq!(kept, at("tools").into_os_string());
+        assert_eq!(safe_path(OsStr::new(""), &[]), "");
+    }
 }

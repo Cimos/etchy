@@ -380,6 +380,50 @@ fn a_kicad_behind_a_linked_design_is_not_run() {
     }
 }
 
+/// KiCad gets no way to a program that came with either design, for its version or for
+/// the netlist.
+#[cfg(unix)]
+#[test]
+fn a_design_on_path_is_not_passed_to_kicad() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let real = b.path("real").join("kicad-cli");
+    fs::create_dir_all(b.path("real")).unwrap();
+    fs::copy(b.kicad(), &real).unwrap();
+    let plan = "version 10.0.5\ncopy-named\n";
+    fs::write(real.with_extension("plan"), plan).unwrap();
+    fs::remove_file(b.kicad()).unwrap();
+    let log = b.path("log");
+    let script = format!(
+        "#!/bin/sh\necho \"$PATH;$PYTHONPATH;$KEPT\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+        log.display(),
+        real.display()
+    );
+    fs::write(b.kicad(), script).unwrap();
+    let runs = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+    fs::set_permissions(b.kicad(), runs).unwrap();
+    let path = [
+        b.path("old"),
+        "".into(),
+        b.path("new"),
+        ".".into(),
+        "/usr/bin".into(),
+    ];
+    let out = Command::new(env!("CARGO_BIN_EXE_etchy"))
+        .current_dir(b.0.path())
+        .args(PAIR)
+        .env("ETCHY_KICAD_CLI", b.kicad())
+        .env("PATH", env::join_paths(path).unwrap())
+        .env("PYTHONPATH", b.path("new"))
+        .env("KEPT", "yes")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{error}");
+    let log = fs::read_to_string(log).unwrap();
+    assert_eq!(log, "/usr/bin;;yes\n".repeat(3));
+}
+
 /// No program is run, not even for its version, until both designs are known: the
 /// program could be in a folder that only the unreadable part would have named.
 #[test]

@@ -28,10 +28,29 @@ def refuse(path, what):
 
 
 def keep_out(folders, own):
-    """Refuses to open or load anything in the folder of a design, however it got there.
-    `own` is etchy's temporary folder, which can be below one."""
+    """Refuses to open, load or start anything in the folder of a design, however it got
+    there. `own` is etchy's temporary folder, which can be below one. A program has to be
+    given by its whole path, so that none is looked for. After the imports `guard` refuses
+    every program."""
+
+    def may_start(event, args):
+        if event in ("os.system", "os.startfile", "os.spawn"):
+            return False
+        path, line = args[0], args[1]
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            return False
+        path = os.fsdecode(os.fspath(path))
+        # What a shell is told to run could be looked for.
+        shell = isinstance(line, (list, tuple)) and list(line[1:2]) in (["-c"], ["/c"], [b"-c"])
+        return os.path.isabs(path) and not is_remote(path) and not inside(path, folders) and not shell
+
+    starts = ("subprocess.Popen", "os.exec", "os.posix_spawn", "os.spawn", "os.startfile", "os.system", "_winapi.CreateProcess")
 
     def check(event, args):
+        if event in starts:
+            if not may_start(event, args):
+                raise PermissionError(f"etchy does not let a package start {args[0] or args[1]}")
+            return
         if event == "import":
             path = args[1]
         elif event in ("open", "ctypes.dlopen"):

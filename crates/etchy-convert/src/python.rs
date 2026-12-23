@@ -9,7 +9,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::tool::{first_words, is_inside, is_program, real_path, run, Output, Places};
+use crate::tool::{
+    first_words, is_inside, is_program, real_path, run_apart, Environment, Output, Places,
+};
 use crate::{Cancel, ConvertError, FindOptions, Tool};
 
 /// The variable that names the Python to use.
@@ -131,7 +133,9 @@ fn ask(python: &Path, options: &FindOptions) -> Result<Result<Tool, String>, Con
         version: String::new(),
     };
     let args = arguments("version", &[], &options.forbidden);
-    let out = run(&tool, &args, VERSION_LIMIT, &options.cancel)?;
+    let (cancel, forbidden) = (&options.cancel, &options.forbidden);
+    let least = Environment::Least;
+    let out = run_apart(&tool, &args, VERSION_LIMIT, cancel, least, forbidden)?;
     let version = out.stdout.trim().strip_prefix("altium_monkey ");
     match version.filter(|v| out.ok && v.starts_with(|c: char| c.is_ascii_digit())) {
         Some(version) => {
@@ -153,5 +157,6 @@ pub(crate) fn read_with_python(
 ) -> Result<Output, ConvertError> {
     let files: [OsString; 2] = [project.into(), output.into()];
     let files = files.each_ref().map(OsString::as_os_str);
-    run(tool, &arguments("read", &files, forbidden), limit, cancel)
+    let args = arguments("read", &files, forbidden);
+    run_apart(tool, &args, limit, cancel, Environment::Least, forbidden)
 }

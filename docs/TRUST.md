@@ -134,6 +134,8 @@ A design can come from anyone, so opening one is limited:
   `\\server\share\x` exists connects to that server and can send it your login. Such a sheet
   name, or a link to one, is refused before it is touched, on every system. The exception
   is the share the design itself was opened from.
+- **KiCad's `PATH` leads to neither design,** and the settings for Python (`PYTHON...`) are
+  not passed on. KiCad gets the rest of the environment, where it finds its own settings.
 - **KiCad gets only what etchy has read.** The temporary copy is written from the bytes
   etchy checked, as plain files in one folder with names that etchy makes up. No name from
   the design is used for a file or left where KiCad takes a sheet's file from. Library
@@ -234,7 +236,10 @@ here too, and:
   in a line, where another program could see a new line and so a sheet that etchy does not.
 - **Nothing is loaded from either design.** Python runs isolated (`-I -S`). etchy's script
   adds the packages of that Python itself, without running the code that a `.pth` file can
-  hold, and refuses a Python that is in a design's folder or leads into one. While a
+  hold, and refuses a Python that is in a design's folder or leads into one. Python gets
+  only the few environment variables it needs, and a `PATH` without either design's folders
+  and without entries that depend on the current folder. A package may start a program only
+  while it is imported, by its whole path, and not from a design. While a
   project is read, the script also refuses to write files, start programs or use the
   network. That is only a second line of defence: Python does not report everything that a
   package does.
