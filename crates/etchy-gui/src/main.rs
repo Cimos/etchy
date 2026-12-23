@@ -5007,6 +5007,17 @@ impl eframe::App for ViewApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.to_settings());
     }
+
+    /// Closing the window during a load must not leave KiCad running, or its
+    /// temporary folder behind.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.jobs.is_empty() {
+            self.jobs.clear();
+            // The loading threads look for this at least every 50 ms.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
 }
 
 impl ViewApp {
