@@ -106,20 +106,22 @@ What backs it:
 - **KiCad's word is not enough.** KiCad reports success when a sheet file is missing,
   and when two parts share a number and one is dropped. etchy reads the sheet files
   itself and stops unless KiCad returned every sheet, every part and every symbol of it.
+  So a project with several top-level sheets gives an error with a KiCad that leaves them
+  out, as 9.0.9 and 10.0.5 do. 10.0.9 reads them.
 - **Every unit of a part is compared.** The symbols of one part can have different
   fields and settings, and KiCad's netlist gives one answer for all. etchy reads each
   symbol from the files, lists a difference as, for example, `value (unit B)`, and warns
   that the units do not agree. Adding a unit is listed, also when its pins connect to
   nothing. Several fields with one name are each compared, with a warning. From the files
-  too come the things KiCad's netlist leaves
-  out: "exclude from simulation", private fields, and part of what a variant changes.
+  too come the things KiCad's netlist leaves out: "exclude from simulation", private
+  fields, and part of what a variant changes.
 - **Text variables count.** Text from the files is compared with the project's text
   variables filled in. Where it isn't certain what KiCad would write, as with a variable
   inside another or a reference to another part, the text is compared as written together
   with what it uses, and a warning names it.
 - **Nothing is assumed to be covered.** A test changes every field and every setting of
-  every symbol in the cases, and every text variable of the projects, one at a time, on real KiCad 9 and 10. Each change has to be
-  listed on the right part.
+  every symbol in the cases, and every text variable of the projects, one at a time, on
+  real KiCad 9 and 10. Each change has to be listed on the right part.
 - **Real KiCad 9 and 10 in CI,** on small schematics with one known edit each. The
   expected lists are written by hand.
 - **The design is not touched.** KiCad runs on a temporary copy.
@@ -133,9 +135,18 @@ A design can come from anyone, so opening one is limited:
   name, or a link to one, is refused before it is touched, on every system. The exception
   is the share the design itself was opened from.
 - **KiCad gets only what etchy has read.** The temporary copy is written from the bytes
-  etchy checked. It has no links, and each sheet's name in it is written anew, so a whole
-  path or extra `..` can't lead KiCad out of it. Library tables and settings that name
-  files are left out.
+  etchy checked, as plain files in one folder with names that etchy makes up. No name from
+  the design is used for a file or left where KiCad takes a sheet's file from. Library
+  tables and settings that name files are left out. Tests try this on real KiCad 9 and 10.
+- **A sheet's file has to be the one KiCad opens.** etchy refuses a name that KiCad reads
+  as something else than it says: with `${...}` in it, a home folder (`~/`), an address, or
+  spaces at its ends. `\` is a folder, as in KiCad, also on Linux and macOS. A file there
+  with `\` in its own name is refused if a sheet uses that name.
+- **Files from before KiCad 6 are refused,** and so are files with comments or other
+  writing that KiCad does not produce, because KiCad could read those in another way than
+  etchy. Save them in KiCad 9 or 10 first. Files in the formats of KiCad 6, 7 and 8 are
+  read and tested with cases rewritten to them. KiCad's demos have a few files saved by
+  7 and 8, which were read too, but no file saved by KiCad 6 has been tried.
 - **A few small files can't stand for millions of parts.** Reading stops at 20,000 sheets,
   200,000 symbols or 200 MB of text, with every sheet counted each time it is used, before
   any of it is built. All files of a design together may be 200 MB.

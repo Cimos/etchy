@@ -62,6 +62,22 @@ fn is_plain_name(name: &str, home: &Kind) -> bool {
     !special || (kind(name) == *home && matches!(home, Kind::Share(_)))
 }
 
+/// What KiCad makes of a file's name, if that is not the plain name. It would then open
+/// another file than etchy, and a change could be missed.
+fn read_otherwise(name: &str) -> Option<&'static str> {
+    if name.contains("${") {
+        Some("KiCad 10 fills in the variable and KiCad 9 does not")
+    } else if name.starts_with('~') && name.contains(['/', '\\']) {
+        Some("KiCad takes ~ for the home folder")
+    } else if name.contains("://") {
+        Some("KiCad takes it for an address")
+    } else if name.trim() != name {
+        Some("KiCad leaves out the spaces at its ends")
+    } else {
+        None
+    }
+}
+
 /// Opens the files of one design and counts what it reads.
 pub(crate) struct Opener {
     /// Where the user opened the design. A share they chose is theirs to use.
@@ -77,15 +93,38 @@ impl Opener {
         }
     }
 
-    /// The file that `name`, written in the design file `parent`, stands for. The
-    /// file itself is not touched, only the links on the way are read.
+    /// The file that `name`, written in the design file `parent`, stands for in KiCad,
+    /// or an error if that isn't sure. Nothing is opened, only the links on the way are
+    /// read.
     pub fn named(&self, parent: &Path, name: &str) -> Result<PathBuf, ConvertError> {
         if !is_plain_name(name, &self.home) {
             return Err(refused(name, parent));
         }
-        let path = tidy(&parent.with_file_name("").join(name))?;
-        self.check(&path).map_err(|_| refused(name, parent))?;
-        Ok(path)
+        if let Some(why) = read_otherwise(name) {
+            return Err(ConvertError::Design(format!(
+                "{} uses the file \"{name}\", but {why}; give the sheet's file as a plain path",
+                parent.display()
+            )));
+        }
+        let find = |name: &str| {
+            let path = tidy(&parent.with_file_name("").join(name))?;
+            self.check(&path).map_err(|_| refused(name, parent))?;
+            Ok::<_, ConvertError>(path)
+        };
+        // KiCad takes `\` for a folder on every system. On Linux and macOS it can be part
+        // of a file's name too, and KiCad does not open that file.
+        if cfg!(not(windows)) && name.contains('\\') {
+            let same_name = find(name)?;
+            if self.is_file(&same_name)? {
+                return Err(ConvertError::Design(format!(
+                    "{} uses the file {name}, and there is a file with \\ in its name, which \
+                     KiCad does not open: it takes \\ for a folder; rename that file",
+                    parent.display()
+                )));
+            }
+            return find(&name.replace('\\', "/"));
+        }
+        find(name)
     }
 
     /// Fails if the path is on another computer, by its text or through a link.

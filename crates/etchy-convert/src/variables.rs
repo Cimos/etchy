@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::sheets::Scope;
 use crate::ConvertError;
 
 type Texts = BTreeMap<String, String>;
@@ -78,7 +79,7 @@ impl<'a> Variables<'a> {
     }
 
     /// Fills in `text` of a symbol with these fields, on a sheet with these texts.
-    pub fn fill(&self, text: &str, own: &Texts, sheet: &Texts) -> Result<Filled, ConvertError> {
+    pub fn fill(&self, text: &str, own: &Texts, sheet: &Scope) -> Result<Filled, ConvertError> {
         let filled = match self.plain(text, own, sheet) {
             Some(text) => Filled {
                 text,
@@ -102,7 +103,7 @@ impl<'a> Variables<'a> {
     }
 
     /// The text KiCad would write, if every variable is a plain one of the project.
-    fn plain(&self, text: &str, own: &Texts, sheet: &Texts) -> Option<String> {
+    fn plain(&self, text: &str, own: &Texts, sheet: &Scope) -> Option<String> {
         let mut out = String::new();
         let mut rest = text;
         if !has_variables(text) {
@@ -112,8 +113,9 @@ impl<'a> Variables<'a> {
         for name in names {
             // A symbol's own field comes first in KiCad, in any case.
             let same = |n: &str| n.eq_ignore_ascii_case(name);
-            let taken =
-                own.keys().chain(sheet.keys()).any(|n| same(n)) || BUILT_IN.iter().any(|n| same(n));
+            let taken = own.keys().any(|n| same(n))
+                || BUILT_IN.iter().any(|n| same(n))
+                || sheet.find(name).next().is_some();
             let value = self.project.get(name)?;
             if taken || has_variables(value) || value.contains('\\') {
                 return None;
@@ -131,7 +133,7 @@ impl<'a> Variables<'a> {
         Some(out)
     }
 
-    fn with_what_it_uses(&self, text: &str, own: &Texts, sheet: &Texts) -> String {
+    fn with_what_it_uses(&self, text: &str, own: &Texts, sheet: &Scope) -> String {
         let mut uses: BTreeSet<(String, &str)> = BTreeSet::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut queue = vec![text];
@@ -141,8 +143,9 @@ impl<'a> Variables<'a> {
             }
             let Some(names) = names(text) else {
                 // Not simple enough to say what it uses, so take everything.
-                for (name, value) in self.project.iter().chain(sheet) {
-                    uses.insert((name.clone(), value));
+                let project = self.project.iter().map(|(n, v)| (n.as_str(), v.as_str()));
+                for (name, value) in project.chain(sheet.all()) {
+                    uses.insert((name.into(), value));
                 }
                 continue;
             };
@@ -150,12 +153,12 @@ impl<'a> Variables<'a> {
                 if !seen.insert(name.to_lowercase()) {
                     continue;
                 }
-                for texts in [self.project, own, sheet] {
-                    let found = texts.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
-                    for (name, value) in found {
-                        uses.insert((name.clone(), value));
-                        queue.push(value);
-                    }
+                let texts = [self.project, own].into_iter().flatten();
+                let texts = texts.filter(|(n, _)| n.eq_ignore_ascii_case(name));
+                let texts = texts.map(|(n, v)| (n.as_str(), v.as_str()));
+                for (name, value) in texts.chain(sheet.find(name)) {
+                    uses.insert((name.into(), value));
+                    queue.push(value);
                 }
             }
         }
@@ -203,7 +206,10 @@ mod tests {
             ("TITLE", "t"),
             ("Slash", r"a\b"),
         ]);
-        let (own, sheet) = (texts(&[("Mpn", "own")]), texts(&[("SHEETNAME", "psu")]));
+        let own = texts(&[("Mpn", "own")]);
+        // The nearest sheet that has a name wins.
+        let above = Scope::of(&texts(&[("Room", "hall"), ("Floor", "1")]), None);
+        let sheet = Scope::of(&texts(&[("Room", "psu")]), Some(above));
         let filled = Variables::new(&project).fill(text, &own, &sheet).unwrap();
         (filled.text, filled.certain)
     }
@@ -226,10 +232,8 @@ mod tests {
             ("${Deep}", "${Deep} [Deep=${RV}-n, RV=a]"),
             // The symbol's own field wins in KiCad. Both are there to be compared.
             ("${MPN}", "${MPN} [MPN=project, Mpn=own]"),
-            (
-                "${SHEETNAME}/${RV}",
-                "${SHEETNAME}/${RV} [RV=a, SHEETNAME=psu]",
-            ),
+            ("${room}/${RV}", "${room}/${RV} [RV=a, Room=psu]"),
+            ("${Floor}", "${Floor} [Floor=1]"),
             ("${TITLE}", "${TITLE} [TITLE=t]"),
             ("${Slash}", r"${Slash} [Slash=a\b]"),
             // Case matters for a project variable, so KiCad finds none here.
@@ -242,7 +246,10 @@ mod tests {
         for text in ["${${W}}x${", r"\${RV}", "@{1+1}", "${A", "@{${RV}}"] {
             let (text, certain) = fill(text);
             assert!(
-                !certain && text.contains("RV=a") && text.contains("SHEETNAME=psu"),
+                !certain
+                    && text.contains("RV=a")
+                    && text.contains("Room=psu")
+                    && text.contains("Floor=1"),
                 "{text}"
             );
         }
@@ -253,10 +260,10 @@ mod tests {
         let long = "x".repeat(1_000_000);
         let project = texts(&[("L", &long), ("A", "${B}${B}"), ("B", "${A}${A}")]);
         let variables = Variables::new(&project);
-        let none = Texts::new();
+        let (none, no_sheet) = (Texts::new(), Scope::default());
         // A loop is written down once.
-        assert!(variables.fill("${A}", &none, &none).unwrap().text.len() < 100);
+        assert!(variables.fill("${A}", &none, &no_sheet).unwrap().text.len() < 100);
         let many = "${L}".repeat(300);
-        assert!(variables.fill(&many, &none, &none).is_err());
+        assert!(variables.fill(&many, &none, &no_sheet).is_err());
     }
 }

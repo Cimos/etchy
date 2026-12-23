@@ -302,7 +302,7 @@ fn design_folder_is_untouched() {
         ["sch", "export", "netlist", "--format", "kicadxml"]
     );
     assert_eq!(args[5], "--output");
-    assert!(args[7].ends_with("main.kicad_sch"));
+    assert!(args[7].ends_with("etchy-s00001.kicad_sch"));
     assert!(!args[7].starts_with(b.path("design").to_str().unwrap()));
 }
 
@@ -339,8 +339,13 @@ fn kicad_gets_no_paths_to_other_files() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["main.kicad_pro", "main.kicad_sch", "sheets"]);
-    let project = fs::read_to_string(seen.join("main.kicad_pro")).unwrap();
+    let expected = [
+        "etchy-s00001.kicad_pro",
+        "etchy-s00001.kicad_sch",
+        "etchy-s00002.kicad_sch",
+    ];
+    assert_eq!(names, expected);
+    let project = fs::read_to_string(seen.join("etchy-s00001.kicad_pro")).unwrap();
     assert!(!project.contains("evil"), "{project}");
     assert!(
         project.contains("Lite") && project.contains("kept"),
@@ -663,17 +668,20 @@ fn kicad_opens_only_copies_of_what_etchy_read() {
             &format!("save-folder {}\ncopy NETLIST", seen.display()),
         )
         .unwrap();
-        let main = fs::read_to_string(seen.join("main.kicad_sch")).unwrap();
+        let main = fs::read_to_string(seen.join("etchy-s00001.kicad_sch")).unwrap();
         assert!(
-            main.contains(r#""Sheetfile" "sheets/psu.kicad_sch""#),
+            main.contains(r#""Sheetfile" "etchy-s00002.kicad_sch""#),
             "{name}: {main}"
         );
         assert!(!main.contains(name.as_str()), "{main}");
-        let project = fs::read_to_string(seen.join("main.kicad_pro")).unwrap();
+        let project = fs::read_to_string(seen.join("etchy-s00001.kicad_pro")).unwrap();
         let project: serde_json::Value = serde_json::from_str(&project).unwrap();
         let tops = &project["schematic"]["top_level_sheets"];
-        assert_eq!(*tops, serde_json::json!([{ "filename": "main.kicad_sch" }]));
-        assert!(seen.join("sheets/psu.kicad_sch").is_file());
+        assert_eq!(
+            *tops,
+            serde_json::json!([{ "filename": "etchy-s00001.kicad_sch" }])
+        );
+        assert!(seen.join("etchy-s00002.kicad_sch").is_file());
     }
 }
 
@@ -693,9 +701,74 @@ fn the_copy_has_no_links() {
     )
     .unwrap();
     assert_eq!(fs::read_to_string(b.path("seen.links")).unwrap(), "");
-    // Only the sheet, where the design has it, and not what lies beside it.
-    let sheets: Vec<_> = fs::read_dir(seen.join("sheets")).unwrap().collect();
-    assert_eq!(sheets.len(), 1);
-    let copy = fs::read(seen.join("sheets/psu.kicad_sch")).unwrap();
+    let copy = fs::read(seen.join("etchy-s00002.kicad_sch")).unwrap();
     assert_eq!(copy, fs::read(b.path("real/other.kicad_sch")).unwrap());
+}
+
+/// Names that a system or KiCad could take for something else. None of them gets into
+/// the copy, and messages and text still have the user's own.
+#[test]
+fn no_name_of_the_design_is_used_for_the_copy() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let mut names = vec!["~x", "~", "$HOME", "%TEMP%", "-o", "a b", "etchy-s00001"];
+    if cfg!(unix) {
+        names.extend(["a\"b", "CON", "a:b"]);
+    }
+    for name in names {
+        let file = format!("{name}.kicad_sch");
+        let from = b.path("design/sheets/psu.kicad_sch");
+        fs::copy(from, b.path("design").join(&file)).unwrap();
+        let written = file.replace('\\', r"\\").replace('"', r#"\""#);
+        b.sheet(
+            "main",
+            &["R1", "R2"],
+            &format!(
+                r#"(sheet (uuid "sub") (property "Sheetname" "{written}")
+                (property "Sheetfile" "{written}"))"#
+            ),
+        );
+        // The stand-in writes the sheet's name in the copy into a field, and says it.
+        let text = netlist(
+            &[("R1", "/"), ("R2", "/"), ("R3", "/sub/")],
+            &["/", "/sub/"],
+        )
+        .replacen(
+            "1k",
+            "etchy-s00002.kicad_sch in FOLDER/etchy-s00002.kicad_sch",
+            1,
+        );
+        b.write("netlist.xml", &text);
+        let seen = b.path("seen");
+        fs::remove_dir_all(&seen).ok();
+        let plan = format!(
+            "save-folder {}\ncomplain odd etchy-s00002.kicad_sch\ncopy-filled NETLIST",
+            seen.display()
+        );
+        let s = b.load_with("10.0.5", &plan).unwrap();
+        let mut copies: Vec<String> = fs::read_dir(&seen)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        copies.sort();
+        let expected = [
+            "etchy-s00001.kicad_pro",
+            "etchy-s00001.kicad_sch",
+            "etchy-s00002.kicad_sch",
+        ];
+        assert_eq!(copies, expected, "{name}");
+        let main = fs::read_to_string(seen.join("etchy-s00001.kicad_sch")).unwrap();
+        assert!(
+            !main.contains(&format!(r#""Sheetfile" "{written}""#)),
+            "{main}"
+        );
+        if name != "etchy-s00001" {
+            assert_eq!(
+                s.circuit.parts()["R1"].fields["value"],
+                format!("{file} in {file}")
+            );
+            assert_eq!(s.warnings[0].text, format!("KiCad: odd {file}"));
+        }
+        fs::remove_file(b.path("design").join(&file)).unwrap();
+    }
 }

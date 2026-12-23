@@ -66,8 +66,12 @@ pub(crate) struct Hints {
 impl Hints {
     /// `${FILEPATH}` gives the path of the copy that KiCad reads, which is new
     /// each time.
-    fn plain(&self, text: &str) -> String {
+    pub fn plain(&self, text: &str) -> String {
         let mut text = text.to_string();
+        // Every one of them has this in it.
+        if !text.contains("etchy-") {
+            return text;
+        }
         for (from, to) in &self.paths {
             if text.contains(from.as_str()) {
                 text = text.replace(from, to);

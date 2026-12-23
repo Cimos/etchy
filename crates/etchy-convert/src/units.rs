@@ -65,7 +65,7 @@ impl Said {
 }
 
 fn said_by(unit: &Unit, variables: &Variables) -> Result<Said, ConvertError> {
-    let fill = |text: &str| variables.fill(text, &unit.fields, &unit.sheet_texts);
+    let fill = |text: &str| variables.fill(text, &unit.fields, &unit.scope);
     let mut said = Said::default();
     for (name, text) in &unit.fields {
         said.add(field_name(name), fill(text)?);
@@ -98,10 +98,7 @@ fn said_in_variant(
     own.extend(variant.fields.clone());
     let mut said = base.clone();
     for (name, text) in &variant.fields {
-        said.add(
-            field_name(name),
-            variables.fill(text, &own, &unit.sheet_texts)?,
-        );
+        said.add(field_name(name), variables.fill(text, &own, &unit.scope)?);
     }
     said.fields.extend(switch_fields(&variant.settings));
     Ok(said)
@@ -171,7 +168,17 @@ pub(crate) fn complete(
                     .values()
                     .map(|s| s.fields.get(&format!("{field} (copy 1)")));
                 if let Some(Some(first)) = firsts.find(Option::is_some) {
-                    part.fields.insert(field, first.clone());
+                    part.fields.insert(field.clone(), first.clone());
+                }
+                // With one unit the plain field is the first copy, so that one would be
+                // listed twice. If it is left out and there is a second one, it is the
+                // same as the plain field, so nothing is lost.
+                let copy = format!("{field} (copy 1)");
+                if units.len() == 1 && part.fields.get(&copy) == part.fields.get(&field) {
+                    part.fields.remove(&copy);
+                    if open.remove(&copy) {
+                        open.insert(field);
+                    }
                 }
             }
             let names: Vec<&str> = repeated.into_iter().collect();

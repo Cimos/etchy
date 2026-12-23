@@ -1,9 +1,8 @@
 //! One KiCad schematic to a circuit that has been checked against its files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::Read;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
@@ -12,7 +11,9 @@ use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, Warning, WarningK
 
 use crate::netlist::{major_version, read_with_hints, Hints, Netlist, MAX_NETLIST_BYTES};
 use crate::opening::{tidy, Opener};
-use crate::sheets::{has_extension, larger_design, read_sheets, schematic_root, SheetTree};
+use crate::sheets::{
+    has_extension, larger_design, read_sheets, schematic_root, Scope, SheetTree, Written,
+};
 use crate::tool::{first_words, is_inside, run, Cancel, Tool};
 use crate::units::complete;
 use crate::variables::Variables;
@@ -89,6 +90,17 @@ pub fn load_schematic(
         .tempdir()
         .map_err(|e| ConvertError::file(&env::temp_dir(), e))?;
     let copy = copy_design(&root, &tree, &temp.path().join("design"))?;
+    // A label can be a variable too, and the net then has the name it stands for.
+    let (variables, none) = (Variables::new(&tree.variables), Default::default());
+    let no_sheet = Scope::default();
+    let mut labels = tree.labels.clone();
+    for label in &tree.labels {
+        labels.insert(variables.fill(label, &none, &no_sheet)?.text);
+    }
+    let hints = Hints {
+        labels,
+        paths: copy.names,
+    };
     let output = temp.path().join("netlist.xml");
     let args = [
         "sch", "export", "netlist", "--format", "kicadxml", "--output",
@@ -104,7 +116,7 @@ pub fn load_schematic(
                 return Err(needs_newer(version, file, tool));
             }
         }
-        let said = first_words(&out);
+        let said = hints.plain(&first_words(&out));
         return bad(format!(
             "{} {} could not read {shown}: {said}",
             tool.name, tool.version
@@ -112,23 +124,13 @@ pub fn load_schematic(
     }
     // The folder is new, so a file that is there was written by this run.
     let Ok(xml) = read_up_to(&output, MAX_NETLIST_BYTES as u64 + 1) else {
-        let said = first_words(&out);
+        let said = hints.plain(&first_words(&out));
         return bad(format!(
             "{} {} reported success but wrote no netlist for {shown}: {said}",
             tool.name, tool.version
         ));
     };
 
-    // A label can be a variable too, and the net then has the name it stands for.
-    let (variables, none) = (Variables::new(&tree.variables), Default::default());
-    let mut labels = tree.labels.clone();
-    for label in &tree.labels {
-        labels.insert(variables.fill(label, &none, &none)?.text);
-    }
-    let hints = Hints {
-        labels,
-        paths: copy.names,
-    };
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
     }
@@ -150,9 +152,9 @@ pub fn load_schematic(
     }
     let said = out.stderr.lines().chain(out.stdout.lines()).map(str::trim);
     for line in said.filter(|line| !line.is_empty() && !is_about_the_computer(line)) {
-        let line = without_time(line);
+        let line = hints.plain(without_time(line));
         let text = format!("{}: {line}", tool.name);
-        warnings.push(Warning::new(WarningKind::ToolMessage, line, text));
+        warnings.push(Warning::new(WarningKind::ToolMessage, &line, text));
     }
     if let Some(larger) = larger_design(path) {
         let text = format!(
@@ -294,8 +296,8 @@ fn version_numbers(text: &str) -> Vec<u64> {
 
 struct Copied {
     root: PathBuf,
-    /// Paths of the copy and what to call them: their place as seen from the
-    /// root's folder, which is the same for every copy.
+    /// Names in the copy and what to call them: the design's own, as seen from the
+    /// root's folder. In the order to look for them.
     names: Vec<(String, String)>,
 }
 
@@ -345,8 +347,8 @@ fn without_paths(
     Ok(json.to_string().into_bytes())
 }
 
-/// How to write the way from the folder of `from` to `to`, both in the copy.
-fn way_to(from: &Path, to: &Path) -> Result<String, ConvertError> {
+/// The way from the folder of `from` to `to`, for a person to read.
+fn way_to(from: &Path, to: &Path) -> String {
     let folder = from.parent().unwrap_or(Path::new(""));
     let mut up = 0;
     let shared = folder.ancestors().find(|above| {
@@ -358,25 +360,11 @@ fn way_to(from: &Path, to: &Path) -> Result<String, ConvertError> {
         .strip_prefix(shared.unwrap_or(Path::new("")))
         .unwrap_or(to);
     let mut names = vec!["..".to_string(); up];
-    for part in down.components() {
-        let name = part.as_os_str().to_str();
-        let name = name.ok_or_else(|| {
-            ConvertError::Design(format!("{} has a name that is not text", to.display()))
-        })?;
-        names.push(name.into());
-    }
-    Ok(names.join("/"))
-}
-
-/// Writes the new names over the old ones, from the last to the first so that the
-/// places stay right.
-fn with_names(mut bytes: Vec<u8>, mut names: Vec<(Range<usize>, String)>) -> Vec<u8> {
-    names.sort_by_key(|(at, _)| std::cmp::Reverse(at.start));
-    for (at, name) in names {
-        let quoted = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
-        bytes.splice(at, quoted.into_bytes());
-    }
-    bytes
+    names.extend(
+        down.components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned()),
+    );
+    names.join("/")
 }
 
 fn read_up_to(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
@@ -385,71 +373,125 @@ fn read_up_to(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Makes the copy that KiCad reads, from what etchy has read and checked. It holds
-/// plain files only and no link, and every name of a sheet in it is written anew, as
-/// the way to that sheet's copy. So KiCad opens the sheets etchy has read, also where
-/// the design gives a whole path or more `..` than there are folders. Library tables
-/// are left out: every sheet holds the symbols it uses, and KiCad 10 opens paths that
-/// a table names.
-fn copy_design(root: &Path, tree: &SheetTree, to: &Path) -> Result<Copied, ConvertError> {
-    let folder = root.parent().unwrap_or(Path::new(""));
-    // The deepest folder that holds everything.
-    let mut top = folder;
-    while !tree.files.iter().all(|f| f.starts_with(top)) {
-        let Some(above) = top.parent() else {
-            return Err(ConvertError::Design(format!(
-                "the sheets of {} are on different drives, which etchy can't copy",
-                root.display()
-            )));
-        };
-        top = above;
+/// Text in quotes as KiCad writes it.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
     }
-    let place = |file: &Path| to.join(file.strip_prefix(top).unwrap_or(file));
-    let write = |file: &Path, bytes: Vec<u8>| {
-        let copy = place(file);
-        let parent = copy.parent().unwrap_or(to);
-        fs::create_dir_all(parent).map_err(|e| ConvertError::file(parent, e))?;
+    out.push('"');
+    out
+}
+
+/// Writes the properties of each sheet anew: its name, then its file, which is one of
+/// etchy's own names, then the others as plain text. Nothing else that was written
+/// there is kept, such as the numbers by which KiCad 6 knew a property.
+fn with_sheets(mut bytes: Vec<u8>, sheets: &[(&Written, &str)]) -> Vec<u8> {
+    let mut changes = Vec::new();
+    for (written, file) in sheets {
+        let own = [("Sheetname", written.name.as_str()), ("Sheetfile", *file)];
+        let others = written
+            .others
+            .iter()
+            .map(|(n, text)| (n.as_str(), text.as_str()));
+        let all = own
+            .into_iter()
+            .chain(others)
+            .map(|(name, text)| format!("(property {} {} (at 0 0 0))", quoted(name), quoted(text)));
+        let mut all = Some(all.collect::<String>());
+        for place in &written.places {
+            changes.push((place.clone(), all.take().unwrap_or_default()));
+        }
+    }
+    // From the last to the first, so that the places stay right.
+    changes.sort_by_key(|(at, _)| std::cmp::Reverse(at.start));
+    for (at, text) in changes {
+        bytes.splice(at, text.into_bytes());
+    }
+    bytes
+}
+
+/// Makes the copy that KiCad reads, from what etchy has read and checked. It is one
+/// folder of plain files with names that etchy makes up, and no name from the design is
+/// used for any of them. Where a sheet names its file, etchy's name is written instead.
+/// So KiCad opens the sheets etchy has read and nothing else. Library tables are left
+/// out: every sheet holds the symbols it uses, and KiCad 10 opens paths that a table
+/// names.
+fn copy_design(root: &Path, tree: &SheetTree, to: &Path) -> Result<Copied, ConvertError> {
+    fs::create_dir(to).map_err(|e| ConvertError::file(to, e))?;
+    // Always as many digits, so that no name is the start of another.
+    let own: BTreeMap<&Path, String> = (1..)
+        .zip(&tree.files)
+        .map(|(n, file)| (file.as_path(), format!("etchy-s{n:05}")))
+        .collect();
+    let stem = |file: &Path| {
+        own.get(file).ok_or_else(|| {
+            // Every sheet was read before, so this can't be.
+            ConvertError::Design(format!("{} was not read", file.display()))
+        })
+    };
+    let write = |name: &str, bytes: Vec<u8>| {
+        let copy = to.join(name);
         fs::write(&copy, bytes).map_err(|e| ConvertError::file(&copy, e))
     };
     for (file, bytes) in &tree.contents {
         let links = tree.links.get(file).into_iter().flatten();
-        let names = links
-            .map(|(at, sheet)| Ok((at.clone(), way_to(&place(file), &place(sheet))?)))
+        let links = links
+            .map(|(written, sheet)| Ok((&**written, format!("{}.kicad_sch", stem(sheet)?))))
             .collect::<Result<Vec<_>, ConvertError>>()?;
-        write(file, with_names(bytes.clone(), names))?;
+        let links: Vec<(&Written, &str)> = links.iter().map(|(w, name)| (*w, &**name)).collect();
+        write(
+            &format!("{}.kicad_sch", stem(file)?),
+            with_sheets(bytes.clone(), &links),
+        )?;
     }
+    let root_name = stem(root)?;
     if let Some(project) = &tree.project {
         let opener = Opener::new(root);
-        let name = |name: &str| way_to(&place(root), &place(&opener.named(root, name)?));
-        let project = without_paths(project, name)?;
-        write(&root.with_extension("kicad_pro"), project)?;
+        let name = |name: &str| Ok(format!("{}.kicad_sch", stem(&opener.named(root, name)?)?));
+        write(
+            &format!("{root_name}.kicad_pro"),
+            without_paths(project, name)?,
+        )?;
     }
 
+    // Text can have these names, through variables such as `${FILENAME}`, and so can
+    // KiCad's messages. Whole paths first, then what is left of them.
     let mut names = Vec::new();
-    let home = place(folder);
-    // From the root's folder up to the top of the copy: `x`, `../x`, `../../x`.
-    for (up, folder) in home.ancestors().enumerate() {
-        if !folder.starts_with(to) {
-            break;
-        }
-        let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
-        for path in [folder.display().to_string(), real.display().to_string()] {
-            // On Windows KiCad may write either kind of slash.
-            for path in [path.replace('\\', "/"), path] {
-                let here = if up == 0 {
-                    ".".into()
-                } else {
-                    vec![".."; up].join("/")
-                };
-                for slash in ["/", "\\"] {
-                    names.push((format!("{path}{slash}"), "../".repeat(up)));
-                }
-                names.push((path, here));
-            }
-        }
+    let real = fs::canonicalize(to).unwrap_or_else(|_| to.into());
+    let mut folders: Vec<String> = Vec::new();
+    for folder in [to.display().to_string(), real.display().to_string()] {
+        // On Windows KiCad may write either kind of slash.
+        folders.extend([folder.replace('\\', "/"), folder]);
     }
+    let copies = || {
+        own.iter()
+            .map(|(file, stem)| (*file, format!("{stem}.kicad_sch")))
+    };
+    for folder in &folders {
+        for slash in ["/", "\\"] {
+            let whole =
+                copies().map(|(f, copy)| (format!("{folder}{slash}{copy}"), way_to(root, f)));
+            names.extend(whole);
+            names.push((format!("{folder}{slash}"), String::new()));
+        }
+        names.push((folder.clone(), ".".into()));
+    }
+    let text = |name: Option<&OsStr>| name.unwrap_or_default().to_string_lossy().into_owned();
+    names.extend(copies().map(|(file, copy)| (copy, text(file.file_name()))));
+    names.extend(
+        own.iter()
+            .map(|(file, stem)| (stem.clone(), text(file.file_stem()))),
+    );
     Ok(Copied {
-        root: place(root),
+        root: to.join(format!("{root_name}.kicad_sch")),
         names,
     })
 }
@@ -540,20 +582,34 @@ mod tests {
 
     #[test]
     fn the_way_between_two_files_is_plain() {
-        let way = |from: &str, to: &str| way_to(Path::new(from), Path::new(to)).unwrap();
+        let way = |from: &str, to: &str| way_to(Path::new(from), Path::new(to));
         assert_eq!(way("/t/a/main", "/t/a/x"), "x");
         assert_eq!(way("/t/a/main", "/t/a/b/x"), "b/x");
         assert_eq!(way("/t/a/b/main", "/t/c/x"), "../../c/x");
     }
 
     #[test]
-    fn names_are_written_over_in_place() {
-        let text = br#"(a "one") (b "two")"#.to_vec();
-        let names = vec![
-            (3..8, r#"1"\2"#.to_string()),
-            (13..18, "longer than it was".to_string()),
-        ];
-        let got = String::from_utf8(with_names(text, names)).unwrap();
-        assert_eq!(got, r#"(a "1\"\\2") (b "longer than it was")"#);
+    fn the_properties_of_a_sheet_are_written_anew() {
+        let text = r#"(sheet (property "B" "evil" (id 1)) (uuid "u") (property "Sheet file" "x"))"#;
+        let place = |start: &str| {
+            let at = text.find(start).unwrap();
+            let end = at
+                + text[at..]
+                    .find(if start.contains('B') { "))" } else { ")" })
+                    .unwrap();
+            at..end + if start.contains('B') { 2 } else { 1 }
+        };
+        let written = Written {
+            places: vec![place(r#"(property "B""#), place(r#"(property "Sheet"#)],
+            name: r#"a"b\"#.into(),
+            others: vec![("B".into(), "evil".into())],
+        };
+        let got = with_sheets(text.into(), &[(&written, "etchy-s00002.kicad_sch")]);
+        let expected = concat!(
+            r#"(sheet (property "Sheetname" "a\"b\\" (at 0 0 0))"#,
+            r#"(property "Sheetfile" "etchy-s00002.kicad_sch" (at 0 0 0))"#,
+            r#"(property "B" "evil" (at 0 0 0)) (uuid "u") )"#
+        );
+        assert_eq!(String::from_utf8(got).unwrap(), expected);
     }
 }
