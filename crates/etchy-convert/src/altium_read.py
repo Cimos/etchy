@@ -264,14 +264,11 @@ def nets_of(payload, by_document):
     ]
 
 
-def look_up_first(folder):
+def look_up_first():
     """altium_monkey sorts names with the system's ICU library. Python runs other programs
-    to find that, so it is done here, before anything of the design is read. What they
-    leave behind goes into etchy's own temporary folder."""
+    to find that, so it is done here, before anything of the design is read."""
     import ctypes.util
 
-    for name in ("TMPDIR", "TEMP", "TMP"):
-        os.environ[name] = folder
     names = ["icucore"] if sys.platform == "darwin" else ["icui18n", "icuuc"]
     known = {name: ctypes.util.find_library(name) for name in names}
     ctypes.util.find_library = known.get
@@ -329,7 +326,7 @@ def main(command, *args):
         if command == "version":
             print("altium_monkey", version())
         else:
-            look_up_first(os.path.dirname(args[1]))
+            look_up_first()
             import altium_monkey  # noqa: F401
     except ImportError as problem:
         print(problem, file=sys.stderr)

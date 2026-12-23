@@ -304,18 +304,15 @@ pub(crate) fn first_words(out: &Output) -> String {
 pub(crate) enum Environment {
     /// All but the settings for Python. KiCad finds its own settings through it.
     Most,
-    /// Only the language, the temporary folder and what Windows itself needs.
+    /// Only the language and what Windows itself needs.
     Least,
 }
 
 /// The variables of [`Environment::Least`], with `PATH`.
-const NEEDED: [&str; 10] = [
+const NEEDED: [&str; 7] = [
     "LANG",
     "LC_ALL",
     "LC_CTYPE",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
     "SYSTEMDRIVE",
     "SYSTEMROOT",
     "WINDIR",
@@ -402,6 +399,11 @@ pub(crate) fn run_apart(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     set_environment(&mut command, environment, forbidden);
+    // KiCad has a lock file in the temporary folder, and complains in several ways when two
+    // of it start or stop at once, as etchy's do. With a folder of its own it is alone.
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        command.env(name, folder.path());
+    }
     let mut command = CommandWrap::from(command);
     // `kicad-cli` can be a script that starts the real program, so everything it
     // starts has to stop with it. In a group of its own it no longer gets the
