@@ -33,6 +33,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   Start menu shortcut. Before, it borrowed the exe's icon through Windows' icon
   cache, so upgrading over an old build kept a blank desktop icon. The release
   build now fails if any installer shortcut has no icon.
+- A G75 arc whose start and end points are not the same distance from its
+  centre now fails with an error naming both radii. Before, etchy drew a shape
+  the file never defined, without a warning. Rounding to the file's coordinate
+  grid is allowed for (#491).
 - Site download links and release status now point to the published v0.3.0 release (#483).
 - A pick-and-place file with a line holding only a quoted field (such as
   `""`) now fails with a parse error instead of crashing.
