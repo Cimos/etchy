@@ -14,6 +14,17 @@ pub enum ConvertError {
     /// Something in the design's own files.
     #[error("{0}")]
     Design(String),
+    /// The tool is missing, does not run, or did not do its work.
+    #[error("{0}")]
+    Tool(String),
+    #[error("{name} {version} was stopped because it took over {seconds} seconds")]
+    TimedOut {
+        name: String,
+        version: String,
+        seconds: u64,
+    },
+    #[error("cancelled")]
+    Cancelled,
     #[error("the netlist from KiCad can't be read: {0}")]
     Netlist(String),
     #[error("{0}")]
