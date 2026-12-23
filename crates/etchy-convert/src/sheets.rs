@@ -23,6 +23,9 @@ const MAX_SYMBOLS: u64 = 200_000;
 const MAX_TEXT: u64 = 200_000_000;
 /// KiCad's own are a few characters.
 const MAX_DESIGNATOR: usize = 1000;
+/// The format of KiCad 6. In older ones KiCad takes a sheet's file from the place of
+/// a property and not from its name.
+const OLDEST_FORMAT: u64 = 20211123;
 
 /// Every sheet of a schematic and the parts on it, read from the files.
 #[derive(Debug)]
@@ -56,25 +59,82 @@ pub struct SheetTree {
     pub variables: BTreeMap<String, String>,
     /// What was read, byte for byte. KiCad gets copies of this and nothing else.
     pub(crate) contents: BTreeMap<PathBuf, Vec<u8>>,
-    /// In each file, where the name of a sheet's file is written and which file that
-    /// is.
-    pub(crate) links: BTreeMap<PathBuf, Vec<(Range<usize>, PathBuf)>>,
+    /// For each file, what is written of the sheets on it and which files they are.
+    pub(crate) links: BTreeMap<PathBuf, Vec<(Rc<Written>, PathBuf)>>,
     /// The project file, if there is one.
     pub(crate) project: Option<serde_json::Value>,
 }
 
+/// The properties of a sheet symbol as they are in a file.
+#[derive(Debug, Default)]
+pub(crate) struct Written {
+    /// Where each of them is.
+    pub places: Vec<Range<usize>>,
+    /// The name of the sheet, which nets and text use.
+    pub name: String,
+    /// The others, which text on the sheet can use. Neither is a file.
+    pub others: Vec<(String, String)>,
+}
+
+/// What text on a sheet can refer to: the sheet's own texts, then those of the
+/// sheets above. Each sheet holds a link to the one above and copies nothing.
+#[derive(Debug, Default)]
+pub struct Scope {
+    /// The sheet's name and path.
+    own: [(&'static str, String); 2],
+    /// Its other fields.
+    fields: Rc<BTreeMap<String, String>>,
+    /// The title block of its file.
+    title_block: Rc<BTreeMap<String, String>>,
+    above: Option<Rc<Scope>>,
+}
+
+impl Scope {
+    fn texts(&self) -> impl Iterator<Item = (&str, &str)> {
+        let shared = self.title_block.iter().chain(self.fields.iter());
+        let shared = shared.map(|(name, text)| (name.as_str(), text.as_str()));
+        shared.chain(self.own.iter().map(|(name, text)| (*name, text.as_str())))
+    }
+
+    fn up(&self) -> impl Iterator<Item = &Scope> {
+        std::iter::successors(Some(self), |scope| scope.above.as_deref())
+    }
+
+    /// The texts of one name, in any case, on the nearest sheet that has it.
+    pub(crate) fn find<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let has = |scope: &&Scope| scope.texts().any(|(n, _)| n.eq_ignore_ascii_case(name));
+        let nearest = self.up().find(has);
+        let texts = nearest.into_iter().flat_map(Scope::texts);
+        texts.filter(move |(n, _)| n.eq_ignore_ascii_case(name))
+    }
+
+    /// Every text of this sheet and those above.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.up().flat_map(Scope::texts)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(texts: &BTreeMap<String, String>, above: Option<Rc<Scope>>) -> Rc<Self> {
+        Rc::new(Self {
+            own: [("SHEETNAME", String::new()), ("SHEETPATH", String::new())],
+            fields: Rc::new(texts.clone()),
+            title_block: Rc::default(),
+            above,
+        })
+    }
+}
+
 /// One symbol of a part as its sheet has it, before KiCad fills in any text
 /// variables.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Unit {
     /// Every field but the designator, under KiCad's names.
     pub fields: BTreeMap<String, String>,
     /// For a name that several fields have, each of them in order. KiCad keeps one
     /// or renames them.
     pub repeated: Vec<(String, Vec<String>)>,
-    /// What text on its sheet can refer to: the sheet's name and fields and those
-    /// of the sheets above, and the title block.
-    pub sheet_texts: Rc<BTreeMap<String, String>>,
+    /// What text on its sheet can refer to.
+    pub scope: Rc<Scope>,
     pub settings: Settings,
     /// The library symbol.
     pub symbol: String,
@@ -133,7 +193,11 @@ pub fn read_sheets(root: &Path) -> Result<SheetTree, ConvertError> {
             shown: "/".into(),
             base: Settings::default(),
             variants: BTreeMap::new(),
-            texts: Rc::new(file.title_block.clone()),
+            scope: Rc::new(Scope {
+                own: [("SHEETNAME", String::new()), ("SHEETPATH", "/".into())],
+                title_block: file.title_block.clone(),
+                ..Scope::default()
+            }),
         };
         walk.sheet(&top, file, place)?;
     }
@@ -324,7 +388,7 @@ struct Place {
     base: Settings,
     /// The same in each variant that says something else.
     variants: BTreeMap<String, Settings>,
-    texts: Rc<BTreeMap<String, String>>,
+    scope: Rc<Scope>,
 }
 
 /// The switches of a symbol, or of every symbol on a sheet. A part is fitted, on
@@ -420,7 +484,7 @@ struct Walk {
     measured: BTreeMap<PathBuf, Size>,
     files: Vec<PathBuf>,
     contents: BTreeMap<PathBuf, Vec<u8>>,
-    links: BTreeMap<PathBuf, Vec<(Range<usize>, PathBuf)>>,
+    links: BTreeMap<PathBuf, Vec<(Rc<Written>, PathBuf)>>,
     read: BTreeMap<PathBuf, Rc<SheetFile>>,
     paths: BTreeMap<String, PathBuf>,
     designators: BTreeMap<String, BTreeSet<String>>,
@@ -471,7 +535,6 @@ impl Walk {
         size.check(path)?;
         let file = self.file(path)?;
         let own = file.symbols.iter().map(Symbol::text).sum::<u64>();
-        let own = own + text_of(&file.title_block) as u64;
         size = Size {
             levels: 1,
             sheets: 1,
@@ -484,7 +547,7 @@ impl Walk {
             if above.contains(&next) {
                 return bad(format!("{} contains itself", next.display()));
             }
-            let link = (sub.written_at.clone(), next.clone());
+            let link = (sub.written.clone(), next.clone());
             self.links.entry(path.into()).or_default().push(link);
             let mut below = self.measure(&next, above)?;
             // Everything below carries this sheet's name, id and variants.
@@ -544,13 +607,14 @@ impl Walk {
                 })
                 .collect();
             self.variants.extend(variants.keys().cloned());
-            let mut texts = (*place.texts).clone();
-            texts.extend(sub_file.title_block.clone());
-            texts.extend(sub.fields.clone());
-            texts.insert("SHEETNAME".into(), sub.name.clone());
-            texts.insert("SHEETPATH".into(), format!("{}{}/", place.shown, sub.name));
+            let shown = format!("{}{}/", place.shown, sub.name);
             let place = Place {
-                texts: Rc::new(texts),
+                scope: Rc::new(Scope {
+                    own: [("SHEETNAME", sub.name.clone()), ("SHEETPATH", shown)],
+                    fields: sub.fields.clone(),
+                    title_block: sub_file.title_block.clone(),
+                    above: Some(place.scope.clone()),
+                }),
                 base: place.base.and(sub.base),
                 variants,
                 id_path: format!("{}/{}", place.id_path, sub.uuid),
@@ -595,7 +659,7 @@ impl Walk {
         let record = Unit {
             fields: symbol.fields.clone(),
             repeated: symbol.repeated.clone(),
-            sheet_texts: place.texts.clone(),
+            scope: place.scope.clone(),
             settings: place.base.and(symbol.base),
             symbol: symbol.library.clone(),
             variants,
@@ -683,6 +747,7 @@ impl Walk {
 
 /// The property of a sheet with its file's name, now and in KiCad 6.
 const FILE_NAMES: [&str; 2] = ["Sheetfile", "Sheet file"];
+const SHEET_NAMES: [&str; 2] = ["Sheetname", "Sheet name"];
 
 /// What one `.kicad_sch` file holds, as far as it matters here.
 struct SheetFile {
@@ -695,7 +760,7 @@ struct SheetFile {
     labels: BTreeSet<String>,
     has_rule_area: bool,
     /// Under the names of the text variables for them.
-    title_block: BTreeMap<String, String>,
+    title_block: Rc<BTreeMap<String, String>>,
 }
 
 struct Symbol {
@@ -745,8 +810,8 @@ impl Sub {
     fn text(&self) -> u64 {
         let variants = self.variants.values().flatten();
         let variants = variants.map(|(name, _)| name.len() + ENTRY);
-        let names = self.uuid.len() + 2 * self.name.len();
-        (names + text_of(&self.fields) + variants.sum::<usize>()) as u64
+        // The name is in the path as shown and in the texts a symbol can use.
+        (self.uuid.len() + 3 * self.name.len() + variants.sum::<usize>()) as u64
     }
 }
 
@@ -754,9 +819,8 @@ struct Sub {
     uuid: String,
     name: String,
     file: String,
-    /// The bytes of the file's name in the file this is in, with its quotes.
-    written_at: Range<usize>,
-    fields: BTreeMap<String, String>,
+    written: Rc<Written>,
+    fields: Rc<BTreeMap<String, String>>,
     base: Settings,
     /// By the path of the sheet it is on, then variant name.
     variants: BTreeMap<String, BTreeMap<String, Settings>>,
@@ -790,8 +854,14 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
         return Err(wrong("is not a KiCad schematic"));
     }
 
+    let version = version(&root).ok_or_else(|| wrong("does not start with its file format"))?;
+    if version < OLDEST_FORMAT {
+        return Err(wrong(
+            "is in a format from before KiCad 6; open and save it in a newer KiCad first",
+        ));
+    }
     let mut file = SheetFile {
-        version: number(&root, "version").ok_or_else(|| wrong("does not say its file format"))?,
+        version,
         saved_by: value(&root, "generator_version").map(String::from),
         uuid: value(&root, "uuid").unwrap_or_default().into(),
         symbols: vec![],
@@ -802,7 +872,8 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
         title_block: lists(&root, "title_block")
             .next()
             .map(title_block)
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into(),
     };
     let libraries = lists(&root, "lib_symbols").flat_map(|n| lists(n, "symbol"));
     let power: BTreeSet<&str> = libraries
@@ -879,23 +950,35 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
             }
             Some("sheet") => {
                 let uuid = value(node, "uuid").ok_or_else(|| wrong("has a sheet with no id"))?;
-                // KiCad 6 wrote these two names with a space.
-                let either = |a: &str, b: &str| property(node, a).or_else(|| property(node, b));
-                // KiCad must not be able to take another one than etchy checks.
-                let mut names = lists(node, "property").filter(|p| {
-                    let name = property_at(p).and_then(|at| p.as_list()?.get(at)?.text());
-                    name.is_some_and(|n| FILE_NAMES.iter().any(|f| n.eq_ignore_ascii_case(f)))
-                });
-                let name = match (names.next(), names.next()) {
-                    (Some(name), None) => {
-                        property_at(name).and_then(|at| name.as_list()?.get(at + 1))
-                    }
-                    (Some(_), Some(_)) => return Err(wrong("has a sheet with two file names")),
-                    _ => None,
+                // KiCad must not be able to take another file than etchy checks.
+                let named = |names: &[&str; 2]| {
+                    let found = properties(node)
+                        .filter(|(n, _)| names.iter().any(|name| n.eq_ignore_ascii_case(name)));
+                    found.map(|(_, text)| text).collect::<Vec<_>>()
                 };
-                let sub = either(FILE_NAMES[0], FILE_NAMES[1]);
-                let (Some(name), Some(sub)) = (name, sub) else {
-                    return Err(wrong("has a sheet with no file name"));
+                let sub = match named(&FILE_NAMES)[..] {
+                    [sub] if !sub.is_empty() => sub,
+                    [] | [_] => return Err(wrong("has a sheet with no file name")),
+                    _ => return Err(wrong("has a sheet with two file names")),
+                };
+                let name = match named(&SHEET_NAMES)[..] {
+                    [] => "",
+                    [name] => name,
+                    _ => return Err(wrong("has a sheet with two names")),
+                };
+                let known = |n: &str| {
+                    let mut names = FILE_NAMES.iter().chain(&SHEET_NAMES);
+                    names.any(|name| n.eq_ignore_ascii_case(name))
+                };
+                let written = Written {
+                    places: lists(node, "property")
+                        .map(|p| p.span.start.offset..p.span.end.offset)
+                        .collect(),
+                    name: name.into(),
+                    others: properties(node)
+                        .filter(|(n, _)| !known(n))
+                        .map(|(n, text)| (n.into(), text.into()))
+                        .collect(),
                 };
                 if file.subs.iter().any(|s| s.uuid == uuid) {
                     return Err(wrong(&format!("has two sheets with the id {uuid}")));
@@ -909,12 +992,10 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
                     .collect();
                 file.subs.push(Sub {
                     uuid: uuid.into(),
-                    name: either("Sheetname", "Sheet name").unwrap_or_default().into(),
+                    name: name.into(),
                     file: sub.into(),
-                    written_at: name.span.start.offset..name.span.end.offset,
-                    fields: properties(node)
-                        .map(|(n, t)| (n.into(), t.into()))
-                        .collect(),
+                    fields: Rc::new(written.others.iter().cloned().collect()),
+                    written: Rc::new(written),
                     base,
                     variants,
                 });
@@ -984,6 +1065,18 @@ fn is_plainly_written(bytes: &[u8]) -> bool {
         before = byte;
     }
     true
+}
+
+/// `(kicad_sch (version 20250114) ...`: once, first, and only a plain number, so
+/// that KiCad can't take another one from the file than this.
+fn version(root: &Node) -> Option<u64> {
+    let first = root.as_list()?.get(1)?;
+    let [_, text] = first.as_list()? else {
+        return None;
+    };
+    let version: u64 = text.as_atom()?.parse().ok()?;
+    let plain = head(first) == Some("version") && text.as_atom()? == version.to_string();
+    (plain && lists(root, "version").count() == 1).then_some(version)
 }
 
 /// `(title_block (title "x") (rev "1") (comment 1 "y"))` as text variables.
@@ -1514,7 +1607,7 @@ mod tests {
         assert_eq!(t.variables, [("RV".to_string(), "a".to_string())].into());
         let unit = &t.units["R1"][&1];
         let texts = ["TITLE", "REVISION", "COMMENT1", "SHEETNAME", "SHEETPATH"];
-        let texts = texts.map(|n| unit.sheet_texts[n].as_str());
+        let texts = texts.map(|n| unit.scope.find(n).next().unwrap().1);
         assert_eq!(texts, ["sub", "2", "c", "name a", "/name a/"]);
         let twice = [("A".to_string(), vec!["1".to_string(), "2".to_string()])];
         assert_eq!(unit.repeated, twice);
@@ -1660,6 +1753,65 @@ mod tests {
         let d = Design::new();
         d.sheet("main.kicad_sch", &[], r#"(text a#) (sheet (uuid "s"))"#);
         assert!(d.error().contains("the way KiCad writes"), "{}", d.error());
+    }
+
+    #[test]
+    fn the_format_is_said_once_and_first() {
+        let d = Design::new();
+        d.sheet("main.kicad_sch", &[], "");
+        let good = fs::read_to_string(d.path("main.kicad_sch")).unwrap();
+        assert!(d.read().is_ok());
+        for version in ["20200310", "20211122"] {
+            d.write("main.kicad_sch", &good.replace("20250114", version));
+            assert!(d.error().contains("before KiCad 6"), "{}", d.error());
+        }
+        d.write("main.kicad_sch", &good.replace("20250114", "20211123"));
+        assert!(d.read().is_ok());
+        let first = "(version 20250114)";
+        for other in [
+            "",
+            "(generator x) (version 20250114)",
+            "(version 20250114) (version 20200310)",
+            "(version 020250114)",
+            "(version +20250114)",
+            "(version \"20250114\")",
+            "(version 20250114 1)",
+            "(version 2.0250114e7)",
+        ] {
+            d.write("main.kicad_sch", &good.replace(first, other));
+            assert!(
+                d.error().contains("its file format"),
+                "{other}: {}",
+                d.error()
+            );
+        }
+    }
+
+    #[test]
+    fn a_large_title_block_is_not_copied_for_every_sheet() {
+        // 10,000 sheets below a title of a megabyte: ten gigabytes, if copied.
+        let d = Design::new();
+        let ids: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+        let subs =
+            |next: &'static str| -> Vec<Sub> { ids.iter().map(|id| (id.as_str(), next)).collect() };
+        let title = format!(r#"(title_block (title "{}"))"#, "x".repeat(1_000_000));
+        d.sheet("main.kicad_sch", &subs("a.kicad_sch"), &title);
+        d.sheet("a.kicad_sch", &subs("b.kicad_sch"), "");
+        let r = symbol("s", 1, &[]).replace("R99", "#X1");
+        d.sheet("b.kicad_sch", &[], &r);
+        let started = std::time::Instant::now();
+        assert_eq!(d.read().unwrap().paths.len(), 10_101);
+        assert!(started.elapsed().as_secs() < 20);
+
+        // Every symbol finds the one title, through the sheets above it.
+        let place = |a: &str| format!("{ROOT}/{a}");
+        let r = symbol("s", 1, &[(&place("0"), "R1"), (&place("1"), "R2")]);
+        d.sheet("main.kicad_sch", &subs("a.kicad_sch")[..2], &title);
+        d.sheet("a.kicad_sch", &[], &r);
+        let t = d.read().unwrap();
+        let titles = ["R1", "R2"].map(|r| t.units[r][&1].scope.find("title").next().unwrap().1);
+        assert_eq!(titles[0].len(), 1_000_000);
+        assert!(std::ptr::eq(titles[0], titles[1]));
     }
 
     #[test]

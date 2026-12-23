@@ -308,6 +308,55 @@ fn no_edit_to_a_symbol_goes_unlisted() {
     );
 }
 
+/// Files from KiCad 6, 7 and 8, whose sheets have other names for their properties and
+/// numbers on them. The one with a number that means "file" is not the file.
+#[test]
+fn files_of_older_versions_read_the_same() {
+    let Some(tool) = kicad() else { return };
+    let load = |file: &Path| load_schematic(file, &tool, &Cancel::default());
+    // KiCad gives the parts on a sheet the sheet's own fields, so both have this one.
+    let decoy = |more: &str| {
+        format!("(property \"Decoy\" \"r1.kicad_sch\"{more} (at 0 0 0))\n(property \"")
+    };
+    let source = copy_of(&corpus().join("sub-sheet/old"));
+    let source = source.path();
+    let main = source.join("main.kicad_sch");
+    let text = fs::read_to_string(&main).unwrap();
+    let named = "(property \"Sheetname";
+    let with_decoy = text.replace(named, &format!("{}Sheetname", decoy("")));
+    assert_ne!(text, with_decoy);
+    fs::write(&main, with_decoy).unwrap();
+    let before = load(&main).unwrap();
+    for version in ["20211123", "20230121", "20231120"] {
+        let folder = copy_of(source);
+        for file in ["main.kicad_sch", "psu.kicad_sch"] {
+            let text = fs::read_to_string(folder.path().join(file)).unwrap();
+            let text = text
+                .replace("(version 20250114)", &format!("(version {version})"))
+                .replace(" (generator_version \"9.0\")", "")
+                .replace("(embedded_fonts no)", "")
+                .replace(&decoy(""), &decoy(" (id 1)"))
+                .replace("\"Sheetname\"", "\"Sheet name\"")
+                .replace("\"Sheetfile\"", "\"Sheet file\"");
+            fs::write(folder.path().join(file), text).unwrap();
+        }
+        let old = load(&folder.path().join("main.kicad_sch")).unwrap();
+        assert_eq!(old.circuit, before.circuit, "{version}");
+    }
+    let folder = copy_of(source);
+    let main = folder.path().join("main.kicad_sch");
+    let text = fs::read_to_string(&main).unwrap();
+    fs::write(
+        &main,
+        text.replace("(version 20250114)", "(version 20200310)"),
+    )
+    .unwrap();
+    assert!(load(&main)
+        .unwrap_err()
+        .to_string()
+        .contains("before KiCad 6"));
+}
+
 /// A sheet given by its whole path, as KiCad writes for one on another drive. KiCad
 /// gets the way to etchy's copy instead and reads the same.
 #[test]

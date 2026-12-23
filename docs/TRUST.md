@@ -133,9 +133,11 @@ A design can come from anyone, so opening one is limited:
   name, or a link to one, is refused before it is touched, on every system. The exception
   is the share the design itself was opened from.
 - **KiCad gets only what etchy has read.** The temporary copy is written from the bytes
-  etchy checked. It has no links, and each sheet's name in it is written anew, so a whole
-  path or extra `..` can't lead KiCad out of it. Library tables and settings that name
-  files are left out.
+  etchy checked, as plain files in one folder with names that etchy makes up. No name from
+  the design is used for a file or left where KiCad would open it. Library tables and
+  settings that name files are left out.
+- **Files from before KiCad 6 are refused,** and so are files that are not written the way
+  KiCad writes them, because KiCad could read those in another way than etchy.
 - **A few small files can't stand for millions of parts.** Reading stops at 20,000 sheets,
   200,000 symbols or 200 MB of text, with every sheet counted each time it is used, before
   any of it is built. All files of a design together may be 200 MB.
