@@ -171,6 +171,14 @@ fn arc_points_with(
         .collect()
 }
 
+/// How far apart an arc's start and end radii may be (nm) before the arc is
+/// inconsistent. End points and offsets are rounded to the file's coordinate
+/// grid, so allow a few grid steps, or 0.1% of the radius if that is more.
+/// `grid_step_nm` is 0 when the format is unknown.
+pub(crate) fn arc_radius_tolerance(r_start: f64, grid_step_nm: f64) -> f64 {
+    (r_start * 1e-3).max(grid_step_nm * 3.0).max(2.0)
+}
+
 /// Resolve the arc centre for **G74 single-quadrant** mode. The `i`/`j` offsets
 /// are magnitudes (unsigned per RS-274X), so the true centre is one of the four
 /// `(fx ± i, fy ± j)` corners. The valid corner is the one that places the end
@@ -199,7 +207,7 @@ pub fn single_quadrant_center(
     // is far too tight and false-rejects valid arcs, so floor it at a few grid
     // steps. `grid_step_nm` is 0 when the caller couldn't resolve the format; then
     // only the relative term applies.
-    let r_tol = (r_start * 1e-3).max(grid_step_nm * 3.0).max(2.0);
+    let r_tol = arc_radius_tolerance(r_start, grid_step_nm);
     // A true 90° arc can round just over π/2. The angular slack scales with the
     // grid: a quantized endpoint shifts the swept angle by ~grid/r radians. Clamp
     // to ~5° so a genuine 90°–180° arc (off by ~90°) is still rejected.

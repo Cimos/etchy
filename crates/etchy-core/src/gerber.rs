@@ -1147,8 +1147,24 @@ impl<'a> Machine<'a> {
                 "arc before any G74/G75 quadrant mode declaration — add G75 \
                  (multi-quadrant) to the file",
             )),
-            // Multi-quadrant (G75): I/J are signed offsets to the centre.
-            Some(QuadrantMode::Multi) => Ok((fx + i, fy + j)),
+            // Multi-quadrant (G75): I/J are signed offsets to the centre. The end
+            // point must sit on the circle the start point defines; if it does not,
+            // the file never defined this arc, so fail loud (#491).
+            Some(QuadrantMode::Multi) => {
+                let (cx, cy) = (fx + i, fy + j);
+                let r_start = i.hypot(j);
+                let r_end = (to.x as f64 - cx).hypot(to.y as f64 - cy);
+                if (r_end - r_start).abs() > geom::arc_radius_tolerance(r_start, self.grid_step_nm)
+                {
+                    return Err(unsupported(&format!(
+                        "G75 arc whose start and end are not the same distance from its \
+                         centre ({:.6} mm and {:.6} mm)",
+                        r_start / 1.0e6,
+                        r_end / 1.0e6
+                    )));
+                }
+                Ok((cx, cy))
+            }
             // Single-quadrant (G74): I/J are magnitudes; pick the valid <=90° corner
             // or fail loud on an inconsistent arc rather than render a wrong centre.
             // A coincident start/end is a 0° or 360° sweep — neither fits the ≤90°
@@ -2863,10 +2879,11 @@ G37*\n%TD*%\n%TO.C,U1*%\n%TO.N,VCC*%\nD11*\nX-20000000Y30000000D03*\nM02*\n";
 
     #[test]
     fn g74_arc_differs_from_g75_for_same_tokens() {
-        // The same arc tokens must render DIFFERENTLY under G74 vs G75 — proof the
-        // quadrant mode is honoured, not discarded. With I=1mm J=0 the multi-quadrant
-        // (G75) reading centres the arc at (2mm,0), the single-quadrant (G74) reading
-        // at (0,0); their pie-slice areas can't coincide.
+        // The same arc tokens must read DIFFERENTLY under G74 vs G75 — proof the
+        // quadrant mode is honoured, not discarded. With I=1mm J=0 the single-quadrant
+        // (G74) reading centres the arc at (0,0), a valid quarter turn. The
+        // multi-quadrant (G75) reading centres it at (2mm,0), which is 1 mm from the
+        // start and 2.24 mm from the end, so it is no arc at all (#491).
         let r = 1_000_000;
         let body = format!(
             "%MOMM*%\n%ADD10C,0.1*%\nD10*\n{{mode}}\nG36*\n\
@@ -2874,12 +2891,9 @@ G37*\n%TD*%\n%TO.C,U1*%\n%TO.N,VCC*%\nD11*\nX-20000000Y30000000D03*\nM02*\n";
         );
         let g74 = format!("%FSLAX46Y46*%\n{}", body.replace("{mode}", "G74*"));
         let g75 = format!("%FSLAX46Y46*%\n{}", body.replace("{mode}", "G75*"));
-        let a74 = area_mm2(&g74);
-        let a75 = area_mm2(&g75);
-        assert!(
-            (a74 - a75).abs() > 0.1,
-            "G74 area {a74} and G75 area {a75} must differ (mode was ignored?)"
-        );
+        assert!(resolve_layer(g74.as_bytes()).is_ok());
+        let err = resolve_layer(g75.as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("G75 arc"), "{err}");
     }
 
     #[test]
@@ -2940,6 +2954,30 @@ G37*\n%TD*%\n%TO.C,U1*%\n%TO.N,VCC*%\nD11*\nX-20000000Y30000000D03*\nM02*\n";
     }
 
     #[test]
+    fn g75_arc_with_mismatched_radii_fails_loud() {
+        // #491: start is 1 mm from the centre at the origin, the end 2 mm.
+        let arc = |y: i64| {
+            format!(
+                "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG75*\nX1000000Y0D02*\n\
+                 G03X0Y{y}I-1000000J0D01*\nM02*\n"
+            )
+        };
+        let err = resolve_layer(arc(2_000_000).as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("G75 arc"), "{err}");
+        // Off by one grid step is rounding, not a broken arc.
+        assert!(resolve_layer(arc(1_000_001).as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn g75_arc_on_a_coarse_grid_still_resolves() {
+        // 2:4 inch, one step is 2540 nm. A 0.0100 in radius arc whose end is two
+        // steps out: 2% of the radius, but only rounding on this grid (#491).
+        let g = "%FSLAX24Y24*%\n%MOIN*%\n%ADD10C,0.01*%\nD10*\nG75*\nX100Y0D02*\n\
+                 G03X0Y102I-100J0D01*\nM02*\n";
+        assert!(resolve_layer(g.as_bytes()).is_ok());
+    }
+
+    #[test]
     fn arc_before_any_quadrant_mode_fails_loud() {
         // #312: the g74_single_quadrant_arc_honoured input with its `G74*` removed.
         // With no G74/G75 the I/J reading is ambiguous (legacy default single,
@@ -2974,19 +3012,18 @@ G37*\n%TD*%\n%TO.C,U1*%\n%TO.N,VCC*%\nD11*\nX-20000000Y30000000D03*\nM02*\n";
 
     #[test]
     fn arc_after_g75_declaration_resolves() {
-        // #312: the same input with `G75*` declared where the `G74*` was resolves,
-        // and keeps the multi-quadrant reading (centre at (2mm,0), not (0,0)).
+        // #312: an arc after `G75*` resolves with the multi-quadrant reading. A
+        // three-quarter turn about (0,0) is only possible in that mode.
         let r = 1_000_000;
         let g = format!(
             "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG75*\nG36*\n\
-             X0Y0D02*\nG01*\nX{r}Y0D01*\nG03*\nX0Y{r}I{r}J0D01*\nG01*\nX0Y0D01*\nG37*\nM02*\n"
+             X0Y0D02*\nG01*\nX{r}Y0D01*\nG03*\nX0Y-{r}I-{r}J0D01*\nG01*\nX0Y0D01*\nG37*\nM02*\n"
         );
         let a = area_mm2(&g);
-        let quarter_disk = std::f64::consts::PI / 4.0;
-        assert!(a > 0.0, "G75 arc must resolve to copper, got {a}");
+        let ideal = 0.75 * std::f64::consts::PI;
         assert!(
-            (a - quarter_disk).abs() > 0.1,
-            "G75 must keep the multi-quadrant centre, not the G74 one ({a})"
+            (a - ideal).abs() < 0.02,
+            "G75 three-quarter disk area {a} vs {ideal}"
         );
     }
 
