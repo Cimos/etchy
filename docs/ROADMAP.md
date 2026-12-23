@@ -35,14 +35,12 @@ and machine-readable magnitudes — on any Gerber/Excellon fab pack.
 **In:** Gerber RS-274X/X2, Excellon drill, schematic-PDF (pixel page-diff, kept).
 **Out (explicit non-goals):** DRC/rule-checking, IPC-2581 / ODB++ ingestion,
 comparing a KiCad design with an Altium one.
-**Next (0.4.0):** a small opening window for picking the two revisions (#389) and
-faster loading.
-**Then (0.5.0):** compare KiCad schematics and Altium projects as circuits (changed
+**Next (0.5.0):** compare KiCad schematics and Altium projects as circuits (changed
 parts, values and nets), and KiCad boards layer by layer, by running the KiCad or
 altium_monkey the user has installed. Design in
-[`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md). KiCad
-schematics are built, in the command line and the viewer; KiCad boards, Altium projects
-and the check of a schematic against its board are next.
+[`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
+KiCad schematics are built, in the command line and the viewer; KiCad boards, Altium
+projects and the check of a schematic against its board are next.
 **Later:** a built-in KiCad board reader that needs no other program (#122,
 [`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), changes
 shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.
@@ -67,11 +65,11 @@ with four archives plus `SHA256SUMS`. **M4 is done: `v0.1.0` was released on
 2026-10-02 with the container on ghcr, and the repository is public.** The remaining tracked
 non-blockers are the WSLg native-click defect (#203, a fractional-scale pointer offset — the Windows
 cross-build sidesteps it) and post-1.0 "accepted future" work (more EDA
-filename schemes, KiCad and Altium files in 0.5.0, the perf design tasks). `v0.2.0` was
+filename schemes, a built-in KiCad reader, the perf design tasks). `v0.2.0` was
 released on 2026-10-26. `v0.3.0` was released on 2026-11-23 with `etchy log`
 (#424), waivers (#425), Gerber drill tables and drill count diffs (#457, #456),
 the viewer change navigator (#419) and single-set view (#466), a Linux ARM64 CLI,
-and build provenance plus SBOMs (#348, #455). `v0.3.1` is ready for release: the
+and build provenance plus SBOMs (#348, #455). `v0.3.1` was tagged on 2026-12-23: the
 viewer reloads when files change (#423), PDF DPI is a setting (#223), G75 arcs with
 mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 
@@ -85,8 +83,9 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | M4 — 1.0 (distribution / docs) | ✅ done | `v0.1.0` released 2026-10-02 (4 archives + `SHA256SUMS`), container on `ghcr.io/cimos/etchy`, landing/docs site live, repository public |
 | 0.2.0 — reports and CI | ✅ done | Changed-region lists with X2 labels (#442), drill table diff (#451), release-binary Action and GitLab recipe (#450), and fixes; released 2026-10-26 |
 | 0.3.0 — CI gates and history | ✅ done | `etchy log` lists layer changes per commit in a git range (#424); waivers accept known changes in CI gates (#425); drill tables for Gerber drill layers (#457) and hole-count changes count as a diff (#456); single-set viewer (#466); Eagle, OrCAD/Allegro, EasyEDA and Protel filenames (#426); compact X2 label storage (#443); web drops load as one set (#453); viewer change navigator (#419); Linux ARM64 CLI (#455); build provenance attestations and SBOMs (#348); released 2026-11-23 |
-| 0.3.1 — fixes | ✅ done | Reload on file change (#423), PDF DPI setting (#223), G75 radius check (#491), 13 fuzz fixes, Windows shortcut icon; release prepared 2026-12-23, tag pending |
-| 0.4.0 — opening and speed | 🔜 next | Small opening window with Old and New slots, swap and recent pairs (#389); background loading; fab pack files parsed in parallel |
+| 0.3.1 — fixes | ✅ done | Reload on file change (#423), PDF DPI setting (#223), G75 radius check (#491), 13 fuzz fixes, Windows shortcut icon; tagged 2026-12-23 |
+| 0.4.0 — opening and speed | ✅ done | Small opening window with Old and New slots, swap and recent pairs (#389); background loading; fab pack files parsed in parallel; release prepared 2026-12-23, tag pending |
+| 0.5.0 — KiCad and Altium designs | 🔜 next | Schematics compared by parts, values and nets; KiCad boards opened directly; a schematic checked against its board |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the

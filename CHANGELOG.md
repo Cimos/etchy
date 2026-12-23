@@ -19,6 +19,14 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 - The desktop viewer shows the same schematic comparison as a list with search,
   folding, and a net's pins on both sides. It reloads when any sheet changes.
   Settings has a field for the `kicad-cli` to use.
+
+### Changed
+- Altium files and KiCad boards given as input now say that etchy can't open them
+  yet, instead of "not a directory".
+
+## [0.4.0] - 2026-12-23
+
+### Added
 - The viewer opens as a small window that asks for the old and new revision:
   drop them, browse, pick a pack next to the one already loaded, or reopen a
   recent pair. Compare then opens the full viewer in the same window (#389).
@@ -27,8 +35,6 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   any file in a Gerber folder to open the whole folder (#389).
 
 ### Changed
-- Altium files and KiCad boards given as input now say that etchy can't open them
-  yet, instead of "not a directory".
 - The viewer window appears at once and loads in the background, with progress
   and Cancel. A failed or cancelled load leaves the comparison as it was (#389).
 - `etchy-gui` with a bad path now shows the error in its window. Before, it
@@ -511,7 +517,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Cimos/etchy/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Cimos/etchy/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Cimos/etchy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Cimos/etchy/compare/v0.1.2...v0.2.0

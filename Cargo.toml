@@ -13,7 +13,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 # MSRV for etchy-core/-cli/-kicad/-circuit/-convert: the floor set by the locked deps (i_overlay 7
 # needs 1.88). etchy-gui/etchy-pdf carry a higher one. Checked by the CI `msrv` job.
