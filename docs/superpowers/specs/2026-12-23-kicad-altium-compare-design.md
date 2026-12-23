@@ -50,7 +50,8 @@ This replaces two standing decisions from October 2026: native schematics and
 net or part comparison were non-goals (SCOPE-4), and etchy was never to run
 KiCad or altium_monkey (SCOPE-5, NCAD-SCOPE-1). The first commit updates
 `docs/REQUIREMENTS.md`, `CLAUDE.md`, `docs/ROADMAP.md`, the native design folder
-and the site text to match.
+(including NCAD-SCOPE-2 and its rule against naming a KiCad program) and the site
+text to match.
 
 ## Approaches considered
 
@@ -73,6 +74,12 @@ and the site text to match.
   board, and two sit on a net the board names differently. Explaining those four
   is part of stage 3.
 - KiCad 7 wrote no Gerbers for a KiCad 9 board, with only a console message.
+- KiCad 10 reported success in each of these cases, tested on edited demos:
+  a sub-sheet file was missing (no warning at all); two parts had the same
+  designator (one part vanished from the netlist); a symbol had two pins with the
+  same number (the pin appeared on two nets, no warning).
+- KiCad's default netlist format leaves out parts marked "exclude from board". Its
+  XML format keeps them.
 - KiCad's Altium import skips internal plane layers and rebuilds copper pours.
 
 ## Order of work
@@ -118,13 +125,16 @@ Each stage can ship by itself. If a later one is late, 0.5.0 ships without it.
 etchy old/main.kicad_sch new/main.kicad_sch
 
 NETS (2)
-! 3V3_IMU    lost U4.8, gained U7.3
-= SPI1_CK    renamed SPI1_SCK
+! 3V3_IMU    lost U4.8, gained U7.3, gained C41.1 (new part)
+! GND        gained C41.2 (new part)
+RENAMED NETS (1)
+= SPI1_CK    now SPI1_SCK
 PARTS (2)
 ~ R12        value 10k -> 100k
-+ C41        100nF, 0402
++ C41        100nF, 0402: 1 on 3V3_IMU, 2 on GND
 
-2 net changes, 2 part changes. 412 parts and 268 nets read per side.
+2 net changes, 1 rename, 2 part changes.
+Read 412 parts and 268 nets, then 413 parts and 268 nets.
 Read with KiCad 10.0.5
 ```
 
@@ -132,8 +142,9 @@ Read with KiCad 10.0.5
   connection changes.
 - In the viewer the same list fills the window, with a search box and a filter
   per kind. Clicking a net shows all its pins on both sides.
-- Unchanged counts are always shown, so an empty result is distinct from
-  nothing read.
+- An added or removed part always shows the net of each of its pins. If a new part
+  joins nets that were separate, such as a 0R link, that is said on its line.
+- The counts read are always shown, so "no changes" is distinct from "nothing read".
 
 ### Matching rules
 
@@ -146,35 +157,48 @@ probably re-created: match by designator only, and say so.
 - Same designator, different identity: one part, with a note that it was
   replaced on the sheet.
 - One match per part. Anything left is added or removed.
+- Two parts with the same designator, or a part not yet numbered (`R?`), is an
+  error naming them. Tools drop parts in that state, so the list can't be trusted.
+  A multi-unit part is one part.
+- A pin number used twice in one symbol is allowed. That pin holds every net it is
+  on, with a warning.
 
 **Nets.** A net is the set of its pins, a pin being a matched part plus its pin
 number. Names never decide whether a connection changed.
 
-1. For each pair of matched pins, compare the pins each one is connected to.
+1. Compare all pins, including those of added and removed parts.
 2. Pair old and new nets by most shared pins; ties go to the same name, then name
    order, so the result never depends on read order.
-3. Report pins lost and gained for each pair, nets split or merged, nets with no
-   pair as added or removed, and pins that became connected or unconnected.
-4. Same pins with a different name is a rename. A tool-generated name (`Net-(R1-Pad1)`,
-   `NetR3_1`) changing is not listed, only counted.
+3. Report pins lost and gained for each pair, nets split or merged with the pins
+   that moved, nets with no pair as added or removed, and pins that became
+   connected or unconnected.
+4. Same pins with a different name is a rename. A name the tool made up
+   (`Net-(R1-Pad1)`, `NetR3_1`) replaced by another made-up name is only counted.
 
-**The guarantee.** If any two pins common to both revisions are connected on one
-side and not on the other, the list has at least one connection change naming
-one of them. This is checked after every comparison, by a separate and simpler
-routine. If it fails, etchy exits with an error and shows no result.
+**The guarantee.** The list must be complete enough to rebuild the new circuit.
+After every comparison, a separate routine takes the old circuit, applies only the
+changes in the list, and checks the result against the new circuit: every part,
+every pin and every net name. Any difference is an error, and etchy shows no
+result. It covers added and removed parts, merges and splits, and wrong matches,
+because a wrong match still has to rebuild the right circuit. It can't catch a tool
+misreading a file; the board check and the sheet check below are for that.
 
-**Fields.** Compared: value, footprint, fitted or not, and every other text field.
+**Fields.** Compared: value, footprint, fitted or not, on the board or not, library
+symbol, pin names, and every other text field.
 Value, footprint and fitted are shown first; other fields are grouped below.
 Values are compared as written: `100n` to `0.1uF` is a change, marked "same
 value, written differently" when the two parse to the same number.
 
-**Variants.** The default variant only. If a project has variants, etchy says
-which one it read.
+**Variants.** The circuit compared is the base design with every part. On top of
+that, etchy compares each variant by name: parts not fitted and values overridden.
+Nothing depends on which variant was last selected in the tool. Alternate parts
+that altium_monkey only passes through as text are compared as text, marked as such.
 
 ### Results
 
-- Exit codes as today: 0 no difference, 1 a difference, 2 an error. Renames,
-  renumbering and field changes count as differences.
+- Exit codes as today: 0 no difference, 1 a difference, 2 an error. Everything
+  listed counts as a difference, including renames and renumbering. Made-up names
+  that changed do not: they are counted on screen and the exit code stays 0.
 - `--format json` gives a circuit report with its own schema and version, separate
   from the board report. `md` works for PR comments. `--html` works too.
 - Options that only make sense for copper (`--fail-on-area`, `--gate-layers`,
@@ -185,9 +209,10 @@ which one it read.
 - etchy asks KiCad for the outline, all copper, mask, paste and silkscreen
   layers, with plated and non-plated drills in separate files. User, courtyard and
   fabrication drawing layers are left out, and the report lists what was left out.
-- Copper fill is used as saved. etchy does not refill it. A zone with no saved
-  fill is an error, as decided for the built-in reader; the existing
-  `etchy-kicad` parser can find these before KiCad runs.
+- Copper fill is used as saved. etchy does not refill it. A copper zone with no
+  saved fill is an error naming the zone, unless `--allow-unfilled-zones` is given,
+  as decided for the built-in reader. Keepouts have no fill and are exempt. The
+  existing `etchy-kicad` parser finds these before KiCad runs.
 - Both sides are plotted by the same KiCad with the same settings, then compared
   by the existing Gerber engine, unchanged.
 
@@ -208,10 +233,14 @@ the exit code. It guards against the tool misreading the schematic.
 - **Files.** Output goes to a private temporary folder, removed afterwards even on
   failure. If a tool writes beside its input, etchy gives it a copy of the design
   files. A test checks the design folder is byte-for-byte the same afterwards.
-- **Trusting them.** An exit code is not enough. etchy checks that the expected
-  files exist, that every sheet named in the design was read, and that parts and
-  nets are not empty. Anything missing is an error that names the tool, its
-  version and the fix.
+- **Trusting them.** An exit code is not enough. etchy follows the sheet references
+  in the design files itself, using the KiCad text reader it already has, and stops
+  if any sheet file is missing. It then checks that the tool returned every one of
+  those sheets, that the expected output exists, and that parts and nets are not
+  empty. The number of parts on each sheet is compared with the file, so a dropped
+  part is caught. Errors name the tool, its version and the fix.
+- **Format.** KiCad netlists are read as XML, which keeps parts that are not on the
+  board.
 - **Versions.** Both sides use the same tool and version. Reports always name it.
   Tested versions: KiCad 9 and 10, altium_monkey 2026.11.26. Others run with a
   warning, or stop if the output can't be understood. KiCad 7 and 8 are used only
@@ -225,7 +254,7 @@ altium_monkey is AGPL and etchy allows permissive licences only. etchy does not
 include, link or copy it. etchy carries a small script of its own that runs in the
 user's Python, reads the project and prints JSON in etchy's own format. This keeps
 the two apart, but it is not legal advice; the owner accepts it by approving this
-document. If he does not, stages 3 and the Altium half of 4 stop.
+document. If he does not, stage 3 and the Altium half of stage 4 stop.
 
 ## Structure
 
@@ -234,19 +263,23 @@ document. If he does not, stages 3 and the Altium half of 4 stop.
 | `etchy-circuit` (new) | Pure: parts and nets model, matching, the guarantee check, report. No files, no processes |
 | `etchy-convert` (new, native only) | Finds and runs tools, reads KiCad's netlist and the Altium script's JSON, plots boards |
 | `etchy-cli`, `etchy-gui` | Recognise the inputs, show the result |
-| `etchy-core` | Unchanged |
+| `etchy-kicad` | Its text reader is reused to follow schematic sheets |
+| `etchy-core` | Comparison unchanged. Tool name, version, warnings and left-out layers are added around its report, the way the CI gate result already is |
 
 New dependencies must pass `cargo deny`.
 
 ## Testing
 
 - **The guarantee.** Random circuits with random edits (move, swap, split, merge,
-  rename, renumber, delete), checked against the known edit list. Fuzzed inputs for
-  both readers.
+  add, delete, replace, rename, renumber), checked against the known edit list. The
+  check itself is tested by removing entries from correct lists: it must fail every
+  time. Fuzzed inputs for both readers.
 - **Known answers.** Small KiCad schematics made for this, one edit each: value
   change, pin moved to another net, rename, rename that hides a moved pin,
-  re-annotation, sub-sheet change, repeated sheet, not fitted, moved only (no
-  change).
+  re-annotation, new 0R link joining two nets, part replaced under a new number with
+  one wrong pin, sub-sheet change, missing sub-sheet, repeated sheet, duplicate
+  designator, duplicate pin number, not on board, not fitted, symbol swapped in
+  place, variant change, moved only (no change).
 - **Tool failures.** Stand-in tools that fail, hang, print rubbish, write nothing,
   drop a sheet, or sit in the design folder with a real tool's name.
 - **Real tools.** KiCad tests run in CI with KiCad installed. altium_monkey's
