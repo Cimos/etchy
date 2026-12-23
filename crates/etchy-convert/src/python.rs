@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::tool::{
-    first_words, is_inside, is_program, real_path, run_apart, Environment, Output, Places,
+    first_words, is_inside, is_program, is_same, real_path, run_apart, Environment, Output, Places,
 };
 use crate::{Cancel, ConvertError, FindOptions, Tool};
 
@@ -77,13 +77,15 @@ pub fn find_altium_python_in(options: &FindOptions, places: &Places) -> Result<T
         };
     }
 
-    let current = places.current.as_deref().map(real_path);
     let mut looked: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
     for folder in places.path.iter().flat_map(env::split_paths) {
         // A relative entry depends on the current folder, which may be a design.
-        let real = real_path(&folder);
-        if !folder.is_absolute() || Some(&real) == current.as_ref() || !seen.insert(real) {
+        let current = places.current.as_deref();
+        if !folder.is_absolute()
+            || current.is_some_and(|c| is_same(c, &folder))
+            || !seen.insert(real_path(&folder))
+        {
             continue;
         }
         for name in ["python3", "python"] {

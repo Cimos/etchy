@@ -117,12 +117,12 @@ pub fn find_kicad_in(options: &FindOptions, places: &Places) -> Result<Tool, Con
     }
 
     let name = format!("kicad-cli{}", env::consts::EXE_SUFFIX);
-    let current = places.current.as_deref().map(real_path);
     let mut looked: Vec<String> = Vec::new();
     let on_path = places.path.iter().flat_map(env::split_paths);
     for folder in on_path.chain(places.folders.iter().flat_map(|f| versions_of(f))) {
         // A relative entry depends on the current folder, which may be a design.
-        if !folder.is_absolute() || Some(real_path(&folder)) == current {
+        let current = places.current.as_deref();
+        if !folder.is_absolute() || current.is_some_and(|c| is_same(c, &folder)) {
             continue;
         }
         let path = folder.join(&name);
@@ -174,15 +174,13 @@ fn versions_of(folder: &Path) -> Vec<PathBuf> {
 /// Links that one path may lead through.
 const MAX_LINKS: usize = 40;
 
-/// Every place that the system passes on the way to a path: the entries as they are
-/// named, those that links lead to, and in the end the real one. `None` if there is no
-/// end to the links.
-fn places_on_the_way(path: &Path) -> Option<Vec<PathBuf>> {
-    let mut out = Vec::new();
+/// Passes every place on the way to a full path, from the top: the folders as they are
+/// named, and those that links lead to. Stops when `found` says so, before anything
+/// further is looked at. A path whose links have no end counts as found.
+fn on_the_way(path: &Path, mut found: impl FnMut(&Path) -> bool) -> bool {
     let mut path = path.to_path_buf();
     let mut links = 0;
     'again: loop {
-        out.push(path.clone());
         // Nothing in `at` is a link, so its parent is where `..` really leads.
         let mut at = PathBuf::new();
         let mut parts = path.components();
@@ -192,36 +190,56 @@ fn places_on_the_way(path: &Path) -> Option<Vec<PathBuf>> {
                 continue;
             }
             at.push(part);
-            out.push(at.clone());
+            if found(&at) {
+                return true;
+            }
             if let Ok(target) = fs::read_link(&at) {
                 links += 1;
                 if links > MAX_LINKS {
-                    return None;
+                    return true;
                 }
                 let next = at.parent().unwrap_or(Path::new("")).join(target);
                 path = next.join(parts.as_path());
                 continue 'again;
             }
         }
-        return Some(out);
+        return false;
     }
+}
+
+/// What a file or folder is, whatever it is called: its text can differ in case, be a
+/// short name or have a prefix, and still be the same one.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    let found = fs::metadata(path).ok()?;
+    use std::os::unix::fs::MetadataExt;
+    Some((found.dev(), found.ino()))
+}
+
+/// Windows gives the one real name of a path, with its own case and in full.
+#[cfg(not(unix))]
+fn identity(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok()
+}
+
+/// Whether two paths are one file or folder. One that is not there is nothing.
+pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
+    identity(a).is_some_and(|a| Some(a) == identity(b))
 }
 
 /// Whether a path is in one of these folders or below it: where it is named, where it
 /// really is, or at any link between. Whoever can change a link on the way decides where
-/// it leads.
+/// it leads. This is the only rule for what belongs to a design, and it compares folders
+/// and not the text of paths.
 pub(crate) fn is_inside(path: &Path, folders: &[PathBuf]) -> bool {
-    let Some(places) = places_on_the_way(path) else {
+    let Ok(path) = std::path::absolute(path) else {
         return true;
     };
-    // The real place as the system writes it, which differs in case or form on Windows.
-    let named = path.parent().map(real_path);
-    let real = [real_path(path)].into_iter().chain(named);
-    let places: Vec<PathBuf> = places.into_iter().chain(real).collect();
-    folders
-        .iter()
-        .flat_map(|folder| [folder.clone(), real_path(folder)])
-        .any(|folder| places.iter().any(|place| place.starts_with(&folder)))
+    let folders: Vec<_> = folders.iter().filter_map(|f| identity(f)).collect();
+    // Every folder above a place is a place on the way as well.
+    on_the_way(&path, |place| {
+        identity(place).is_some_and(|p| folders.contains(&p))
+    })
 }
 
 /// With links followed, so that one folder can't pass under two names.
@@ -490,6 +508,34 @@ fn collect(pipe: &Receiver<Vec<u8>>) -> String {
 mod tests {
     use super::*;
 
+    /// On Windows and macOS `DESIGN` is `design`. Elsewhere it is another folder, and
+    /// there is nothing to test.
+    #[test]
+    fn another_way_to_write_a_folder_is_the_same_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name);
+        fs::create_dir_all(at("design/bin")).unwrap();
+        if !at("DESIGN").exists() {
+            return;
+        }
+        for path in ["DESIGN/bin/x", "Design", "design/BIN"] {
+            assert!(is_inside(&at(path), &[at("design")]), "{path}");
+        }
+        assert!(is_inside(&at("design/bin"), &[at("DESIGN")]));
+        let path = env::join_paths([at("DESIGN/Bin")]).unwrap();
+        assert_eq!(safe_path(&path, &[at("design")]), "");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(at("DESIGN/BIN"), at("link")).unwrap();
+            assert!(is_inside(&at("link/x"), &[at("design")]));
+        }
+        #[cfg(windows)]
+        {
+            let long = format!(r"\\?\{}", at("DESIGN").display());
+            assert!(is_inside(Path::new(&long), &[at("design")]));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_design_has_no_place_on_path() {
@@ -542,6 +588,10 @@ mod tests {
             assert!(is_inside(&at(name), &[at("design")]), "{name}");
         }
         assert!(!is_inside(&at("good/x"), &[at("design")]));
+        // Folders of a similar name are others.
+        fs::create_dir(at("design2")).unwrap();
+        assert!(!is_inside(&at("design2/x"), &[at("design")]));
+        assert!(!is_inside(&at("tools"), &[at("not-there")]));
         assert_eq!(safe_path(OsStr::new(""), &[]), "");
         let plain = |p: &str| without_prefix(p.into());
         assert_eq!(plain(r"\\?\C:\x"), Path::new(r"C:\x"));

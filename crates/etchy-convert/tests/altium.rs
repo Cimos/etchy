@@ -574,9 +574,7 @@ fn a_design_can_not_make_python_act() {
              def before(self):\n    {act}\nAltiumDesign.before = before"
         );
         let e = Bench::with(&tweak).error(&[("main.SchDoc", &drawing())], "");
-        // A program that is only a name is refused even before.
-        let refused =
-            e.contains("etchy does not allow") || e.contains("does not let a package start");
+        let refused = e.contains("PermissionError: etchy does not");
         assert!(refused, "{act}: {e}");
         assert_eq!(fs::read_to_string(&victim).unwrap(), "keep", "{act}");
         assert!(!folder.exists(), "{act}");

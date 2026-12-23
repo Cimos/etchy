@@ -18,15 +18,21 @@ import sys
 NO_MODULE = 3
 
 
+def is_remote(path):
+    return path.replace("\\", "/").startswith(("//", "/??/"))
+
+
 def places(path):
-    """Every place that the system passes on the way to a path: as it is named, where each
-    link leads, and the real one."""
+    """Every place that the system passes on the way to a path, from the top: the folders as
+    they are named, and those that links lead to."""
     path = os.path.join(os.getcwd(), path)
-    yield os.path.abspath(path)
     links = 0
     while True:
+        if is_remote(path):
+            raise PermissionError(f"etchy does not follow {path} to another computer")
         drive, rest = os.path.splitdrive(path)
         at, parts = drive + os.sep, re.split(r"[\\/]" if os.name == "nt" else "/", rest)
+        yield at
         for n, part in enumerate(parts):
             if part in ("", "."):
                 continue
@@ -42,20 +48,23 @@ def places(path):
                 path = os.path.join(os.path.dirname(at), os.readlink(at), *parts[n + 1 :])
                 break
         else:
-            yield os.path.realpath(path)
             return
 
 
-def below(path, folders):
-    path = os.path.normcase(path)
-    folders = [os.path.normcase(f).rstrip(os.sep) for f in folders]
-    return any(path == f or path.startswith(f + os.sep) for f in folders)
+def identity(path):
+    """What a file or folder is, whatever it is called. As os.path.samefile compares."""
+    try:
+        found = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (found.st_dev, found.st_ino) if found.st_ino else os.path.normcase(os.path.realpath(path))
 
 
 def inside(path, folders):
-    """Whether a path is in one of these folders where it is named, where it really is, or
-    at any link between: whoever can change a link decides where it leads."""
-    return any(below(place, folders) for place in places(path))
+    """Whether a path is in one of these folders, given by their identity: where it is
+    named, where it really is, or at any link between. Whoever can change a link decides
+    where it leads. Every folder above a place is a place on the way as well."""
+    return any(identity(place) in folders for place in places(path))
 
 
 def refuse(path, what):
@@ -95,7 +104,7 @@ def keep_out(folders, own):
         if not isinstance(path, (str, bytes, os.PathLike)):
             return
         path = os.fsdecode(os.fspath(path))
-        if inside(path, folders) and not below(os.path.realpath(path), own):
+        if inside(path, folders) and not inside(os.path.realpath(path), own):
             raise PermissionError(f"etchy does not load {path}, which is in the folder of a design")
 
     sys.addaudithook(check)
@@ -146,16 +155,12 @@ def check_modules(folders):
             refuse(path, "the module")
 
 
-def is_remote(path):
-    return path.replace("\\", "/").startswith(("//", "/??/"))
-
-
 def guard(folder):
     """Nothing is written, started or connected to while a design is read. This is only
     the second line of defence. The first is that the folder holds nothing but files that
     etchy wrote, which name no other file. Python does not report everything here: not
     os.stat, for one, and not what a compiled module does by itself."""
-    folder = os.path.realpath(folder)
+    folder = {identity(folder)}
     starts = ("os.exec", "os.fork", "os.kill", "os.posix_spawn", "os.spawn", "os.startfile", "os.system")
     families = ("_winapi", "ftplib", "http", "imaplib", "poplib", "pty", "smtplib", "socket", "subprocess", "urllib", "webbrowser")
     changes = ("os", "shutil", "sqlite3", "tempfile")
@@ -180,7 +185,7 @@ def guard(folder):
             return not writes and not is_remote(path)
         if event == "ctypes.dlopen":
             name = os.path.basename(paths[0]) if paths else ""
-            local = bool(paths) and not is_remote(paths[0]) and not inside(paths[0], [folder])
+            local = bool(paths) and not is_remote(paths[0]) and not inside(paths[0], folder)
             return local and bool(icu.fullmatch(name))
         if event.startswith(starts) or family in families:
             return False
@@ -318,8 +323,8 @@ def version():
 
 def main(command, *args):
     folders = args[2 if command == "read" else 0 :]
-    folders = [form(f) for f in folders for form in (os.path.abspath, os.path.realpath)]
-    own = [os.path.dirname(os.path.realpath(args[1]))] if command == "read" else []
+    folders = {identity(f) for f in folders} - {None}
+    own = {identity(os.path.dirname(args[1]))} if command == "read" else set()
     add_packages(folders)
     keep_out(folders, own)
     try:
