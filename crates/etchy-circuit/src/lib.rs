@@ -4,8 +4,9 @@
 //! nothing.
 
 mod model;
-pub mod nets;
-pub mod parts;
+mod nets;
+mod parts;
+mod rebuild;
 #[cfg(test)]
 mod testing;
 
@@ -15,3 +16,6 @@ pub use model::{
 };
 pub use nets::{NetChange, NetChanges, NetKind, SheetRename};
 pub use parts::PartChange;
+#[doc(hidden)]
+pub use rebuild::check_for_tests;
+pub use rebuild::{compare, CompareError, Comparison};
