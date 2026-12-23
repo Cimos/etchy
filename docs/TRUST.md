@@ -94,7 +94,7 @@ etchy deliberately does **not** do.
 
 From 0.5.0, two KiCad schematics are compared as circuits: parts, fields, nets and
 design variants. A net change that is missing from the list is the failure this is built
-against.
+against. What is different for Altium projects is [below](#altium-projects).
 
 What backs it:
 
@@ -189,6 +189,86 @@ though KiCad 10 drops them.
 
 A schematic that is a sheet of a project up to four folders above can be opened by
 itself, with a warning that it is only a part.
+
+### Altium projects
+
+Two `.PrjPcb` files are compared in the same way, and the list is rebuilt in the same way.
+The nets come from altium_monkey, a separate Python package that is not made by Altium.
+It works out what Altium would do, so it can be wrong where Altium is not.
+
+What etchy checks, because altium_monkey reports success without them:
+
+- **Every sheet, part, unit and pin.** etchy reads each `.SchDoc` itself and stops if
+  one is not in the answer. altium_monkey leaves out a sheet that it can't read, a second
+  top sheet of a project with sheet symbols, and everything after the number of records
+  that a file states.
+- **Plain connections.** Pins that touch, or are joined by wires that meet at an end, have
+  to be on one net in the answer.
+- **Fields and variants come from the files.** For each unit of a part, etchy takes the
+  parameters, footprint and symbol from the sheet, and what a variant changes from the
+  project file. Where altium_monkey has the same text, the two have to agree.
+- **Text made from other text,** such as `=Value`, is filled in if it is a single name that
+  can mean only one thing: a parameter of the part, or one that all sheets, sheet symbols
+  and the project above it agree on. Otherwise it is compared as written with all that it
+  uses, and a warning names it.
+- **Names that nobody typed.** altium_monkey marks these unreliably. etchy takes
+  `NetR3_1` as made up only if R3.1 is on the net and no label or port says so.
+- **Several nets of one name** that are not connected are all kept, and shown with their
+  sheets.
+
+On the six example projects of altium_monkey 2026.11.26 that come with a board, all
+2,848 pins are on the net that the board has, apart from two nets that one schematic joins
+and its board does not. That is the only version tested. Another one gives a warning.
+
+A project can come from anyone, so all that is said above about opening a design holds
+here too, and:
+
+- **Python gets a project that etchy writes.** It has the settings for naming nets, the
+  parameters and the variants, and lists only the sheets that etchy has read, in one folder
+  under etchy's own names. Every record of a sheet is written anew. File names, libraries,
+  templates, pictures and drawn text are left out, and the copy is read again to see that
+  this is so. The `.Annotation` file of a project, which numbers parts in channels, goes
+  along in the same way.
+- **What etchy does not know, it refuses:** a record of an unknown kind, or one written in
+  another way than Altium writes it.
+- **Nothing is imported from the design.** Python runs isolated (`-I`), and no folder of
+  either design is searched for modules. While a project is read, the script also refuses
+  to write files, start programs or use the network. That is only a second line of defence:
+  Python does not report everything that a package does.
+- Reading stops at 5,000 sheets, 100,000 parts or 60 MB of records, with every sheet
+  counted each time it is used. altium_monkey can take a few gigabytes of memory near that
+  limit, and is stopped after two minutes.
+
+These give an error, because altium_monkey 2026.11.26 gets them wrong or can't say, and a
+change could be missed:
+
+- A sheet entry such as `Repeat(IN)`, which gives each channel its own net of a bus. It is
+  left unconnected without a word. Channels without such entries work.
+- A hidden pin that Altium joins to a net by name. If the file does not say which net, a
+  warning names the pin instead.
+- A net label or port that starts with `=`.
+- A sheet symbol whose sheet is not in the project, and anything that altium_monkey itself
+  calls an error, such as a sheet entry without a port.
+
+What etchy can't catch:
+
+- **A wrong net that is not a plain wire:** a connection that altium_monkey adds, or one it
+  loses at a junction in the middle of two wires, a label, port, bus, harness or sheet
+  entry. Comparing with the board is planned as a check on this. A label that is on no net
+  in the answer gives a warning.
+- **How Altium itself reads the file.** etchy has not been compared with Altium.
+
+What is not compared:
+
+- Parts under a compile mask and graphical symbols, which are in no netlist. A warning names
+  each. A mask that is folded up does nothing.
+- Net classes, differential pairs and other directives, no-ERC marks, parameters of pins,
+  footprints other than the current one, and names that the `.Annotation` file gives nets.
+- What a variant says of a part that is gone, and what an alternate part is: its entry in
+  the project file is compared as text.
+- Sheets that are in the project and have no parts, if altium_monkey leaves them out.
+- What Altium keeps beside the project, such as the `.PrjPcbStructure` and `.Harness`
+  files. The nets are worked out from the sheets.
 
 ## Found a silent miss?
 

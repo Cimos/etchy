@@ -1298,7 +1298,7 @@ enum LoadedSource {
     Schematic(LoadedSchematic),
 }
 
-/// One schematic revision, read and checked by the user's KiCad.
+/// One schematic revision, read and checked by the user's KiCad or altium_monkey.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 struct LoadedSchematic {
@@ -1676,6 +1676,8 @@ struct ViewApp {
     /// The `kicad-cli` to use, as typed in the settings. Empty means etchy looks
     /// for it. Kept on the web too, so one settings blob round-trips.
     kicad_path: String,
+    /// The same for the Python that has altium_monkey.
+    altium_python: String,
     /// The time of the current frame, for notes that go away by themselves.
     #[cfg(not(target_arch = "wasm32"))]
     clock: f64,
@@ -1873,6 +1875,7 @@ impl ViewApp {
             #[cfg(not(target_arch = "wasm32"))]
             circuit: None,
             kicad_path: String::new(),
+            altium_python: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             clock: 0.0,
             src_old: None,
@@ -2619,6 +2622,8 @@ struct Settings {
     watch_inputs: bool,
     /// The user's own `kicad-cli`; empty means look for it.
     kicad_path: String,
+    /// The user's own Python with altium_monkey; empty means look for it.
+    altium_python: String,
     /// Pairs compared before (#389), as paths, newest first.
     recent: Vec<opening::RecentPair>,
     /// The viewer window's last size and whether it was maximized (#389). The
@@ -2651,6 +2656,7 @@ impl Default for Settings {
             keymap: Keymap::default(),
             watch_inputs: true,
             kicad_path: String::new(),
+            altium_python: String::new(),
             recent: Vec::new(),
             viewer_size: None,
             viewer_maximized: false,
@@ -2825,6 +2831,7 @@ impl ViewApp {
             keymap: self.keymap,
             watch_inputs: self.watch_inputs,
             kicad_path: self.kicad_path.clone(),
+            altium_python: self.altium_python.clone(),
             recent: self.recent.clone(),
             viewer_size: self.viewer_size,
             viewer_maximized: self.viewer_maximized,
@@ -2892,6 +2899,7 @@ impl ViewApp {
         self.keymap = s.keymap;
         self.watch_inputs = s.watch_inputs;
         self.kicad_path = s.kicad_path;
+        self.altium_python = s.altium_python;
         self.recent = s.recent;
         self.recent.truncate(opening::RECENT_MAX);
         self.viewer_size = s.viewer_size;
@@ -3365,7 +3373,7 @@ impl ViewApp {
         let old = self.watch_old.as_ref().is_some_and(|w| w.take_change());
         let new = self.watch_new.as_ref().is_some_and(|w| w.take_change());
         if old || new {
-            // KiCad takes a second or more, so this one can't run here.
+            // The design tool takes a second or more, so this one can't run here.
             let slow = [&self.src_old, &self.src_new];
             if slow
                 .iter()
@@ -3698,7 +3706,8 @@ enum CliArgs {
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const CLI_USAGE: &str = "usage: etchy-gui [<dir|zip> | <old> <new>]\n\
-       <old> and <new> are Gerber folders, .zip packs, PDFs or KiCad schematics";
+       <old> and <new> are Gerber folders, .zip packs, PDFs, KiCad schematics
+       or Altium projects (.PrjPcb)";
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn parse_cli_args(args: &[String]) -> CliArgs {
@@ -3832,14 +3841,19 @@ fn basename(name: &str) -> String {
 fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<DroppedSources> {
     let schematic = |name: &str| {
         let name = name.to_ascii_lowercase();
-        name.ends_with(".kicad_sch") || name.ends_with(".kicad_pro")
+        let ends = |endings: [&str; 2]| endings.iter().any(|e| name.ends_with(e));
+        if ends([".kicad_sch", ".kicad_pro"]) {
+            Some("a KiCad schematic, which needs KiCad to read it")
+        } else if ends([".prjpcb", ".schdoc"]) {
+            Some("an Altium design, which needs altium_monkey to read it")
+        } else {
+            None
+        }
     };
-    if let Some((name, _)) = files.iter().find(|(name, _)| schematic(name)) {
+    let found = files.iter().find_map(|(n, _)| Some((n, schematic(n)?)));
+    if let Some((name, what)) = found {
         if cfg!(target_arch = "wasm32") {
-            anyhow::bail!(
-                "{name} is a KiCad schematic, which needs KiCad to read it; \
-                 use the desktop viewer or the command line"
-            );
+            anyhow::bail!("{name} is {what}; use the desktop viewer or the command line");
         }
         anyhow::bail!(
             "{name} was dropped with other files; drop one schematic for each side, \
@@ -3965,15 +3979,39 @@ fn read_pdf_bytes(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("reading {}", path.display()))
 }
 
-/// How to read a side that needs KiCad.
+/// A field in the settings for the path of a program, with Browse and Clear.
+#[cfg(not(target_arch = "wasm32"))]
+fn program_field(ui: &mut egui::Ui, path: &mut String, hint: &str, title: &str) {
+    ui.add(
+        egui::TextEdit::singleline(path)
+            .hint_text("found automatically")
+            .desired_width(f32::INFINITY),
+    )
+    .on_hover_text(hint);
+    ui.horizontal(|ui| {
+        if ui.button("Browse...").clicked() {
+            if let Some(file) = rfd::FileDialog::new().set_title(title).pick_file() {
+                *path = file.display().to_string();
+            }
+        }
+        if !path.is_empty() && ui.button("Clear").clicked() {
+            path.clear();
+        }
+    });
+}
+
+/// How to read a side that needs KiCad or altium_monkey.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Default)]
 struct ReadHow {
+    /// `explicit` is the program for KiCad.
     find: etchy_convert::FindOptions,
+    /// The Python for Altium that the user chose in the settings.
+    altium_python: Option<std::path::PathBuf>,
     /// Schematics that other jobs are reading for the same comparison. A program
     /// in one of their folders is refused too.
     other_designs: Vec<std::path::PathBuf>,
-    /// Set when the load is cancelled, which stops KiCad.
+    /// Set when the load is cancelled, which stops the program.
     cancel: etchy_convert::Cancel,
 }
 
@@ -4001,8 +4039,12 @@ fn load_source_any(
     how: &ReadHow,
 ) -> anyhow::Result<LoadedSource> {
     if etchy_convert::is_schematic(path) {
-        let kicad = etchy_convert::find_kicad(&how.find)?;
-        let schematic = etchy_convert::load_schematic(path, &kicad, &how.cancel)?;
+        let mut find = how.find.clone();
+        if etchy_convert::is_altium(path) {
+            find.explicit.clone_from(&how.altium_python);
+        }
+        let tool = etchy_convert::find_tool(path, &find)?;
+        let schematic = etchy_convert::load_design(path, &tool, &how.cancel)?;
         return Ok(LoadedSource::Schematic(LoadedSchematic {
             label,
             schematic: std::sync::Arc::new(schematic),
@@ -4107,9 +4149,13 @@ fn drop_shape(paths: &[std::path::PathBuf]) -> DropShape<'_> {
     }
     if paths.len() == 2 && paths.iter().all(|p| etchy_convert::is_schematic(p)) {
         let [a, b] = [&paths[0], &paths[1]];
-        // A project file and its own schematic are one side.
+        // A project file and its own schematic are one side. Altium needs the project.
         if a.with_extension("") == b.with_extension("") {
-            return DropShape::Single(a);
+            let is_project = |p: &std::path::Path| {
+                let ext = p.extension();
+                ext.is_some_and(|e| e.eq_ignore_ascii_case("PrjPcb"))
+            };
+            return DropShape::Single(if is_project(b) { b } else { a });
         }
         // Compared with their folders, because the files often share a name.
         let order = opening::revision_cmp(&input_label(a), &input_label(b));
@@ -4133,7 +4179,7 @@ fn drop_shape(paths: &[std::path::PathBuf]) -> DropShape<'_> {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SourceOrigin {
-    /// A folder, `.zip` fab pack, schematic `.pdf` or KiCad schematic.
+    /// A folder, `.zip` fab pack, schematic `.pdf`, KiCad schematic or Altium project.
     Path(std::path::PathBuf),
     /// Loose layer files dropped together as one set.
     Files(Vec<std::path::PathBuf>),
@@ -5509,6 +5555,10 @@ impl ViewApp {
                 egui::CollapsingHeader::new("KiCad")
                     .default_open(!canvas)
                     .show(ui, |ui| self.settings_kicad(ui));
+                #[cfg(not(target_arch = "wasm32"))]
+                egui::CollapsingHeader::new("Altium")
+                    .default_open(!canvas)
+                    .show(ui, |ui| self.settings_altium(ui));
                 egui::CollapsingHeader::new("Colours").show(ui, |ui| self.settings_colours(ui));
                 // Per-layer base colours are a board concept — raster PDF pages
                 // have no layers, so the section is absent in PDF mode (#63).
@@ -5522,28 +5572,32 @@ impl ViewApp {
     /// Settings → KiCad: which `kicad-cli` reads schematics.
     #[cfg(not(target_arch = "wasm32"))]
     fn settings_kicad(&mut self, ui: &mut egui::Ui) {
-        ui.label("kicad-cli program, used to read schematics");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.kicad_path)
-                .hint_text("found automatically")
-                .desired_width(f32::INFINITY),
-        )
-        .on_hover_text(
-            "The full path of KiCad's kicad-cli. Leave it empty and etchy looks in \
+        let hint = "The full path of KiCad's kicad-cli. Leave it empty and etchy looks in \
              ETCHY_KICAD_CLI, on PATH and in the usual install folders. It is used the next \
-             time a schematic is opened.",
+             time a schematic is opened.";
+        ui.label("kicad-cli program, used to read schematics");
+        program_field(
+            ui,
+            &mut self.kicad_path,
+            hint,
+            "Pick KiCad's kicad-cli program",
         );
-        ui.horizontal(|ui| {
-            if ui.button("Browse...").clicked() {
-                let dialog = rfd::FileDialog::new().set_title("Pick KiCad's kicad-cli program");
-                if let Some(file) = dialog.pick_file() {
-                    self.kicad_path = file.display().to_string();
-                }
-            }
-            if !self.kicad_path.is_empty() && ui.button("Clear").clicked() {
-                self.kicad_path.clear();
-            }
-        });
+    }
+
+    /// Settings → Altium: which Python reads Altium projects.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn settings_altium(&mut self, ui: &mut egui::Ui) {
+        let hint = "The full path of a Python that has the package altium_monkey \
+             (pip install altium-monkey). Leave it empty and etchy looks in \
+             ETCHY_ALTIUM_PYTHON and for python3 and python on PATH. It is used the next time \
+             a project is opened.";
+        ui.label("Python with altium_monkey, used to read projects");
+        program_field(
+            ui,
+            &mut self.altium_python,
+            hint,
+            "Pick a Python that has altium_monkey",
+        );
     }
 
     /// Settings → Measure (#211): the measure tool's options, moved here from
@@ -10942,6 +10996,7 @@ mod tests {
         );
         let s = Settings {
             kicad_path: "/opt/kicad-cli".into(),
+            altium_python: "/opt/venv/bin/python".into(),
             theme: Theme::Light,
             base_opacity: BASE_OPACITY_STRONG,
             base_level: None, // legacy migration field; never written, always None after a round trip

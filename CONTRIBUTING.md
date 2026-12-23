@@ -67,8 +67,9 @@ cargo clippy --workspace --all-targets --features $FEATURES -- -D warnings
 cargo test  --workspace --features $FEATURES
 ```
 
-`test-tools` builds a stand-in for `kicad-cli` that fails in chosen ways. Tests that
-use it are left out without the feature.
+`test-tools` builds a stand-in for `kicad-cli` that fails in chosen ways, and one for
+altium_monkey, which needs Python 3 with its `venv` module. Tests that use them are left
+out without the feature.
 
 Schematic changes also need a run against real KiCad. This one runs KiCad 9 and 10 in
 their own container images, as CI does:
@@ -83,6 +84,15 @@ real_kicad` uses that one, and fails if it finds none. `ETCHY_KICAD_CLI` picks t
 program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every schematic in
 it too. The cases are described in
 [`corpus/native/kicad/schematics/README.md`](corpus/native/kicad/schematics/README.md).
+
+Altium changes need a run against the real altium_monkey, on the example projects of a
+checkout of it. That does not run in CI, and nothing from it may be added here (it is
+AGPL):
+
+```bash
+ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python ETCHY_TEST_ALTIUM=~/altium_monkey \
+  cargo test -p etchy-convert --test real_altium
+```
 
 `committed_corpus_matches_ground_truth` skips unless the gitignored golden
 corpus is generated; CI generates it and sets `ETCHY_REQUIRE_CORPUS=1` so it

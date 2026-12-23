@@ -265,3 +265,51 @@ fn edits_made_by_altium_monkey_are_listed() {
         fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     }
 }
+
+#[test]
+fn channels_annotations_and_second_top_sheets() {
+    let Some((tool, folder)) = setup() else {
+        return;
+    };
+    let project = folder.join("simple_hierchical/simple.PrjPCB");
+    let numbers = |s: &Schematic| s.circuit.parts().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(
+        numbers(&load(&tool, &project)),
+        ["J1", "J2", "R1_1", "R1_2", "R2_1", "R2_2"]
+    );
+
+    // The project's own number for the first R1, under the path of its ids.
+    let copy = edit(&tool, &project, "parent.SchDoc", "");
+    let one = load(&tool, &copy).circuit.parts()["R1_1"].clone();
+    let id = one.ids.first().unwrap();
+    let text = format!(
+        "[DesignatorManager]\nLogicalDesignator0=R1\nLogicalPartID0=1\n\
+         DocumentName0=child.SchDoc\nChannelName0=U_child1\nUniqueID0={id}\n\
+         PhysicalDesignator0=R77\nPhysicalDesignatorLocked0=0\n"
+    );
+    fs::write(copy.with_extension("Annotation"), text).unwrap();
+    let renumbered = load(&tool, &copy);
+    assert!(numbers(&renumbered).contains(&"R77".to_string()));
+    let report = compare_schematics(&load(&tool, &project), &renumbered).unwrap();
+    let text = report.summary();
+    assert!(text.contains("R1_1") && text.contains("R77"), "{text}");
+    assert!(!text.contains("! "), "no connection changed: {text}");
+    fs::remove_file(copy.with_extension("Annotation")).unwrap();
+
+    // Three channels from one sheet symbol.
+    let channels = "next(s for s in d.sheet_names if s.text == 'U_child1').text = 'Repeat(CH,1,3)'";
+    let repeated = edit(&tool, &project, "parent.SchDoc", channels);
+    assert_eq!(load(&tool, &repeated).circuit.parts().len(), 2 + 2 * 4);
+
+    // altium_monkey leaves out a second top sheet and says nothing.
+    let listed =
+        fs::read_to_string(&copy).unwrap() + "\n[Document99]\nDocumentPath=second.SchDoc\n";
+    fs::write(&copy, listed).unwrap();
+    fs::copy(
+        copy.with_file_name("child.SchDoc"),
+        copy.with_file_name("second.SchDoc"),
+    )
+    .unwrap();
+    let e = load_altium(&copy, &tool, &Cancel::default()).unwrap_err();
+    assert!(e.to_string().contains("left out the sheet"), "{e}");
+}

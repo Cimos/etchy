@@ -4,8 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use etchy_convert::{
-    compare_schematics, design_folders, find_kicad, load_schematic, not_supported_yet, Cancel,
-    FindOptions,
+    compare_schematics, design_folders, find_tool, load_design, not_supported_yet, same_kind,
+    Cancel, FindOptions,
 };
 
 pub(crate) use etchy_convert::is_schematic;
@@ -44,6 +44,7 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
         );
     }
 
+    same_kind(&cli.old, &cli.new)?;
     // Both designs are read before any program is run, even to ask its version: it
     // could have come with either of them.
     let in_old = || format!("loading old revision {}", cli.old.display());
@@ -55,13 +56,14 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
     let cancel = Cancel::default();
     let stop = cancel.clone();
     ctrlc::set_handler(move || stop.cancel()).context("setting up Ctrl+C")?;
-    let kicad = find_kicad(&FindOptions {
+    let options = FindOptions {
         explicit: None,
         forbidden,
         cancel: cancel.clone(),
-    })?;
-    // Both sides always use the same KiCad.
-    let load = |file: &Path| load_schematic(file, &kicad, &cancel);
+    };
+    let tool = find_tool(&cli.old, &options)?;
+    // Both sides always use the same one.
+    let load = |file: &Path| load_design(file, &tool, &cancel);
     let (old, new) = both(|| load(&cli.old), || load(&cli.new));
     let old = old.with_context(in_old)?;
     let new = new.with_context(in_new)?;

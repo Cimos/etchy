@@ -520,7 +520,7 @@ AltiumDesign.before = before
         &path,
         text.replace(
             "HierarchyMode=2\n",
-            &format!("HierarchyMode=2\nOutputPath=\\\\server\n"),
+            "HierarchyMode=2\nOutputPath=\\\\server\n",
         ) + more,
     )
     .unwrap();
@@ -557,7 +557,7 @@ fn a_design_can_not_make_python_act() {
         format!("shutil.move({v}, {made})"),
         format!("shutil.rmtree({v})"),
         format!("sqlite3.connect({made})"),
-        "tempfile.mkstemp()".into(),
+        format!("tempfile.mkstemp(dir=os.path.dirname({v}))"),
         "open('//server/share/x')".into(),
         r"open(r'\\server\share\x')".into(),
         r"os.listdir(r'\\server\share')".into(),

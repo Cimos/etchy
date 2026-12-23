@@ -14,6 +14,7 @@ mod altium_text;
 mod altium_tree;
 mod error;
 mod kicad;
+mod kinds;
 mod names;
 mod netlist;
 mod opening;
@@ -31,9 +32,10 @@ pub use altium_load::load_altium;
 pub use altium_project::{read_project, AltiumProject};
 pub use error::ConvertError;
 pub use kicad::{
-    compare_schematics, design_files, design_folders, is_altium, is_schematic, load_schematic,
+    compare_schematics, design_files, design_folders, is_schematic, load_schematic,
     not_supported_yet, Schematic,
 };
+pub use kinds::{find_tool, is_altium, load_design, same_kind};
 pub use netlist::{read_kicad_netlist, Netlist};
 pub use opening::stays_here;
 pub use python::{find_altium_python, find_altium_python_in};

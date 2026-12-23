@@ -10,6 +10,7 @@ use std::{env, fs};
 use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
 
 use crate::altium_load::altium_files;
+use crate::kinds::{is_altium, same_kind};
 use crate::names::{changed_name, new_key, Names, Original, FOLDER};
 use crate::netlist::{major_version, read_with_hints, Hints, Netlist, MAX_NETLIST_BYTES};
 use crate::opening::{tidy, Opener};
@@ -245,38 +246,31 @@ pub fn design_folders(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
     Ok(folders_of(&files))
 }
 
-/// Whether a path is named like an Altium project, or like one of its sheets: that is
-/// refused with the name of its project.
-pub fn is_altium(path: &Path) -> bool {
-    has_extension(path, "PrjPcb") || has_extension(path, "SchDoc")
-}
-
 /// Whether a path is named like a schematic that etchy can open.
 pub fn is_schematic(path: &Path) -> bool {
-    has_extension(path, "kicad_sch") || has_extension(path, "kicad_pro")
+    has_extension(path, "kicad_sch") || has_extension(path, "kicad_pro") || is_altium(path)
 }
 
 /// What to say about a design file that etchy can't open yet.
 pub fn not_supported_yet(path: &Path) -> Option<String> {
-    let what = if ["schdoc", "prjpcb", "pcbdoc"]
-        .iter()
-        .any(|e| has_extension(path, e))
-    {
-        "Altium files"
+    let what = if has_extension(path, "pcbdoc") {
+        "Altium boards"
     } else if has_extension(path, "kicad_pcb") {
         "KiCad boards"
     } else {
         return None;
     };
     Some(format!(
-        "this version can't open {what} yet: {}. Export Gerbers, or a PDF of the schematic, \
-         and compare those",
+        "this version can't open {what} yet: {}. Export Gerbers and compare those",
         path.display()
     ))
 }
 
 /// Compares two schematics that were read with the same tool.
 pub fn compare_schematics(old: &Schematic, new: &Schematic) -> Result<CircuitReport, ConvertError> {
+    if let [Some(old), Some(new)] = [&old.files.first(), &new.files.first()] {
+        same_kind(old, new)?;
+    }
     if old.read_with != new.read_with {
         return bad(format!(
             "the old schematic was read with {} and the new one with {}; \
