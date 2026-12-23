@@ -1,0 +1,5 @@
+PARTS (1)
+~ R1         Note checked -> not checked
+
+0 net changes, 0 renames, 1 part change.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.

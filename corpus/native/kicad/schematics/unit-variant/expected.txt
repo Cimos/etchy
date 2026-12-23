@@ -1,0 +1,7 @@
+VARIANTS (2)
+~ Lite       U5: value (unit B) (as the part) -> LM2
+~ Solo       U5: fitted (as in the base design) -> no, fitted (unit A) (as the part) -> yes
+
+0 net changes, 0 renames, 0 part changes, 2 variant changes.
+Read 6 parts, 7 nets and 2 variants, then 6 parts, 7 nets and 2 variants.
+Warning, new revision: the units of U5 do not agree on: variant Lite, variant Solo; KiCad's netlist gives one of them, and etchy compares each

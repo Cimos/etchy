@@ -16,6 +16,7 @@ use etchy_core::{
 };
 use serde::Serialize;
 
+mod circuit;
 mod log;
 #[cfg(feature = "pdf")]
 mod pdf;
@@ -60,10 +61,12 @@ impl From<Exit> for ExitCode {
                   every commit in a git range (see `etchy log --help`)."
 )]
 struct Cli {
-    /// Old revision: a directory of Gerber/Excellon files, or a git ref (see
-    /// `--git` / the optional [SUBDIR] argument).
+    /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad
+    /// schematic (`.kicad_sch` or `.kicad_pro`), or a git ref (see `--git` / the
+    /// optional [SUBDIR] argument). Schematics need KiCad 9 or 10 installed;
+    /// ETCHY_KICAD_CLI names its kicad-cli if etchy can't find it.
     old: PathBuf,
-    /// New revision: a directory, or a git ref.
+    /// New revision: the same kind of input as OLD.
     new: PathBuf,
     /// Optional: with git refs, the subdirectory in the repo where the fab files
     /// live (default: the repo root). Its presence implies `--git`.
@@ -612,6 +615,7 @@ fn main() -> ExitCode {
         // The PDF path owns its change verdict (no layer gate; any change = 1).
         Ok(RunOutcome::Pdf { any_changes: true }) => Exit::DiffFound.into(),
         Ok(RunOutcome::Pdf { any_changes: false }) => Exit::NoDiff.into(),
+        Ok(RunOutcome::Circuit { any_changes }) => Exit::from_passed(!any_changes).into(),
         Err(e) => {
             // Print the full error chain to stderr; map any failure to exit 2.
             eprintln!("etchy: error: {e:#}");
@@ -626,6 +630,7 @@ fn main() -> ExitCode {
 enum RunOutcome {
     Board { passed: bool },
     Pdf { any_changes: bool },
+    Circuit { any_changes: bool },
 }
 
 /// Is this input a PDF file? Both signals must agree — `.pdf` extension AND the
@@ -681,6 +686,29 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // to resolve as a ref would silently diff committed revisions the user never
     // asked about (review finding). A typo stays a loud "not a directory" error.
     let git_mode = cli.git || cli.subdir.is_some();
+
+    let paths = [Some(&cli.old), Some(&cli.new), cli.subdir.as_ref()];
+    let schematics = paths.map(|p| p.is_some_and(|p| circuit::is_schematic(p)));
+    if !git_mode {
+        circuit::refuse_unreadable(&cli.old)?;
+        circuit::refuse_unreadable(&cli.new)?;
+        if schematics[0] != schematics[1] {
+            let (schematic, other) = if schematics[0] {
+                (&cli.old, &cli.new)
+            } else {
+                (&cli.new, &cli.old)
+            };
+            anyhow::bail!(
+                "a schematic can only be compared with another schematic, but {} is one and {} \
+                 is not",
+                schematic.display(),
+                other.display()
+            );
+        }
+    }
+    if schematics.contains(&true) {
+        return circuit::run_circuit(cli).map(|any_changes| RunOutcome::Circuit { any_changes });
+    }
 
     // PDF inputs dispatch to the parallel pixel-diff path (CLI-6) before any
     // board loading. Both inputs must be PDFs — mixing a PDF with a Gerber

@@ -82,13 +82,113 @@ etchy deliberately does **not** do.
   land on one `placement` layer (top/bottom sides aren't split yet).
 - **Region counts use a small noise floor** so sub-nanometre tessellation slivers
   aren't counted as changes; the changed *area* is always exact.
-- **Explicit non-goals:** net/connectivity diff, BOM/component diff, DRC,
-  IPC-2581 / ODB++ ingestion, and native schematic files.
-- **Native board input (planned):** KiCad `.kicad_pcb`, then Altium `.PcbDoc`,
-  parsed directly. The result describes the board file under etchy's published
+- **Explicit non-goals:** DRC and IPC-2581 / ODB++ ingestion.
+- **Schematics (from 0.5.0):** see [below](#schematics).
+- **Built-in board reader (planned, after 0.5.0):** KiCad `.kicad_pcb`, then Altium
+  `.PcbDoc`, parsed directly. The result describes the board file under etchy's published
   rules, not a fab pack: plot and export settings are not applied. Every record
   is drawn, deliberately skipped and counted, or an error; see
   [`design/native-cad-ingestion/spec.md`](design/native-cad-ingestion/spec.md).
+
+## Schematics
+
+From 0.5.0, two KiCad schematics are compared as circuits: parts, fields, nets and
+design variants. A net change that is missing from the list is the failure this is built
+against.
+
+What backs it:
+
+- **Every list is rebuilt.** Before anything is shown, separate code takes the old
+  circuit, applies only the changes in the list, and compares the result with the new
+  circuit: every part, field, pin, net and variant. If anything differs, etchy gives an
+  error and no list. Random edits to random circuits test this, and removing any one
+  entry from a correct list has to make it fail.
+- **KiCad's word is not enough.** KiCad reports success when a sheet file is missing,
+  and when two parts share a number and one is dropped. etchy reads the sheet files
+  itself and stops unless KiCad returned every sheet, every part and every symbol of it.
+  So a project with several top-level sheets gives an error with a KiCad that leaves them
+  out, as 9.0.9 and 10.0.5 do. 10.0.9 reads them.
+- **Every unit of a part is compared.** The symbols of one part can have different
+  fields and settings, and KiCad's netlist gives one answer for all. etchy reads each
+  symbol from the files, lists a difference as, for example, `value (unit B)`, and warns
+  that the units do not agree. Adding a unit is listed, also when its pins connect to
+  nothing. Several fields with one name are each compared, with a warning. From the files
+  too come the things KiCad's netlist leaves out: "exclude from simulation", private
+  fields, and part of what a variant changes.
+- **Text variables count.** Text from the files is compared with the project's text
+  variables filled in. Where it isn't certain what KiCad would write, as with a variable
+  inside another or a reference to another part, the text is compared as written together
+  with what it uses, and a warning names it.
+- **Nothing is assumed to be covered.** A test changes every field and every setting of
+  every symbol in the cases, and every text variable of the projects, one at a time, on
+  real KiCad 9 and 10. Each change has to be listed on the right part.
+- **Real KiCad 9 and 10 in CI,** on small schematics with one known edit each. The
+  expected lists are written by hand.
+- **The design is not touched.** KiCad runs on a temporary copy.
+
+A design can come from anyone, so opening one is limited:
+
+- **No program is run until both designs have been read,** and none from a folder of
+  either design, also not through a link.
+- **A name in a design can't lead to another computer.** On Windows, even asking whether
+  `\\server\share\x` exists connects to that server and can send it your login. Such a sheet
+  name, or a link to one, is refused before it is touched, on every system. The exception
+  is the share the design itself was opened from.
+- **KiCad gets only what etchy has read.** The temporary copy is written from the bytes
+  etchy checked, as plain files in one folder with names that etchy makes up. No name from
+  the design is used for a file or left where KiCad takes a sheet's file from. Library
+  tables and settings that name files are left out. Tests try this on real KiCad 9 and 10.
+- **The names in the copy don't get into the result.** They have a random part that is new
+  on each run and is nowhere in the design, so etchy can tell them from the design's own
+  text and put the real names back. KiCad 10 can calculate with text, and etchy can't undo
+  that. A design with a calculation (`@{...}`) that also uses a file's or the project's
+  name in text, such as `${FILENAME}`, gives an error with KiCad 10.
+- **A sheet's file has to be the one KiCad opens.** etchy refuses a name that KiCad reads
+  as something else than it says: with `${...}` in it, a home folder (`~/`), an address, or
+  spaces at its ends. `\` is a folder, as in KiCad, also on Linux and macOS. A file there
+  with `\` in its own name is refused if a sheet uses that name.
+- **Files from before KiCad 6 are refused,** and so are files with comments or other
+  writing that KiCad does not produce, because KiCad could read those in another way than
+  etchy. Save them in KiCad 9 or 10 first. Files in the formats of KiCad 6, 7 and 8 are
+  read and tested with cases rewritten to them. KiCad's demos have a few files saved by
+  7 and 8, which were read too, but no file saved by KiCad 6 has been tried.
+- **A few small files can't stand for millions of parts.** Reading stops at 20,000 sheets,
+  200,000 symbols or 200 MB of text, with every sheet counted each time it is used, before
+  any of it is built. All files of a design together may be 200 MB.
+
+What it can't catch:
+
+- **KiCad misreading a connection.** The nets are KiCad's. If it joined two wires that
+  the drawing keeps apart, in both revisions or in one, etchy would compare what KiCad
+  said. Comparing a schematic with its own board is planned as a check on this.
+- **Parts that swap everything at once.** If the stored ids are lost, and two identical
+  parts swap both their numbers and their connections, the new files say the same as the
+  old ones.
+
+What is not compared:
+
+- **Parts whose number starts with `#`,** if they are not power symbols. KiCad leaves
+  them out of its netlist, usually on purpose, as with logos. etchy warns and names them,
+  on each side that has them. A symbol counts as a power symbol if its library entry says
+  so or if it has a single power pin.
+- **A unit near a rule area, on another sheet than the rest of its part.** A KiCad 10
+  rule area can leave out what is inside it. For such a unit KiCad does not say, so etchy
+  warns and names it. "Exclude from simulation" on a rule area is never in the netlist.
+- Net classes, no-connect marks on pins that stay unconnected, and the KiCad 10 setting
+  that joins pins with the same number (jumpers).
+- A project text variable that nothing uses.
+- The title block, and anything only drawn: text, graphics, positions, and the copy of a
+  part's number that KiCad keeps beside the one it uses.
+- Net names that KiCad made up are counted when they change, not listed. A label that a
+  person typed is always a name, even if it looks like `Net-(R1-Pad1)`.
+- `~`, KiCad's old sign for an empty field, may or may not count as empty, depending on
+  the KiCad version. Both sides are always read with the same one.
+
+Pin types, such as input or power, are compared. Spaces at the end of a value are too,
+though KiCad 10 drops them.
+
+A schematic that is a sheet of a project up to four folders above can be opened by
+itself, with a warning that it is only a part.
 
 ## Found a silent miss?
 

@@ -16,6 +16,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The stand-in for KiCad. Without it the tests that need it are not built, and
+  # nothing says so.
+  TEST_TOOLS: etchy-convert/test-tools,etchy-cli/test-tools
 
 jobs:
   # Runs on every push + PR (Linux, 1x minutes). fmt + clippy gate here.
@@ -50,7 +53,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build
-        run: cargo build --locked --workspace --all-targets
+        run: cargo build --locked --workspace --all-targets --features "$TEST_TOOLS"
 
       # TRUST gate: populate the golden corpus (revA/revB are gitignored,
       # regenerated on demand) so the deep cross-validation test
@@ -73,7 +76,7 @@ jobs:
       # (rather than skip) if the corpus is missing, so the deep test can never
       # quietly stop running here.
       - name: Test
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --features "$TEST_TOOLS"
         env:
           ETCHY_REQUIRE_CORPUS: "1"
 
@@ -91,7 +94,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: clippy (warnings are errors)
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features "$TEST_TOOLS" -- -D warnings
 
   # Windows (2x) and macOS (10x) minutes are expensive, so the cross-platform
   # build+test only runs on pushes to main — not on every PR iteration. PRs get
@@ -100,6 +103,9 @@ jobs:
     name: build + test (${{ matrix.os }})
     if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -124,7 +130,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build
-        run: cargo build --locked --workspace --all-targets
+        run: cargo build --locked --workspace --all-targets --features "$TEST_TOOLS"
 
       # The golden-corpus cross-validation runs for real in the ubuntu `test` job
       # (which generates the corpus with python3). This cross-OS leg only needs to
@@ -132,7 +138,25 @@ jobs:
       # regenerate the corpus here — that step relied on python3, which the
       # GitHub-hosted Windows runner doesn't provide, and on a bash-only guard.
       - name: Test
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --features "$TEST_TOOLS"
+
+  # Schematics compared with real KiCad 9 and 10, in KiCad's own images pinned by
+  # digest. Only a few small crates are built, so there is no cache. Most of the
+  # time goes on pulling the two images.
+  kicad:
+    name: schematics with real KiCad
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Compare the schematic cases
+        run: bash scripts/test-real-kicad.sh
 
   # The Python checks: README/site number agreement and the deploy tests (demo
   # server, feedback widget, feedback collector). Standard library only, no
@@ -416,7 +440,7 @@ jobs:
         include:
           - group: core + cli + kicad
             manifests: Cargo.toml
-            args: -p etchy-core -p etchy-cli -p etchy-kicad
+            args: -p etchy-core -p etchy-cli -p etchy-kicad -p etchy-circuit -p etchy-convert
           - group: gui + pdf
             manifests: crates/etchy-gui/Cargo.toml crates/etchy-pdf/Cargo.toml
             args: -p etchy-gui -p etchy-pdf -p etchy-cli --features etchy-gui/pdf,etchy-pdf/pdf,etchy-cli/pdf

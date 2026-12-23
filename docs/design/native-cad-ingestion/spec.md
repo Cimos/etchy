@@ -3,25 +3,30 @@
 Full replacement specification. Status legend follows `docs/REQUIREMENTS.md`:
 ✅ shipped · 🔶 open PR · 🔜 accepted, not built · 📋 later.
 
+**Changed 2026-12-23:** this is the design of the built-in board reader, which now
+comes after 0.5.0. In 0.5.0 etchy reads KiCad and Altium files by running the
+user's own tools; see the
+[approved design](../../superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
+Where this document says 0.4.0, read "the release that ships the built-in reader".
+
 ## 1. Scope and product contract
 
 | ID | Requirement | Source | Status |
 |---|---|---|---|
-| NCAD-SCOPE-1 | etchy shall read two revisions of the same native PCB board directly in Rust. No runtime KiCad, Altium Designer, Python, `kicad-cli`, or `altium-monkey` is permitted. Producer tools may run only as development/CI test oracles. | owner 2026-10-03 | 🔜 |
-| NCAD-SCOPE-2 | KiCad `.kicad_pcb` in KiCad 6–10 S-expression generations is first. Altium `.PcbDoc` follows through a pure-Rust reader. `.kicad_sch` and `.SchDoc` are out of scope. | owner 2026-10-03 | 🔜 |
+| NCAD-SCOPE-1 | etchy shall have a built-in reader for two revisions of the same native PCB board, written in Rust, that needs no other program. It comes after 0.5.0. Until then, and for schematics, etchy may run the KiCad or altium_monkey the user has installed. | owner 2026-10-03, changed 2026-12-23 | 🔜 |
+| NCAD-SCOPE-2 | KiCad `.kicad_pcb` in KiCad 6–10 S-expression generations is first. Altium `.PcbDoc` follows through a pure-Rust reader. The built-in reader is for boards only. Schematics are in scope for etchy and are read through installed tools. | owner 2026-10-03, changed 2026-12-23 | 🔜 |
 | NCAD-SCOPE-3 | Native comparison shall produce both the existing per-layer polygon diff and a structured object change list. Geometry covers copper, mask, paste, silk, drill, outline, documentation and placement as specified below. | owner 2026-10-03 | 🔜 |
 | NCAD-SCOPE-4 | Native projection describes board-file content under etchy's published rules. It shall not claim identity with a fabrication pack because plot/export settings and external project/font data may differ. | owner decision; research | 🔜 |
 | NCAD-SCOPE-5 | Existing fab-pack and PDF behavior shall not change. Mixed native/fab-pack comparison is rejected in the first release because their projection policies are not equivalent. | compatibility | 🔜 |
 | NCAD-SCOPE-6 | Same-board revisions only. Native inputs use the existing physical-extent guard: mismatch beyond 1 mm or 2% of span fails; `--force` remains an explicit bypass. No auto-alignment. | owner; `CORE-4` | 🔜 |
 | NCAD-SCOPE-7 | etchy remains `MIT OR Apache-2.0`; all linked data and dependencies must pass `cargo deny`. | owner; `SCOPE-7` | 🔜 |
 
-Replace the old non-goal wording with:
+For boards, the wording is:
 
-> etchy reports changes to stored PCB objects and displays their stored net names
-> as labels; it does not infer electrical connectivity, compare net topology,
-> validate routing, or compare a bill of materials, values, variants, or fitted-
-> component intent. DRC, native schematics, IPC-2581 and ODB++ remain out of
-> scope. Native Altium board ingestion is planned after KiCad.
+> A board comparison reports changes to stored PCB objects and displays their
+> stored net names as labels; it does not infer electrical connectivity, compare
+> net topology or validate routing. Parts, values and nets are compared from the
+> schematic. DRC, IPC-2581 and ODB++ remain out of scope.
 
 An object change list is therefore neither a connectivity diff nor a BOM. A
 footprint row says that a placed board object changed; it does not assert that a
@@ -49,8 +54,10 @@ etchy old.kicad_pcb new.kicad_pcb --format json --objects all
 etchy old.kicad_pcb new.kicad_pcb --html --fail-on-objects 0
 ```
 
-No CLI option accepts a KiCad executable, Altium executable, Python interpreter,
-font search path, plot profile or export directory in v0.4.0.
+The built-in reader has no option for a font search path, plot profile or export
+directory. The user may name the KiCad program with `ETCHY_KICAD_CLI` and the
+Python that has altium_monkey with `ETCHY_ALTIUM_PYTHON`, or in the viewer's
+settings. These are used only where etchy runs those tools.
 
 ## 3. Parser and record accounting
 
@@ -254,13 +261,17 @@ represents a warning only as free text.
 
 ## 14. Explicit non-goals
 
-1. Native schematic input or schematic-object diff.
-2. Electrical connectivity/topology inference, ratsnest comparison or DRC.
-3. BOM, value, sourcing, fitted-variant or assembly-intent comparison.
+These are for the built-in board reader. Schematics, parts, values and nets are
+compared separately, as described in the
+[approved design](../../superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
+
+1. Reading schematics itself.
+2. Working out connections from copper, ratsnest comparison or DRC.
+3. Part, value, sourcing, fitted-variant or assembly-intent comparison from a board.
 4. Rewriting or upgrading board files.
 5. Recomputing KiCad zone fills or Altium pours in the first releases.
 6. Reproducing an unknown fabrication export or applying last-used plot settings.
-7. Runtime producer tools, Python, remote conversion or font downloads.
+7. Needing another program, Python, remote conversion or font downloads.
 8. Mixed native/fab-pack comparisons in the first release.
 9. IPC-2581 or ODB++ input.
 10. Auto-registration or comparing different boards.

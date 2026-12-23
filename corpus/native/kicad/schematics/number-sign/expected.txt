@@ -1,0 +1,4 @@
+No changes.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.
+Warning, old revision: part #X1 on sheet / (main.kicad_sch) is not compared: KiCad leaves out parts whose number starts with #
+Warning, new revision: part #X1 on sheet / (main.kicad_sch) is not compared: KiCad leaves out parts whose number starts with #

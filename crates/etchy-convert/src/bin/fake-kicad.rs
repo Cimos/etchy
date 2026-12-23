@@ -1,0 +1,139 @@
+//! A stand-in for `kicad-cli`, for tests. It behaves as told by a file named
+//! `<its own name>.plan` beside it, one `key value` on each line:
+//!
+//! - `version 10.0.5`: what `version` prints
+//! - `mark FILE`: writes FILE as soon as it is run, also for `version`
+//! - `save-folder FOLDER`: copies the folder of the input to FOLDER, and writes the
+//!   name of every link in it to `FOLDER.links`
+//! - `slow-version SECONDS`: waits before it answers `version`
+//! - `interrupt`: sends Ctrl+C to the program that started this one (Unix)
+//! - `print TEXT`, `complain TEXT`: written to output and to error output
+//! - `flood N`: writes N bytes to both
+//! - `start PROGRAM`: runs another program and waits for it, as a script would
+//! - `sleep SECONDS`, `exit CODE`
+//! - `copy FILE`: writes FILE's content to the path after `--output`
+//! - `copy-named`: the same, for the file that `test_netlist` in the project names
+//! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
+//!   INPUT, its folder in place of FOLDER, and in place of COPY what the names of all
+//!   copied sheets start with, before their number. `complain` fills these in too
+//! - `record FILE`: writes the arguments and the current folder to FILE
+//! - `litter FILE`: writes FILE beside the input, as KiCad does
+
+use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+use std::{env, fs, process, thread};
+
+fn main() {
+    let me = env::current_exe().expect("own path");
+    let plan = fs::read_to_string(me.with_extension("plan")).unwrap_or_default();
+    let steps: Vec<(&str, &str)> = plan
+        .lines()
+        .map(|line| line.split_once(' ').unwrap_or((line, "")))
+        .collect();
+    let args: Vec<String> = env::args().skip(1).collect();
+
+    for (_, file) in steps.iter().filter(|(key, _)| *key == "mark") {
+        fs::write(file, "run").expect("mark");
+    }
+    if args.first().map(String::as_str) == Some("version") {
+        for (_, seconds) in steps.iter().filter(|(key, _)| *key == "slow-version") {
+            thread::sleep(Duration::from_secs(seconds.parse().expect("seconds")));
+        }
+        let version = steps.iter().find(|(key, _)| *key == "version");
+        println!("{}", version.map_or("10.0.5", |(_, v)| v));
+        return;
+    }
+    for (key, value) in steps {
+        match key {
+            "print" => println!("{value}"),
+            "complain" => eprintln!("{}", filled(value, args.last())),
+            "flood" => {
+                let block = vec![b'x'; value.parse().expect("a size")];
+                std::io::stderr().write_all(&block).expect("error output");
+                std::io::stdout().write_all(&block).expect("output");
+            }
+            "sleep" => thread::sleep(Duration::from_secs(value.parse().expect("seconds"))),
+            "start" => {
+                let status = process::Command::new(value).arg("run").status();
+                status.expect("start the program");
+            }
+            "exit" => process::exit(value.parse().expect("a code")),
+            "copy" | "copy-named" => {
+                let at = args.iter().position(|a| a == "--output");
+                let to = &args[at.expect("--output is given") + 1];
+                let input = Path::new(args.last().expect("an input"));
+                let from = match key {
+                    "copy" => value.to_string(),
+                    _ => {
+                        let project = fs::read(input.with_extension("kicad_pro"));
+                        let project: serde_json::Value =
+                            serde_json::from_slice(&project.expect("a project")).expect("JSON");
+                        project["test_netlist"].as_str().expect("a name").into()
+                    }
+                };
+                fs::copy(from, to).expect("copy the output");
+            }
+            "copy-filled" => {
+                let at = args.iter().position(|a| a == "--output");
+                let to = &args[at.expect("--output is given") + 1];
+                let text = fs::read_to_string(value).expect("the netlist");
+                fs::write(to, filled(&text, args.last())).expect("write the output");
+            }
+            "save-folder" => {
+                let input = Path::new(args.last().expect("an input"));
+                let mut links = String::new();
+                save(
+                    input.parent().expect("a folder"),
+                    Path::new(value),
+                    &mut links,
+                );
+                fs::write(format!("{value}.links"), links).expect("the links");
+            }
+            "record" => {
+                let folder = env::current_dir().expect("current folder");
+                let text = format!("{}\n{}\n", args.join("\n"), folder.display());
+                fs::write(value, text).expect("record");
+            }
+            "litter" => {
+                let input = Path::new(args.last().expect("an input"));
+                fs::write(input.with_file_name(value), "x").expect("litter");
+            }
+            #[cfg(unix)]
+            "interrupt" => {
+                let parent = std::os::unix::process::parent_id().to_string();
+                let sent = process::Command::new("kill")
+                    .args(["-INT", &parent])
+                    .status();
+                sent.expect("send Ctrl+C");
+            }
+            "version" | "mark" | "slow-version" => {}
+            other => panic!("unknown step {other}"),
+        }
+    }
+}
+
+fn filled(text: &str, input: Option<&String>) -> String {
+    let input = Path::new(input.expect("an input"));
+    let folder = input.parent().unwrap_or(Path::new(""));
+    let name = input.file_stem().unwrap_or_default().to_string_lossy();
+    text.replace("INPUT", &input.display().to_string())
+        .replace("FOLDER", &folder.display().to_string())
+        .replace("COPY", name.trim_end_matches("00001"))
+}
+
+fn save(from: &Path, to: &Path, links: &mut String) {
+    fs::create_dir(to).expect("the folder");
+    for entry in fs::read_dir(from).expect("the files") {
+        let entry = entry.expect("a file");
+        let (path, copy) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().expect("its type");
+        if kind.is_symlink() {
+            links.push_str(&format!("{}\n", path.display()));
+        } else if kind.is_dir() {
+            save(&path, &copy, links);
+        } else {
+            fs::copy(&path, copy).expect("copy a file");
+        }
+    }
+}

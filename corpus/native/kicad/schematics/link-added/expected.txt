@@ -1,0 +1,8 @@
+NETS (2)
+! INT        gained R9.2 (new part)
+! SCK_MCU    gained R9.1 (new part)
+PARTS (1)
++ R9         0R: 1 on SCK_MCU, 2 on INT, joins INT and SCK_MCU
+
+2 net changes, 0 renames, 1 part change.
+Read 5 parts and 5 nets, then 6 parts and 5 nets.

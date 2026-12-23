@@ -1,0 +1,6 @@
+NETS (2)
+! 3V3        lost R1.1
+! GND        gained R1.1
+
+2 net changes, 0 renames, 0 part changes.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.

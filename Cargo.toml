@@ -6,6 +6,8 @@ members = [
     "crates/etchy-gui",
     "crates/etchy-pdf",
     "crates/etchy-kicad",
+    "crates/etchy-circuit",
+    "crates/etchy-convert",
 ]
 # The cargo-fuzz harness (#85) is its own workspace (nightly + sanitizer only).
 exclude = ["fuzz"]
@@ -13,7 +15,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.4.0"
 edition = "2021"
-# MSRV for etchy-core/-cli/-kicad: the floor set by the locked deps (i_overlay 7
+# MSRV for etchy-core/-cli/-kicad/-circuit/-convert: the floor set by the locked deps (i_overlay 7
 # needs 1.88). etchy-gui/etchy-pdf carry a higher one. Checked by the CI `msrv` job.
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"

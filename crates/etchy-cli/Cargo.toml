@@ -12,7 +12,18 @@ authors.workspace = true
 name = "etchy"
 path = "src/main.rs"
 
+# The stand-in for KiCad that the tests run. Never built without `test-tools`.
+[[bin]]
+name = "fake-kicad-cli"
+path = "../etchy-convert/src/bin/fake-kicad.rs"
+required-features = ["test-tools"]
+
+[[test]]
+name = "circuit_cli"
+required-features = ["test-tools"]
+
 [features]
+test-tools = []
 # Off by default: the schematic-PDF pixel-diff path (etchy-pdf/hayro) stays out
 # of the default build so the geometric-diff binary keeps its lean dep tree and
 # low MSRV. Turn on with `--features pdf` (release binaries ship it on).
@@ -21,6 +32,9 @@ pdf = ["dep:etchy-pdf", "etchy-pdf/pdf"]
 
 [dependencies]
 etchy-core = { path = "../etchy-core" }
+etchy-convert = { path = "../etchy-convert" }
+# Ctrl+C has to stop KiCad and remove its temporary folder. MIT OR Apache-2.0.
+ctrlc = { version = "3", features = ["termination"] }
 etchy-pdf = { path = "../etchy-pdf", optional = true }
 clap.workspace = true
 anyhow.workspace = true
@@ -31,3 +45,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # Parses the --waivers file (#425). MIT OR Apache-2.0; already in the lockfile.
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+tempfile = "3"

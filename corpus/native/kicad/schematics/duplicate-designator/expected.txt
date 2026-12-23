@@ -1,0 +1,3 @@
+ERROR
+more than one part has the same designator: R2
+main.kicad_sch

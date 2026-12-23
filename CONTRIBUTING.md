@@ -15,10 +15,10 @@ are fastest there and the CI Linux target is the distribution target).
    ```
 2. **Install Rust** via rustup (the repo pins `stable` + rustfmt + clippy in
    `rust-toolchain.toml`, so the right toolchain is selected automatically).
-   **MSRV:** Rust 1.88 for `etchy-core` / `etchy-cli` / `etchy-kicad`; 1.92 for
-   `etchy-gui`, `etchy-pdf` and any `--features pdf` build. The CI `msrv` job
-   checks both against the `rust-version` in the manifests — bump them together
-   if a dependency raises the floor:
+   **MSRV:** Rust 1.88 for `etchy-core` / `etchy-cli` / `etchy-kicad` /
+   `etchy-circuit` / `etchy-convert`; 1.92 for `etchy-gui`, `etchy-pdf` and any
+   `--features pdf` build. The CI `msrv` job checks both against the `rust-version` in the
+   manifests — bump them together if a dependency raises the floor:
    ```bash
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
    source "$HOME/.cargo/env"
@@ -62,9 +62,27 @@ display and graphics libraries on Linux:
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test  --workspace
+FEATURES=etchy-convert/test-tools,etchy-cli/test-tools
+cargo clippy --workspace --all-targets --features $FEATURES -- -D warnings
+cargo test  --workspace --features $FEATURES
 ```
+
+`test-tools` builds a stand-in for `kicad-cli` that fails in chosen ways. Tests that
+use it are left out without the feature.
+
+Schematic changes also need a run against real KiCad. This one runs KiCad 9 and 10 in
+their own container images, as CI does:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+scripts/test-real-kicad.sh
+```
+
+With a KiCad on your computer, `ETCHY_TEST_KICAD=1 cargo test -p etchy-convert --test
+real_kicad` uses that one, and fails if it finds none. `ETCHY_KICAD_CLI` picks the
+program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every schematic in
+it too. The cases are described in
+[`corpus/native/kicad/schematics/README.md`](corpus/native/kicad/schematics/README.md).
 
 `committed_corpus_matches_ground_truth` skips unless the gitignored golden
 corpus is generated; CI generates it and sets `ETCHY_REQUIRE_CORPUS=1` so it

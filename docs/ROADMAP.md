@@ -33,16 +33,17 @@ and machine-readable magnitudes — on any Gerber/Excellon fab pack.
 ## Scope
 
 **In:** Gerber RS-274X/X2, Excellon drill, schematic-PDF (pixel page-diff, kept).
-**Out (explicit non-goals):** net/connectivity diff, BOM/component diff,
-DRC/rule-checking, IPC-2581 / ODB++ ingestion, native schematic files
-(`.kicad_sch` / `.SchDoc`). Anything here is "Beyond 1.0", not forgotten — see
-the bottom.
-**Next (0.5.0):** KiCad and Altium schematics compared by parts, values and nets, and
-KiCad boards opened directly, using the tools the user has installed.
-**Later:** native KiCad `.kicad_pcb` boards, parsed directly, with a
-per-layer diff plus a list of changed objects. Altium `.PcbDoc` follows as an
-experimental feature. Tracked in #122; spec and phased plan in
-[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md).
+**Out (explicit non-goals):** DRC/rule-checking, IPC-2581 / ODB++ ingestion,
+comparing a KiCad design with an Altium one.
+**Next (0.5.0):** compare KiCad schematics and Altium projects as circuits (changed
+parts, values and nets), and KiCad boards layer by layer, by running the KiCad or
+altium_monkey the user has installed. Design in
+[`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
+KiCad schematics are built, in the command line and the viewer; KiCad boards, Altium
+projects and the check of a schematic against its board are next.
+**Later:** a built-in KiCad board reader that needs no other program (#122,
+[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), changes
+shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.
 
 ---
 
@@ -164,10 +165,10 @@ and trust the result.
 
 ## Beyond 1.0 (parked, not forgotten)
 Revisit only if demand appears; each was explicitly deferred in discovery:
-- Native KiCad, the object change list and Altium have moved out of this list:
-  they are the 0.4.0 / later plan above.
+- Native KiCad and Altium files, and comparing parts and nets, have moved out of
+  this list: see 0.5.0 and later above.
 - IPC-2581 / ODB++ ingestion (carry net + component data).
-- Net/connectivity diff, BOM/component diff. (DRC remains out — different tool.)
+- DRC remains out — different tool.
 
 ## Risks & mitigations
 | Risk | Mitigation |

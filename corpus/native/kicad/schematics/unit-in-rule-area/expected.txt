@@ -1,0 +1,3 @@
+No changes.
+Read 7 parts and 7 nets, then 7 parts and 7 nets.
+Warning, new revision: U5 unit B is on a sheet with a rule area that leaves parts out, and KiCad's netlist does not say whether it is inside

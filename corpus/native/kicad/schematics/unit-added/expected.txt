@@ -1,0 +1,5 @@
+PARTS (1)
+~ U5         units A -> A, B
+
+0 net changes, 0 renames, 1 part change.
+Read 6 parts and 6 nets, then 6 parts and 6 nets.

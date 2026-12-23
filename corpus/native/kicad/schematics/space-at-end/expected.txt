@@ -1,0 +1,5 @@
+PARTS (1)
+~ R2         value 33R -> "33R " (same value, written differently)
+
+0 net changes, 0 renames, 1 part change.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.

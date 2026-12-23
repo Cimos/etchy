@@ -9,6 +9,21 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- Compare two KiCad schematics (`.kicad_sch` or `.kicad_pro`) as circuits:
+  changed parts, values, other fields and nets, with JSON, Markdown and HTML
+  reports. Needs KiCad 9 or 10 installed; set `ETCHY_KICAD_CLI` if it isn't
+  found. Every list is checked by rebuilding the new circuit from it. Units of
+  one part that disagree are compared one by one, with a warning.
+- KiCad 10 design variants are compared by name.
+- The desktop viewer shows the same schematic comparison as a list with search,
+  folding, and a net's pins on both sides. It reloads when any sheet changes.
+  Settings has a field for the `kicad-cli` to use.
+
+### Changed
+- Altium files and KiCad boards given as input now say that etchy can't open them
+  yet, instead of "not a directory".
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

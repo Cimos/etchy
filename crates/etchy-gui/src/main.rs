@@ -10,6 +10,8 @@
 // Release builds on Windows open no console window behind the viewer.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod circuitview;
 // Web-only at runtime (#453); the pure batching logic stays unit-tested on native.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod dropbatch;
@@ -1292,6 +1294,16 @@ struct LoadedPdf {
 enum LoadedSource {
     Board(LoadedBoard),
     Pdf(LoadedPdf),
+    #[cfg(not(target_arch = "wasm32"))]
+    Schematic(LoadedSchematic),
+}
+
+/// One schematic revision, read and checked by the user's KiCad.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct LoadedSchematic {
+    label: String,
+    schematic: std::sync::Arc<etchy_convert::Schematic>,
 }
 
 impl LoadedSource {
@@ -1299,6 +1311,8 @@ impl LoadedSource {
         match self {
             LoadedSource::Board(b) => &b.label,
             LoadedSource::Pdf(p) => &p.label,
+            #[cfg(not(target_arch = "wasm32"))]
+            LoadedSource::Schematic(s) => &s.label,
         }
     }
 }
@@ -1417,6 +1431,8 @@ fn install_web_folder_drop_guard(ctx: egui::Context) {
 enum ComputedDiff {
     Board(BoardDiff),
     Pdf(PdfView),
+    #[cfg(not(target_arch = "wasm32"))]
+    Circuit(Box<circuitview::CircuitView>),
 }
 
 /// Diff two loaded sources. Both Gerber → the geometry diff; both PDF → the
@@ -1434,6 +1450,20 @@ fn compute_diff(
         (LoadedSource::Pdf(o), LoadedSource::Pdf(n)) => Ok(ComputedDiff::Pdf(
             pdfview::build_pdf_view_fitted(&o.bytes, &n.bytes, pdf_dpi)?,
         )),
+        #[cfg(not(target_arch = "wasm32"))]
+        (LoadedSource::Schematic(o), LoadedSource::Schematic(n)) => {
+            let view = circuitview::CircuitView::new(&o.schematic, &n.schematic)?;
+            Ok(ComputedDiff::Circuit(Box::new(view)))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        (LoadedSource::Schematic(s), other) | (other, LoadedSource::Schematic(s)) => {
+            anyhow::bail!(
+                "a schematic can only be compared with another schematic, but {} is one and {} \
+                 is not",
+                s.label,
+                other.label()
+            )
+        }
         _ => anyhow::bail!(
             "cannot compare a PDF with Gerber input — load two schematic PDFs \
              or two board revisions"
@@ -1639,6 +1669,16 @@ struct ViewApp {
     /// `Some` exactly when the two loaded sources are PDFs; loading a Gerber pair
     /// resets it (and vice versa — `adopt_pdf` clears the board state).
     pdf: Option<PdfView>,
+    /// Two schematics compared as circuits. Like `pdf`, it takes the place of
+    /// the board diff, which is empty meanwhile.
+    #[cfg(not(target_arch = "wasm32"))]
+    circuit: Option<Box<circuitview::CircuitView>>,
+    /// The `kicad-cli` to use, as typed in the settings. Empty means etchy looks
+    /// for it. Kept on the web too, so one settings blob round-trips.
+    kicad_path: String,
+    /// The time of the current frame, for notes that go away by themselves.
+    #[cfg(not(target_arch = "wasm32"))]
+    clock: f64,
     /// Retained sources (#120) so either side can be reopened and re-diffed.
     /// `None` before a board is chosen (the opening window shows in that state).
     src_old: Option<LoadedSource>,
@@ -1830,6 +1870,11 @@ impl ViewApp {
             swipe_frac: 0.5,
             swipe_drag: false,
             pdf: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            circuit: None,
+            kicad_path: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            clock: 0.0,
             src_old: None,
             src_new: None,
             load_error: None,
@@ -2572,6 +2617,8 @@ struct Settings {
     /// Reload when an opened input changes (#423). Missing in older configs →
     /// on, the default.
     watch_inputs: bool,
+    /// The user's own `kicad-cli`; empty means look for it.
+    kicad_path: String,
     /// Pairs compared before (#389), as paths, newest first.
     recent: Vec<opening::RecentPair>,
     /// The viewer window's last size and whether it was maximized (#389). The
@@ -2603,6 +2650,7 @@ impl Default for Settings {
             rail_side: RailSide::default(),
             keymap: Keymap::default(),
             watch_inputs: true,
+            kicad_path: String::new(),
             recent: Vec::new(),
             viewer_size: None,
             viewer_maximized: false,
@@ -2776,6 +2824,7 @@ impl ViewApp {
             rail_side: self.rail_side,
             keymap: self.keymap,
             watch_inputs: self.watch_inputs,
+            kicad_path: self.kicad_path.clone(),
             recent: self.recent.clone(),
             viewer_size: self.viewer_size,
             viewer_maximized: self.viewer_maximized,
@@ -2842,6 +2891,7 @@ impl ViewApp {
         self.rail_side = s.rail_side;
         self.keymap = s.keymap;
         self.watch_inputs = s.watch_inputs;
+        self.kicad_path = s.kicad_path;
         self.recent = s.recent;
         self.recent.truncate(opening::RECENT_MAX);
         self.viewer_size = s.viewer_size;
@@ -2911,6 +2961,10 @@ impl ViewApp {
         // A board load leaves PDF mode (#63): the page rasters/textures are
         // per-pair state and must never linger behind a board diff.
         self.pdf = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.circuit = None;
+        }
         #[cfg(feature = "gpu-transform")]
         {
             self.gpu_hash = None;
@@ -2933,6 +2987,37 @@ impl ViewApp {
             self.diff.report.warnings.push(note.clone());
         }
         self.pdf = Some(view);
+    }
+
+    /// Show two schematics as a list of circuit changes: the same full reset as
+    /// `adopt_diff`. Warnings about either side go in the warnings chip as well.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adopt_circuit(
+        &mut self,
+        view: Box<circuitview::CircuitView>,
+        old_label: String,
+        new_label: String,
+    ) {
+        self.adopt_diff(empty_diff(), old_label, new_label);
+        for (side, info) in [("old", &view.report.old), ("new", &view.report.new)] {
+            for warning in etchy_circuit::grouped(&info.warnings) {
+                let warning = etchy_circuit::clean(&warning);
+                self.diff
+                    .report
+                    .warnings
+                    .push(format!("{side} revision: {warning}"));
+            }
+        }
+        self.circuit = Some(view);
+        self.measure_mode = false;
+    }
+
+    /// A list of circuit changes is on screen, so there is no canvas.
+    fn circuit_shown(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.circuit.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
     }
 
     /// Show one set on its own (#466): the same full reset as `adopt_diff`,
@@ -3105,6 +3190,8 @@ impl ViewApp {
         match compute_diff(o, n, self.pdf_dpi) {
             Ok(ComputedDiff::Board(diff)) => self.adopt_diff(diff, ol, nl),
             Ok(ComputedDiff::Pdf(view)) => self.adopt_pdf(view, ol, nl),
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(ComputedDiff::Circuit(view)) => self.adopt_circuit(view, ol, nl),
             Err(e) => self.load_error = Some(format!("{e:#}")),
         }
     }
@@ -3230,13 +3317,14 @@ impl ViewApp {
     fn sync_watchers(&mut self, ctx: &egui::Context) {
         fn want(
             on: bool,
-            loaded: bool,
+            loaded: &Option<LoadedSource>,
             origin: &Option<SourceOrigin>,
         ) -> Option<Vec<std::path::PathBuf>> {
-            if on && loaded {
-                origin.as_ref().map(SourceOrigin::roots)
-            } else {
-                None
+            match (on, loaded) {
+                // Every sheet that was read, in whatever folder it is.
+                (true, Some(LoadedSource::Schematic(s))) => Some(s.schematic.files.clone()),
+                (true, Some(_)) => origin.as_ref().map(SourceOrigin::roots),
+                _ => None,
             }
         }
         fn sync(
@@ -3263,8 +3351,8 @@ impl ViewApp {
                 ctx.request_repaint()
             }));
         }
-        let old = want(self.watch_inputs, self.src_old.is_some(), &self.origin_old);
-        let new = want(self.watch_inputs, self.src_new.is_some(), &self.origin_new);
+        let old = want(self.watch_inputs, &self.src_old, &self.origin_old);
+        let new = want(self.watch_inputs, &self.src_new, &self.origin_new);
         sync(&mut self.watch_old, old, &mut self.baseline_old, ctx);
         sync(&mut self.watch_new, new, &mut self.baseline_new, ctx);
     }
@@ -3277,7 +3365,16 @@ impl ViewApp {
         let old = self.watch_old.as_ref().is_some_and(|w| w.take_change());
         let new = self.watch_new.as_ref().is_some_and(|w| w.take_change());
         if old || new {
-            self.reload_sides(old, new, now);
+            // KiCad takes a second or more, so this one can't run here.
+            let slow = [&self.src_old, &self.src_new];
+            if slow
+                .iter()
+                .any(|s| matches!(s, Some(LoadedSource::Schematic(_))))
+            {
+                self.reload_in_background(old, new, ctx);
+            } else {
+                self.reload_sides(old, new, now);
+            }
         }
         if let Some((_, at)) = self.reload_note {
             if now - at >= RELOAD_NOTE_SECS {
@@ -3298,7 +3395,7 @@ impl ViewApp {
     fn reload_sides(&mut self, old: bool, new: bool, now: f64) {
         fn read(want: bool, origin: &Option<SourceOrigin>) -> anyhow::Result<Option<LoadedSource>> {
             match (want, origin) {
-                (true, Some(o)) => o.reload().map(Some),
+                (true, Some(o)) => o.reload(&ReadHow::default()).map(Some),
                 _ => Ok(None),
             }
         }
@@ -3573,6 +3670,11 @@ fn single_from_source(src: &LoadedSource) -> anyhow::Result<BoardDiff> {
             d.report.warnings.splice(0..0, b.warnings.iter().cloned());
             Ok(d)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        LoadedSource::Schematic(s) => anyhow::bail!(
+            "{} is a schematic; a schematic can only be compared, so open two of them",
+            s.label
+        ),
         LoadedSource::Pdf(p) => anyhow::bail!(
             "{} is a schematic PDF; a PDF can only be compared, so open two of them",
             p.label
@@ -3595,7 +3697,8 @@ enum CliArgs {
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-const CLI_USAGE: &str = "usage: etchy-gui [<dir|zip> | <old-dir> <new-dir>]";
+const CLI_USAGE: &str = "usage: etchy-gui [<dir|zip> | <old> <new>]\n\
+       <old> and <new> are Gerber folders, .zip packs, PDFs or KiCad schematics";
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn parse_cli_args(args: &[String]) -> CliArgs {
@@ -3727,6 +3830,22 @@ fn basename(name: &str) -> String {
 /// drop and web file-pick paths and native loose-file drops; pure over bytes,
 /// so it's unit-tested on native too.
 fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<DroppedSources> {
+    let schematic = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.ends_with(".kicad_sch") || name.ends_with(".kicad_pro")
+    };
+    if let Some((name, _)) = files.iter().find(|(name, _)| schematic(name)) {
+        if cfg!(target_arch = "wasm32") {
+            anyhow::bail!(
+                "{name} is a KiCad schematic, which needs KiCad to read it; \
+                 use the desktop viewer or the command line"
+            );
+        }
+        anyhow::bail!(
+            "{name} was dropped with other files; drop one schematic for each side, \
+             and etchy finds its sub-sheets"
+        );
+    }
     let name_label = |name: &str| derive_label(std::path::Path::new(name));
     let pdf_count = files
         .iter()
@@ -3846,11 +3965,52 @@ fn read_pdf_bytes(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("reading {}", path.display()))
 }
 
+/// How to read a side that needs KiCad.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Default)]
+struct ReadHow {
+    find: etchy_convert::FindOptions,
+    /// Schematics that other jobs are reading for the same comparison. A program
+    /// in one of their folders is refused too.
+    other_designs: Vec<std::path::PathBuf>,
+    /// Set when the load is cancelled, which stops KiCad.
+    cancel: etchy_convert::Cancel,
+}
+
+/// The name shown for a path: its folder and file for a schematic, since both
+/// revisions usually have the same file name; [`derive_label`] for the rest.
+#[cfg(not(target_arch = "wasm32"))]
+fn input_label(path: &std::path::Path) -> String {
+    if !etchy_convert::is_schematic(path) {
+        return derive_label(path);
+    }
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    match full.parent().and_then(|p| p.file_name()) {
+        Some(folder) => format!("{}/{}", folder.to_string_lossy(), path_label(&full)),
+        None => path_label(&full),
+    }
+}
+
 /// Native: load one revision from a filesystem path — a schematic `.pdf` (#63),
 /// or a Gerber directory / `.zip` fab pack. Shared by the CLI-args seed and the
 /// Open file dialog so both route PDFs identically.
 #[cfg(not(target_arch = "wasm32"))]
-fn load_source_any(path: &std::path::Path, label: String) -> anyhow::Result<LoadedSource> {
+fn load_source_any(
+    path: &std::path::Path,
+    label: String,
+    how: &ReadHow,
+) -> anyhow::Result<LoadedSource> {
+    if etchy_convert::is_schematic(path) {
+        let kicad = etchy_convert::find_kicad(&how.find)?;
+        let schematic = etchy_convert::load_schematic(path, &kicad, &how.cancel)?;
+        return Ok(LoadedSource::Schematic(LoadedSchematic {
+            label,
+            schematic: std::sync::Arc::new(schematic),
+        }));
+    }
+    if let Some(why) = etchy_convert::not_supported_yet(path).filter(|_| !path.is_dir()) {
+        anyhow::bail!(why);
+    }
     if is_pdf_input(path) {
         let bytes = read_pdf_bytes(path)?;
         return Ok(LoadedSource::Pdf(LoadedPdf { label, bytes }));
@@ -3879,15 +4039,18 @@ fn is_fab_pack(p: &std::path::Path) -> bool {
 /// drop is read as individual layers (a PDF or a fab pack among them is a loud
 /// error via `files_to_sources` — one PDF per side, one pack per side).
 #[cfg(not(target_arch = "wasm32"))]
-fn load_dropped_paths(paths: &[std::path::PathBuf]) -> anyhow::Result<DroppedSources> {
+fn load_dropped_paths(
+    paths: &[std::path::PathBuf],
+    how: &ReadHow,
+) -> anyhow::Result<DroppedSources> {
     use anyhow::Context as _;
     match drop_shape(paths) {
         DropShape::Single(p) => {
-            return load_source_any(p, derive_label(p)).map(DroppedSources::One)
+            return load_source_any(p, input_label(p), how).map(DroppedSources::One)
         }
         DropShape::Pair(o, n) => {
-            let old = load_source_any(o, derive_label(o))?;
-            let new = load_source_any(n, derive_label(n))?;
+            let old = load_source_any(o, input_label(o), how)?;
+            let new = load_source_any(n, input_label(n), how)?;
             return Ok(DroppedSources::Pair { old, new });
         }
         DropShape::Loose => {}
@@ -3936,9 +4099,24 @@ enum DropShape<'a> {
 fn drop_shape(paths: &[std::path::PathBuf]) -> DropShape<'_> {
     if paths.len() == 1 {
         let p = &paths[0];
-        if is_fab_pack(p) || is_pdf_input(p) {
+        let design =
+            etchy_convert::is_schematic(p) || etchy_convert::not_supported_yet(p).is_some();
+        if design || is_fab_pack(p) || is_pdf_input(p) {
             return DropShape::Single(p);
         }
+    }
+    if paths.len() == 2 && paths.iter().all(|p| etchy_convert::is_schematic(p)) {
+        let [a, b] = [&paths[0], &paths[1]];
+        // A project file and its own schematic are one side.
+        if a.with_extension("") == b.with_extension("") {
+            return DropShape::Single(a);
+        }
+        // Compared with their folders, because the files often share a name.
+        let order = opening::revision_cmp(&input_label(a), &input_label(b));
+        return match order.then_with(|| a.cmp(b)) {
+            std::cmp::Ordering::Greater => DropShape::Pair(b, a),
+            _ => DropShape::Pair(a, b),
+        };
     }
     if paths.len() == 2 && paths.iter().all(|p| is_fab_pack(p)) {
         // Order by file name (#325); label the same way Open does (#329).
@@ -3955,7 +4133,7 @@ fn drop_shape(paths: &[std::path::PathBuf]) -> DropShape<'_> {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SourceOrigin {
-    /// A folder, `.zip` fab pack or schematic `.pdf`.
+    /// A folder, `.zip` fab pack, schematic `.pdf` or KiCad schematic.
     Path(std::path::PathBuf),
     /// Loose layer files dropped together as one set.
     Files(Vec<std::path::PathBuf>),
@@ -3966,7 +4144,7 @@ impl SourceOrigin {
     /// The name shown for it before it is loaded.
     fn label(&self) -> String {
         match self {
-            SourceOrigin::Path(p) => derive_label(p),
+            SourceOrigin::Path(p) => input_label(p),
             SourceOrigin::Files(ps) => {
                 let names: Vec<String> = ps.iter().map(|p| path_label(p)).collect();
                 loose_files_label(names.iter().map(String::as_str))
@@ -3982,16 +4160,22 @@ impl SourceOrigin {
         }
     }
 
-    /// The current state of this side's files, for a watcher baseline.
-    fn snapshot(&self) -> watch::Snapshot {
-        watch::take(&self.roots())
+    /// The files to be read, as far as is known before reading them. For a
+    /// schematic that is every sheet.
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        match self {
+            SourceOrigin::Path(p) if etchy_convert::is_schematic(p) => {
+                etchy_convert::design_files(p).unwrap_or_else(|_| self.roots())
+            }
+            _ => self.roots(),
+        }
     }
 
     /// Read this side again, the same way it was first loaded.
-    fn reload(&self) -> anyhow::Result<LoadedSource> {
+    fn reload(&self, how: &ReadHow) -> anyhow::Result<LoadedSource> {
         match self {
-            SourceOrigin::Path(p) => load_source_any(p, derive_label(p)),
-            SourceOrigin::Files(ps) => match load_dropped_paths(ps)? {
+            SourceOrigin::Path(p) => load_source_any(p, input_label(p), how),
+            SourceOrigin::Files(ps) => match load_dropped_paths(ps, how)? {
                 DroppedSources::One(src) => Ok(src),
                 DroppedSources::Pair { .. } => {
                     anyhow::bail!("the reloaded files now read as two revisions, not one")
@@ -4036,12 +4220,16 @@ struct KeptView {
     base_overrides: Vec<(usize, Color32)>,
     measurements: Vec<Measurement>,
     pdf_selected: Option<usize>,
+    circuit: Option<circuitview::Looks>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ViewApp {
     /// What identifies the shown comparison's layout, for [`KeptView`].
     fn view_key(&self) -> String {
+        if self.circuit_shown() {
+            return "circuit".into();
+        }
         match &self.pdf {
             Some(p) => format!("pdf:{}:{}", p.old_pages, p.new_pages),
             None => format!("board:{}", board_key(&self.diff)),
@@ -4057,6 +4245,7 @@ impl ViewApp {
             base_overrides: self.base_overrides.clone(),
             measurements: self.measurements.clone(),
             pdf_selected: self.pdf.as_ref().map(|p| p.selected),
+            circuit: self.circuit.as_ref().map(|c| c.looks.clone()),
         }
     }
 
@@ -4080,6 +4269,9 @@ impl ViewApp {
         }
         self.base_overrides = kept.base_overrides;
         self.measurements = kept.measurements;
+        if let (Some(circuit), Some(looks)) = (self.circuit.as_mut(), kept.circuit) {
+            circuit.looks = looks;
+        }
         if let (Some(pdf), Some(sel)) = (self.pdf.as_mut(), kept.pdf_selected) {
             if sel < pdf.rows.len() {
                 pdf.selected = sel;
@@ -4120,6 +4312,7 @@ impl eframe::App for ViewApp {
         // Reload on change (#423): native only.
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.clock = ui.ctx().input(|i| i.time);
             self.poll_jobs();
             // A comparison in progress was started from the sources as they are;
             // a file change waits in the watcher until it is on screen.
@@ -4193,7 +4386,8 @@ impl eframe::App for ViewApp {
                 None => {}
             }
         }
-        let suppressed = typing || capturing;
+        // They all act on a canvas or its layers.
+        let suppressed = typing || capturing || self.circuit_shown();
         let km = self.keymap;
         // The effective cycle-units binding (#211): an explicit rebind, else the
         // preset default (Altium Q / KiCad Ctrl+U — the tools' own units keys).
@@ -4413,6 +4607,11 @@ impl eframe::App for ViewApp {
                             .size(14.0)
                             .strong(),
                         );
+                    } else if self.circuit_shown() {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(view) = &self.circuit {
+                            ui.label(egui::RichText::new(view.headline()).size(14.0).strong());
+                        }
                     } else if let Some(pv) = &self.pdf {
                         if pv.old_pages != pv.new_pages {
                             // Trust: an added/removed sheet must be legible in
@@ -4489,7 +4688,15 @@ impl eframe::App for ViewApp {
                 // Mode picker — the core control, never collapses. A single set
                 // (#466) has nothing to overlay, split or swipe, so the picker
                 // gives way to one labelled chip saying why.
-                if self.single_set {
+                if self.circuit_shown() {
+                    segmented_frame(ui, |ui| {
+                        ui.selectable_label(
+                            true,
+                            egui::RichText::new("Schematic").color(C_CANVAS).strong(),
+                        )
+                        .on_hover_text("Parts, values and nets that changed");
+                    });
+                } else if self.single_set {
                     segmented_frame(ui, |ui| {
                         ui.selectable_label(
                             true,
@@ -4557,7 +4764,7 @@ impl eframe::App for ViewApp {
                                     });
                                 }
                                 ui.separator();
-                                if ui.button("Fit view").clicked() {
+                                if !self.circuit_shown() && ui.button("Fit view").clicked() {
                                     fit = true;
                                     ui.close();
                                 }
@@ -4612,7 +4819,7 @@ impl eframe::App for ViewApp {
                                     .small(),
                                 );
                             });
-                            if ui.button("Fit").clicked() {
+                            if !self.circuit_shown() && ui.button("Fit").clicked() {
                                 fit = true;
                             }
                             ui.menu_button("Help", help_links);
@@ -4694,10 +4901,15 @@ impl eframe::App for ViewApp {
                 // Panel tabs fill the rest, top-down (no monogram — #190). The
                 // measure ruler sits between them but is NOT a tab (#211): it's a
                 // plain tool toggle — armed = highlighted — and opens no panel.
+                let tabs: &[PanelTab] = match self.circuit_shown() {
+                    // Layers, rulers and layer exports have no meaning for a list.
+                    true => &[],
+                    false => &PanelTab::ALL,
+                };
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(8.0);
-                        for tab in PanelTab::ALL {
+                        for &tab in tabs {
                             let active = self.active_panel == Some(tab);
                             if rail_button(ui, active, |p, r, c| draw_panel_icon(tab, p, r, c))
                                 .on_hover_text(tab.label())
@@ -4729,7 +4941,9 @@ impl eframe::App for ViewApp {
 
         // The docked panel the rail drives; shown only when a tab is active
         // (`None` = collapsed, canvas full width), on the same edge as the rail.
-        if let Some(tab) = self.active_panel {
+        let circuit = self.circuit_shown();
+        let panel = self.active_panel;
+        if let Some(tab) = panel.filter(|t| !circuit || *t == PanelTab::Settings) {
             let panel = match self.rail_side {
                 RailSide::Left => egui::Panel::left("panel"),
                 RailSide::Right => egui::Panel::right("panel"),
@@ -4750,6 +4964,11 @@ impl eframe::App for ViewApp {
                 });
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        if circuit {
+            egui::CentralPanel::default().show_inside(ui, |ui| self.circuit_ui(ui));
+            return;
+        }
         egui::CentralPanel::default().show_inside(ui, |ui| {
             if self.pdf.is_some() {
                 self.draw_canvas_pdf(ui);
@@ -4790,6 +5009,17 @@ impl eframe::App for ViewApp {
     /// on web. Restored in the constructor via `eframe::get_value`.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.to_settings());
+    }
+
+    /// Closing the window during a load must not leave KiCad running, or its
+    /// temporary folder behind.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.jobs.is_empty() {
+            self.jobs.clear();
+            // The loading threads look for this at least every 50 ms.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
 }
 
@@ -5267,18 +5497,53 @@ impl ViewApp {
                 egui::CollapsingHeader::new("Display")
                     .default_open(true)
                     .show(ui, |ui| self.settings_display(ui));
-                egui::CollapsingHeader::new("Diff").show(ui, |ui| self.settings_diff(ui));
-                egui::CollapsingHeader::new("Grid").show(ui, |ui| self.settings_grid(ui));
-                egui::CollapsingHeader::new("Measure").show(ui, |ui| self.settings_measure(ui));
+                // A list of circuit changes has no canvas for these to act on.
+                let canvas = !self.circuit_shown();
+                if canvas {
+                    egui::CollapsingHeader::new("Diff").show(ui, |ui| self.settings_diff(ui));
+                    egui::CollapsingHeader::new("Grid").show(ui, |ui| self.settings_grid(ui));
+                    egui::CollapsingHeader::new("Measure").show(ui, |ui| self.settings_measure(ui));
+                }
                 egui::CollapsingHeader::new("Input").show(ui, |ui| self.settings_input(ui));
+                #[cfg(not(target_arch = "wasm32"))]
+                egui::CollapsingHeader::new("KiCad")
+                    .default_open(!canvas)
+                    .show(ui, |ui| self.settings_kicad(ui));
                 egui::CollapsingHeader::new("Colours").show(ui, |ui| self.settings_colours(ui));
                 // Per-layer base colours are a board concept — raster PDF pages
                 // have no layers, so the section is absent in PDF mode (#63).
-                if self.pdf.is_none() {
+                if self.pdf.is_none() && canvas {
                     egui::CollapsingHeader::new("Layers").show(ui, |ui| self.settings_layers(ui));
                 }
                 egui::CollapsingHeader::new("Hotkeys").show(ui, |ui| self.settings_hotkeys(ui));
             });
+    }
+
+    /// Settings → KiCad: which `kicad-cli` reads schematics.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn settings_kicad(&mut self, ui: &mut egui::Ui) {
+        ui.label("kicad-cli program, used to read schematics");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.kicad_path)
+                .hint_text("found automatically")
+                .desired_width(f32::INFINITY),
+        )
+        .on_hover_text(
+            "The full path of KiCad's kicad-cli. Leave it empty and etchy looks in \
+             ETCHY_KICAD_CLI, on PATH and in the usual install folders. It is used the next \
+             time a schematic is opened.",
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Browse...").clicked() {
+                let dialog = rfd::FileDialog::new().set_title("Pick KiCad's kicad-cli program");
+                if let Some(file) = dialog.pick_file() {
+                    self.kicad_path = file.display().to_string();
+                }
+            }
+            if !self.kicad_path.is_empty() && ui.button("Clear").clicked() {
+                self.kicad_path.clear();
+            }
+        });
     }
 
     /// Settings → Measure (#211): the measure tool's options, moved here from
@@ -8206,7 +8471,7 @@ mod tests {
         let f = std::fs::File::create(&path).unwrap();
         f.set_len(loader::MAX_LAYER_FILE_BYTES + 1).unwrap();
         drop(f);
-        let err = load_dropped_paths(std::slice::from_ref(&path))
+        let err = load_dropped_paths(std::slice::from_ref(&path), &super::ReadHow::default())
             .err()
             .map(|e| e.to_string());
         std::fs::remove_dir_all(&dir).ok();
@@ -8246,7 +8511,7 @@ mod tests {
                 assert_eq!(p.label, "sch.pdf", "PDF keeps its file name as label");
                 assert!(p.bytes.starts_with(b"%PDF"));
             }
-            LoadedSource::Board(_) => panic!("a PDF must enter PDF mode, not the board path"),
+            _ => panic!("a PDF must enter PDF mode, not the board path"),
         }
     }
 
@@ -8281,7 +8546,7 @@ mod tests {
                 assert_eq!(b.label, "board-F_Cu", "one loose layer: its stem (#329)");
                 assert_eq!(b.board.layers.len(), 1);
             }
-            LoadedSource::Pdf(_) => panic!("gerber layers must stay on the board path"),
+            _ => panic!("gerber layers must stay on the board path"),
         }
     }
 
@@ -8295,7 +8560,7 @@ mod tests {
                 assert_eq!(b.label, "rev-A", "a zip is labelled by its name (#329)");
                 assert_eq!(b.board.layers.len(), 1);
             }
-            LoadedSource::Pdf(_) => panic!("a zip must stay on the board path"),
+            _ => panic!("a zip must stay on the board path"),
         }
     }
 
@@ -8360,7 +8625,7 @@ mod tests {
         let b = dir.join("rev-B.zip");
         std::fs::write(&a, zip_pack("a-F_Cu.gtl")).unwrap();
         std::fs::write(&b, zip_pack("b-F_Cu.gtl")).unwrap();
-        let res = load_dropped_paths(&[b, a]);
+        let res = load_dropped_paths(&[b, a], &super::ReadHow::default());
         std::fs::remove_dir_all(&dir).ok();
         match res.unwrap() {
             DroppedSources::Pair { old, new } => {
@@ -8725,7 +8990,7 @@ mod tests {
         assert_eq!(parse_cli_args(&args(&["a", "b", "c"])), CliArgs::Usage);
         assert_eq!(parse_cli_args(&args(&["--help"])), CliArgs::Usage);
         assert!(super::CLI_USAGE.contains("<dir|zip>"));
-        assert!(super::CLI_USAGE.contains("<old-dir> <new-dir>"));
+        assert!(super::CLI_USAGE.contains("<old> <new>"));
     }
 
     #[test]
@@ -9118,7 +9383,7 @@ mod tests {
         use super::LoadedSource;
         let label = |files: Vec<(String, Vec<u8>)>| match one(files).unwrap() {
             LoadedSource::Board(b) => b.label,
-            LoadedSource::Pdf(_) => panic!("gerber layers must stay on the board path"),
+            _ => panic!("gerber layers must stay on the board path"),
         };
         let a = label(vec![
             ("RevA-F_Cu.gtl".into(), MIN_GERBER.to_vec()),
@@ -9144,7 +9409,7 @@ mod tests {
         let dir = root.join("Mad_RP2040").join("old");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("board-F_Cu.gtl"), MIN_GERBER).unwrap();
-        let res = load_dropped_paths(std::slice::from_ref(&dir));
+        let res = load_dropped_paths(std::slice::from_ref(&dir), &super::ReadHow::default());
         std::fs::remove_dir_all(&root).ok();
         match res.unwrap() {
             DroppedSources::One(src) => {
@@ -9246,12 +9511,14 @@ mod tests {
             println!("{name:<24} {ms:>9.2} ms");
             out.unwrap()
         }
-        let load = |p: &std::path::Path| super::load_source_any(p, String::new()).unwrap();
+        let load = |p: &std::path::Path| {
+            super::load_source_any(p, String::new(), &super::ReadHow::default()).unwrap()
+        };
         let o = best("load old", || load(&old));
         let n = best("load new", || load(&new));
         let diff = match best("compare", || super::compute_diff(&o, &n, 200.0).unwrap()) {
             super::ComputedDiff::Board(d) => d,
-            super::ComputedDiff::Pdf(_) => panic!("needs a Gerber pair"),
+            _ => panic!("needs a Gerber pair"),
         };
         let all: Vec<usize> = (0..diff.layers.len()).collect();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1140.0, 760.0));
@@ -10674,6 +10941,7 @@ mod tests {
             },
         );
         let s = Settings {
+            kicad_path: "/opt/kicad-cli".into(),
             theme: Theme::Light,
             base_opacity: BASE_OPACITY_STRONG,
             base_level: None, // legacy migration field; never written, always None after a round trip

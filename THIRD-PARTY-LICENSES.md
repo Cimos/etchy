@@ -12,6 +12,12 @@ This is enforced in CI by `cargo deny` against the allow-list in `deny.toml`;
 copyleft licenses (GPL/AGPL/LGPL/MPL) are blocked. Run `cargo deny check
 licenses` to reproduce.
 
+## Programs etchy runs
+
+To compare schematics, etchy starts the **KiCad** command line program (`kicad-cli`,
+GPL-3.0-or-later) that the user has installed. KiCad is not included in etchy, linked
+into it or downloaded by it. etchy's tests run it in KiCad's official container images.
+
 ## Bundled fonts
 
 - **JetBrains Mono** (400/500/700) and **Zilla Slab** (700) — shipped as
@@ -26,6 +32,8 @@ licenses` to reproduce.
 - **Demo board** — `crates/etchy-gui/assets/demo/{old,new}/`: the author's own
   Mad_RP2040 fab pack (<https://github.com/Cimos/Mad_RP2040>), used with
   permission. See that directory's `README.md`.
+- **Schematic cases** — `corpus/native/kicad/schematics/`: made for etchy. The
+  netlists in it were written by KiCad from those schematics.
 - **Synthetic corpus** — `corpus/synthetic/`: generated test fixtures, etchy's
   own (see `corpus/tools/`).
 - **Schematic PDF fixtures** — `corpus/pdf/{old,new}.pdf`: see

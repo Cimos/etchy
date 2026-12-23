@@ -269,6 +269,21 @@ pub fn parse(input: &[u8]) -> Result<ParsedBoard, Error> {
 }
 
 pub fn parse_with_limits(input: &[u8], limits: Limits) -> Result<ParsedBoard, Error> {
+    let (root, node_count) = read_tree(input, limits)?;
+    let header = extract_header(&root)?;
+    Ok(ParsedBoard {
+        root,
+        header,
+        node_count,
+    })
+}
+
+/// Reads any KiCad file, whatever its root is. [`parse`] accepts boards only.
+pub fn parse_tree(input: &[u8], limits: Limits) -> Result<Node, Error> {
+    read_tree(input, limits).map(|(root, _)| root)
+}
+
+fn read_tree(input: &[u8], limits: Limits) -> Result<(Node, usize), Error> {
     if input.len() > limits.max_input_bytes {
         return Err(Error::LimitExceeded {
             limit: LimitKind::InputBytes,
@@ -297,12 +312,7 @@ pub fn parse_with_limits(input: &[u8], limits: Limits) -> Result<ParsedBoard, Er
             span: parser.here_span(),
         });
     }
-    let header = extract_header(&root)?;
-    Ok(ParsedBoard {
-        root,
-        header,
-        node_count: parser.next_id,
-    })
+    Ok((root, parser.next_id))
 }
 
 struct Parser<'a> {

@@ -27,12 +27,14 @@ values and nets, and KiCad boards, through installed tools.
   loud on mismatch.
 - **Trust bar is top-tier: no silent misses.** Golden corpus + property + fuzz
   tests; fail-loud over wrong-but-quiet.
-- **Inputs:** Gerber RS-274X/X2, Excellon, schematic PDF (pixel); native KiCad
-  `.kicad_pcb` (then Altium `.PcbDoc`) parsed directly is planned for later — see
-  `docs/design/native-cad-ingestion/`. **Non-goals:** IPC-2581/ODB++, native
-  schematics, net/connectivity diff, BOM/component diff, DRC. The native object
-  change list shows net names as labels only. Hold this line — don't drift into
-  an ECAD-review tool.
+- **Inputs:** Gerber RS-274X/X2, Excellon, schematic PDF (pixel). Planned for 0.5.0:
+  KiCad schematics and Altium projects compared as circuits (parts, values, nets),
+  and KiCad boards, by running the KiCad or altium_monkey the user has installed —
+  see `docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`. The
+  built-in KiCad board reader (`docs/design/native-cad-ingestion/`) comes later.
+  **Non-goals:** IPC-2581/ODB++, DRC, judging whether a change is correct, prices
+  or stock, KiCad against Altium. Hold this line — don't drift into an
+  ECAD-review tool.
 - **Distribution:** static CLI binaries + distroless container; desktop viewer as
   .msi / .dmg / .AppImage / .deb, plus a Homebrew tap and winget. Not pip.
 
@@ -44,7 +46,9 @@ values and nets, and KiCad boards, through installed tools.
 | `etchy-cli` | binary `etchy` — primary CLI/CI surface. Exit codes: 0 no diff · 1 diff · 2 error. |
 | `etchy-gui` | native egui viewer (separate binary; never compiled headless). |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; uses pure-Rust `hayro`). |
-| `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (work in progress). |
+| `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (for the later built-in board reader). |
+| `etchy-circuit` | parts and nets: model, comparison, rebuild check, reports (0.5.0 work in progress). **Pure logic**: no files, processes or printing. |
+| `etchy-convert` | finds and runs the user's KiCad, and checks what it returns (0.5.0 work in progress). Native only, never in the web build. |
 
 ## Conventions
 
@@ -60,5 +64,6 @@ values and nets, and KiCad boards, through installed tools.
 
 See `docs/ROADMAP.md` "Where we are" and `docs/REQUIREMENTS.md` for statuses.
 Current front: comparing KiCad and Altium designs (0.5.0,
-`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`); WSLg clicks (#203).
+`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). KiCad schematics are
+built; KiCad boards and Altium projects are next. WSLg clicks (#203).
 v0.4.0 is released (2026-12-24); the container is on ghcr and the repo is public.

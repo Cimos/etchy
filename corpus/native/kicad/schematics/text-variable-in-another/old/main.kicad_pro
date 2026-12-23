@@ -1,0 +1,1 @@
+{ "meta": { "filename": "main.kicad_pro", "version": 3 }, "schematic": { "legacy_lib_dir": "" }, "text_variables": { "RV": "a", "Whole": "x/${RV}" } }

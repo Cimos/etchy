@@ -1,0 +1,43 @@
+[package]
+name = "etchy-convert"
+description = "Reads native design files for etchy by running the user's own KiCad."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+etchy-circuit = { path = "../etchy-circuit" }
+etchy-kicad = { path = "../etchy-kicad" }
+# Stops KiCad with everything it started: a process group on Unix and a job
+# object on Windows, neither of which std can stop. MIT OR Apache-2.0.
+process-wrap = { version = "11", default-features = false, features = [
+    "std",
+    "process-group",
+    "job-object",
+    "creation-flags",
+    "kill-on-drop",
+] }
+quick-xml = "0.41"
+serde_json.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+
+[features]
+# Builds the stand-in for kicad-cli that the tests run. Never shipped.
+test-tools = []
+
+[[bin]]
+name = "fake-kicad"
+path = "src/bin/fake-kicad.rs"
+required-features = ["test-tools"]
+
+[[test]]
+name = "fake_tool"
+required-features = ["test-tools"]
+
+[[test]]
+name = "schematic"
+required-features = ["test-tools"]

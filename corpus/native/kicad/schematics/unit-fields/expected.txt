@@ -1,0 +1,7 @@
+PARTS (1)
+~ U5         value (unit B) (as the part) -> LM2903, footprint (unit B) (as the part) -> lib:DIP8, fitted (unit B) (as the part) -> no
+             MPN (unit B) (as the part) -> B2, on board (unit B) (as the part) -> no
+
+0 net changes, 0 renames, 1 part change.
+Read 7 parts and 7 nets, then 7 parts and 7 nets.
+Warning, new revision: the units of U5 do not agree on: MPN, fitted, footprint, on board, value; KiCad's netlist gives one of them, and etchy compares each

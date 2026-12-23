@@ -96,6 +96,29 @@ etchy old.pdf new.pdf --out overlays/   # per-page table + one overlay PNG per p
 etchy old.pdf new.pdf --dpi 300         # crisper rasterization (default 150 DPI)
 ```
 
+**KiCad schematics** — compared as a circuit, not as a picture: which parts,
+values and nets changed. Moving a symbol is not a change; a pin on another net
+always is (from 0.5.0; needs KiCad 9 or 10 installed):
+
+```sh
+etchy old/main.kicad_sch new/main.kicad_sch   # or the .kicad_pro
+```
+
+```text
+NETS (2)
+! 3V3_IMU    lost U4.8, gained U7.3, gained C41.1 (new part)
+! GND        gained C41.2 (new part)
+RENAMED NETS (1)
+= SPI1_CK    now SPI1_SCK
+PARTS (2)
+~ R12        value 10k -> 100k
++ C41        100nF, 0402: 1 on 3V3_IMU, 2 on GND
+```
+
+etchy runs your own `kicad-cli` on a copy, so the design folder is not touched. Set
+`ETCHY_KICAD_CLI` to its full path if it isn't found. `--format json|md` and `--html`
+work here too.
+
 ## Install
 
 - **From source** — `cargo install --path crates/etchy-cli` (needs a Rust toolchain).
@@ -146,14 +169,13 @@ ask once before the first run.
   silent misses — see [`docs/TRUST.md`](docs/TRUST.md).
 - Ships as small **static binaries** and a **distroless container**.
 
-**Non-goals:** net/connectivity diff, BOM/component diff, DRC, IPC-2581 /
-ODB++ ingestion, and native schematic files. (Pick-and-place is diffed as
-*placement geometry* — where parts sit — not a BOM/component list.)
+**Non-goals:** DRC and IPC-2581 / ODB++ ingestion. (Pick-and-place is diffed as
+*placement geometry* — where parts sit — not a parts list.)
 
-**Planned (0.5.0):** comparing **KiCad and Altium schematics** by parts, values and
-nets, and opening KiCad boards directly, using the KiCad or altium_monkey you have
-installed. A built-in KiCad board reader comes later
-([#122](../../issues/122), [spec](docs/design/native-cad-ingestion/spec.md)).
+**Planned:** comparing **Altium projects** the same way as KiCad schematics, and
+opening KiCad boards directly. etchy will run the KiCad or altium_monkey you already have
+installed ([design](docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md)).
+A built-in KiCad board reader comes later ([#122](../../issues/122)).
 
 ## Documentation
 
@@ -173,6 +195,8 @@ installed. A built-in KiCad board reader comes later
 | `etchy-cli` | binary `etchy` — the primary CLI/CI surface |
 | `etchy-gui` | native egui viewer (separate binary; never compiled in headless builds) |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; keeps the pure-Rust hayro PDF stack out of the core) |
+| `etchy-circuit` | compares parts and nets (0.5.0 work in progress) |
+| `etchy-convert` | reads schematics by running the user's KiCad (0.5.0 work in progress) |
 
 ## License
 

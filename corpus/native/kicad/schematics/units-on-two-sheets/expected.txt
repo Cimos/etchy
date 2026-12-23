@@ -1,0 +1,6 @@
+NETS (2)
+! INT        lost U5.4
+! SCK        gained U5.4
+
+2 net changes, 0 renames, 0 part changes.
+Read 7 parts and 7 nets, then 7 parts and 7 nets.

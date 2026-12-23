@@ -1,0 +1,343 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<export version="E">
+  <design>
+    <source>/design/main.kicad_sch</source>
+    <date>2026-12-23T00:00:00</date>
+    <tool>Eeschema 10.0.9</tool>
+    <sheet number="1" name="/" tstamps="/">
+      <title_block>
+        <title/>
+        <company/>
+        <rev/>
+        <date/>
+        <source>main.kicad_sch</source>
+        <comment number="1" value=""/>
+        <comment number="2" value=""/>
+        <comment number="3" value=""/>
+        <comment number="4" value=""/>
+        <comment number="5" value=""/>
+        <comment number="6" value=""/>
+        <comment number="7" value=""/>
+        <comment number="8" value=""/>
+        <comment number="9" value=""/>
+      </title_block>
+    </sheet>
+    <sheet number="2" name="/psu/" tstamps="/f3d3cf7b-8a48-5e45-9e98-7b50e6f35090/">
+      <title_block>
+        <title/>
+        <company/>
+        <rev/>
+        <date/>
+        <source>psu.kicad_sch</source>
+        <comment number="1" value=""/>
+        <comment number="2" value=""/>
+        <comment number="3" value=""/>
+        <comment number="4" value=""/>
+        <comment number="5" value=""/>
+        <comment number="6" value=""/>
+        <comment number="7" value=""/>
+        <comment number="8" value=""/>
+        <comment number="9" value=""/>
+      </title_block>
+    </sheet>
+  </design>
+  <components>
+    <comp ref="C1">
+      <value>100n</value>
+      <fields>
+        <field name="value (field)">hello</field>
+        <field name="fitted">maybe</field>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="C" description=""/>
+      <property name="value (field)" value="hello"/>
+      <property name="fitted" value="maybe"/>
+      <property name="Sheetname" value="main"/>
+      <property name="Sheetfile" value="main.kicad_sch"/>
+      <sheetpath names="/" tstamps="/"/>
+      <tstamps>6969e242-3db4-5b9b-8fcf-6b6acafb68c0</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+    <comp ref="R1">
+      <value>10k</value>
+      <fields>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="R" description=""/>
+      <property name="Sheetname" value="main"/>
+      <property name="Sheetfile" value="main.kicad_sch"/>
+      <variants>
+        <variant name="FLAGS">
+          <property name="exclude_from_bom" value="1"/>
+          <property name="exclude_from_sim" value="1"/>
+          <property name="exclude_from_pos_files" value="1"/>
+        </variant>
+      </variants>
+      <sheetpath names="/" tstamps="/"/>
+      <tstamps>4bacdd89-e069-5715-8096-f94f6d5fb462</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+    <comp ref="R2">
+      <value>33R</value>
+      <fields>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="R" description=""/>
+      <property name="Sheetname" value="main"/>
+      <property name="Sheetfile" value="main.kicad_sch"/>
+      <sheetpath names="/" tstamps="/"/>
+      <tstamps>54871d7b-ae74-5678-9358-509beeb23070</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+    <comp ref="R3">
+      <value>1k</value>
+      <fields>
+        <field name="MPN">ABC</field>
+        <field name="Tol">1%</field>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="R" description=""/>
+      <property name="MPN" value="ABC"/>
+      <property name="Tol" value="1%"/>
+      <property name="Sheetname" value="main"/>
+      <property name="Sheetfile" value="main.kicad_sch"/>
+      <property name="dnp"/>
+      <variants>
+        <variant name="Lite">
+          <property name="dnp" value="0"/>
+          <fields>
+            <field name="MPN">XYZ</field>
+            <field name="New">n</field>
+            <field name="Tol"/>
+          </fields>
+        </variant>
+        <variant name="OnlyInSymbol">
+          <fields>
+            <field name="Footprint">f:x</field>
+          </fields>
+        </variant>
+      </variants>
+      <sheetpath names="/" tstamps="/"/>
+      <tstamps>62e42bb5-6506-5330-ae25-995c6b96a82d</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+    <comp ref="U1">
+      <value>ICM-1</value>
+      <fields>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="IMU" description=""/>
+      <property name="Sheetname" value="main"/>
+      <property name="Sheetfile" value="main.kicad_sch"/>
+      <sheetpath names="/" tstamps="/"/>
+      <tstamps>afe05816-bce9-5208-98b1-1e9de1970fd4</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+            <pin num="3"/>
+            <pin num="4"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+    <comp ref="C2">
+      <value>10u</value>
+      <fields>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="C" description=""/>
+      <property name="Sheetname" value="psu"/>
+      <property name="Sheetfile" value="psu.kicad_sch"/>
+      <variants>
+        <variant name="NoPsu">
+          <property name="dnp" value="1"/>
+        </variant>
+      </variants>
+      <sheetpath names="/psu/" tstamps="/f3d3cf7b-8a48-5e45-9e98-7b50e6f35090/"/>
+      <tstamps>9eebd006-6447-5aa6-96e3-003271efe565</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+    <comp ref="R4">
+      <value>100k</value>
+      <fields>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="R" description=""/>
+      <property name="Sheetname" value="psu"/>
+      <property name="Sheetfile" value="psu.kicad_sch"/>
+      <variants>
+        <variant name="NoPsu">
+          <property name="dnp" value="1"/>
+        </variant>
+      </variants>
+      <sheetpath names="/psu/" tstamps="/f3d3cf7b-8a48-5e45-9e98-7b50e6f35090/"/>
+      <tstamps>9890abed-3b5c-5547-9892-7f001f8b8aea</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+    <comp ref="R5">
+      <value>47k</value>
+      <fields>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <libsource lib="test" part="R" description=""/>
+      <property name="Sheetname" value="psu"/>
+      <property name="Sheetfile" value="psu.kicad_sch"/>
+      <variants>
+        <variant name="Lite">
+          <fields>
+            <field name="Value">9k</field>
+          </fields>
+        </variant>
+        <variant name="NoPsu">
+          <property name="dnp" value="1"/>
+        </variant>
+      </variants>
+      <sheetpath names="/psu/" tstamps="/f3d3cf7b-8a48-5e45-9e98-7b50e6f35090/"/>
+      <tstamps>4d48184c-cbdb-595c-b487-18760287b703</tstamps>
+      <units>
+        <unit name="A">
+          <pins>
+            <pin num="1"/>
+            <pin num="2"/>
+          </pins>
+        </unit>
+      </units>
+    </comp>
+  </components>
+  <libparts>
+    <libpart lib="test" part="C">
+      <fields>
+        <field name="Reference">C</field>
+        <field name="Value">C</field>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <pins>
+        <pin num="1" name="" type="passive"/>
+        <pin num="2" name="" type="passive"/>
+      </pins>
+    </libpart>
+    <libpart lib="test" part="IMU">
+      <fields>
+        <field name="Reference">I</field>
+        <field name="Value">IMU</field>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <pins>
+        <pin num="1" name="VDD" type="passive"/>
+        <pin num="2" name="GND" type="passive"/>
+        <pin num="3" name="SCK" type="passive"/>
+        <pin num="4" name="INT" type="passive"/>
+      </pins>
+    </libpart>
+    <libpart lib="test" part="R">
+      <fields>
+        <field name="Reference">R</field>
+        <field name="Value">R</field>
+        <field name="Footprint"/>
+        <field name="Datasheet"/>
+        <field name="Description"/>
+      </fields>
+      <pins>
+        <pin num="1" name="" type="passive"/>
+        <pin num="2" name="" type="passive"/>
+      </pins>
+    </libpart>
+  </libparts>
+  <libraries/>
+  <nets>
+    <net code="1" name="3V3" class="Default">
+      <node ref="C1" pin="1" pintype="passive"/>
+      <node ref="C2" pin="1" pintype="passive"/>
+      <node ref="R1" pin="1" pintype="passive"/>
+      <node ref="R4" pin="1" pintype="passive"/>
+      <node ref="U1" pin="1" pinfunction="VDD_1" pintype="passive"/>
+    </net>
+    <net code="2" name="GND" class="Default">
+      <node ref="C1" pin="2" pintype="passive"/>
+      <node ref="C2" pin="2" pintype="passive"/>
+      <node ref="R3" pin="2" pintype="passive"/>
+      <node ref="R5" pin="2" pintype="passive"/>
+      <node ref="U1" pin="2" pinfunction="GND_2" pintype="passive"/>
+    </net>
+    <net code="3" name="INT" class="Default">
+      <node ref="R1" pin="2" pintype="passive"/>
+      <node ref="U1" pin="4" pinfunction="INT_4" pintype="passive"/>
+    </net>
+    <net code="4" name="PGOOD" class="Default">
+      <node ref="R4" pin="2" pintype="passive"/>
+      <node ref="R5" pin="1" pintype="passive"/>
+    </net>
+    <net code="5" name="SCK" class="Default">
+      <node ref="R2" pin="1" pintype="passive"/>
+      <node ref="U1" pin="3" pinfunction="SCK_3" pintype="passive"/>
+    </net>
+    <net code="6" name="SCK_MCU" class="Default">
+      <node ref="R2" pin="2" pintype="passive"/>
+      <node ref="R3" pin="1" pintype="passive"/>
+    </net>
+  </nets>
+</export>
