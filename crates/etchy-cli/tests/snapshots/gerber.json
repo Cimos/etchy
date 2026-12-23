@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "tool_version": "0.4.0",
+  "any_changes": true,
+  "totals": {
+    "added_area_mm2": 0.196034172316,
+    "removed_area_mm2": 0.196034172316,
+    "added_regions": 1,
+    "removed_regions": 1,
+    "layers_changed": 2,
+    "layers_total": 4
+  },
+  "layers": [
+    {
+      "kind": "top-copper",
+      "inner_index": null,
+      "label_old": "board-F_Cu.gtl",
+      "label_new": "board-F_Cu.gtl",
+      "status": "changed",
+      "added_area_mm2": 0.196034172316,
+      "removed_area_mm2": 0.196034172316,
+      "added_area_nm2": "196034172316",
+      "removed_area_nm2": "196034172316",
+      "added_regions": 1,
+      "removed_regions": 1,
+      "regions": [
+        {
+          "change": "added",
+          "area_mm2": 0.196034172316,
+          "area_nm2": "196034172316",
+          "bbox_nm": [
+            24750000,
+            -10250000,
+            25250000,
+            -9750000
+          ],
+          "centroid_nm": [
+            25000000,
+            -10000000
+          ],
+          "labels": null
+        },
+        {
+          "change": "removed",
+          "area_mm2": 0.196034172316,
+          "area_nm2": "196034172316",
+          "bbox_nm": [
+            19750000,
+            -10250000,
+            20250000,
+            -9750000
+          ],
+          "centroid_nm": [
+            20000000,
+            -10000000
+          ],
+          "labels": null
+        }
+      ],
+      "labels_available": false
+    },
+    {
+      "kind": "drill-pth",
+      "inner_index": null,
+      "label_old": "board-PTH.drl",
+      "label_new": "board-PTH.drl",
+      "status": "changed",
+      "added_area_mm2": 0.0,
+      "removed_area_mm2": 0.0,
+      "added_area_nm2": "0",
+      "removed_area_nm2": "0",
+      "added_regions": 0,
+      "removed_regions": 0,
+      "labels_available": false,
+      "drill_table": {
+        "rows": [
+          {
+            "diameter_mm": 0.3,
+            "diameter_um": 300,
+            "change": "changed",
+            "old_holes": 1,
+            "new_holes": 2,
+            "old_slots": 0,
+            "new_slots": 0
+          }
+        ],
+        "total": {
+          "old_holes": 1,
+          "new_holes": 2,
+          "old_slots": 0,
+          "new_slots": 0
+        }
+      },
+      "drill_counts_changed": true
+    },
+    {
+      "kind": "bottom-copper",
+      "inner_index": null,
+      "label_old": "board-B_Cu.gbl",
+      "label_new": "board-B_Cu.gbl",
+      "status": "unchanged",
+      "added_area_mm2": 0.0,
+      "removed_area_mm2": 0.0,
+      "added_area_nm2": "0",
+      "removed_area_nm2": "0",
+      "added_regions": 0,
+      "removed_regions": 0,
+      "labels_available": false
+    },
+    {
+      "kind": "outline",
+      "inner_index": null,
+      "label_old": "board-Edge_Cuts.gm1",
+      "label_new": "board-Edge_Cuts.gm1",
+      "status": "unchanged",
+      "added_area_mm2": 0.0,
+      "removed_area_mm2": 0.0,
+      "added_area_nm2": "0",
+      "removed_area_nm2": "0",
+      "added_regions": 0,
+      "removed_regions": 0,
+      "labels_available": false
+    }
+  ],
+  "warnings": [],
+  "gate": {
+    "configured": true,
+    "passed": true,
+    "scope": "copper",
+    "changed_area_mm2": 0.392068344632,
+    "changed_regions": 2,
+    "fail_on_area": 9.0
+  }
+}

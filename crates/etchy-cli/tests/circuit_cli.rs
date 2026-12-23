@@ -266,7 +266,7 @@ fn kicad_pro_works() {
 fn altium_files_say_not_yet() {
     let _one = one_at_a_time();
     let b = Bench::new();
-    for name in ["a.SchDoc", "a.PrjPcb", "a.PcbDoc", "a.kicad_pcb"] {
+    for name in ["a.SchDoc", "a.PrjPcb", "a.PcbDoc"] {
         b.write(name, "x");
         for pair in [[name, name], [name, "old"], ["old/main.kicad_sch", name]] {
             let ran = b.etchy(&pair);

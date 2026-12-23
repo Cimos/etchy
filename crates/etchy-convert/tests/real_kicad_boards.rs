@@ -736,6 +736,17 @@ fn a_board_can_not_lead_kicad_elsewhere() {
         .warnings
         .iter()
         .any(|w| w.contains("picture on F.SilkS")));
+
+    // A font whose data ends early and goes on with a file of another kind.
+    let hash = "0123456789ABCDEF0123456789ABCDEF";
+    let data = format!("KLUv/SAYAAAA|) (checksum \\\"{hash}\\\")) (file (name \\\"{evil}/x");
+    let font = format!(
+        "\t(embedded_files (file (name \"x.ttf\") (type font) (data \"{data}\") \
+         (checksum \"{hash}\")))\n)\n"
+    );
+    let end = text.trim_end().len() - 1;
+    let e = load_text(&format!("{}{font}", &text[..end]), &tool).unwrap_err();
+    assert!(e.contains("x.ttf"), "{e}");
 }
 
 #[test]

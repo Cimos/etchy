@@ -22,6 +22,10 @@ required-features = ["test-tools"]
 name = "circuit_cli"
 required-features = ["test-tools"]
 
+[[test]]
+name = "board_cli"
+required-features = ["test-tools"]
+
 [features]
 test-tools = []
 # Off by default: the schematic-PDF pixel-diff path (etchy-pdf/hayro) stays out

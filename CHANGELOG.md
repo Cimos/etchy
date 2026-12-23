@@ -16,13 +16,18 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   found. Every list is checked by rebuilding the new circuit from it. Units of
   one part that disagree are compared one by one, with a warning.
 - KiCad 10 design variants are compared by name.
+- Compare two KiCad boards (`.kicad_pcb`) layer by layer without exporting Gerbers.
+  KiCad plots both, and etchy checks that every track, via, pad, filled area and
+  hole of the file is in the plots. All outputs, gates and waivers work. JSON gets a
+  `native` object with the KiCad version and the layers left out. A copper area that
+  was never filled is an error, unless `--allow-unfilled-zones` is given.
 - The desktop viewer shows the same schematic comparison as a list with search,
   folding, and a net's pins on both sides. It reloads when any sheet changes.
   Settings has a field for the `kicad-cli` to use.
 
 ### Changed
-- Altium files and KiCad boards given as input now say that etchy can't open them
-  yet, instead of "not a directory".
+- Altium files given as input now say that etchy can't open them yet, instead of
+  "not a directory".
 
 ## [0.4.0] - 2026-12-24
 

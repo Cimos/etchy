@@ -177,10 +177,10 @@ pub fn load_board(
         ));
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let copied = copy_board(&board, &root, project.as_ref(), &name, &plan.layers)
+    let copied = copy_board(&board, root, project.as_ref(), &name, &plan.layers)
         .map_err(|e| about(path, e))?;
     // A large board takes a gigabyte, which KiCad may need next.
-    drop((root, board));
+    drop(board);
     warnings.extend(plan.notes.iter().cloned());
     warnings.extend(copied.notes);
 

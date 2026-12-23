@@ -1,11 +1,11 @@
 //! Comparing two schematics as circuits.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use etchy_convert::{
     compare_schematics, design_folders, find_kicad, load_schematic, not_supported_yet, Cancel,
-    FindOptions,
+    FindOptions, Tool,
 };
 
 pub(crate) use etchy_convert::is_schematic;
@@ -19,6 +19,20 @@ pub(crate) fn refuse_unreadable(path: &Path) -> Result<()> {
         Some(why) if !path.is_dir() => anyhow::bail!(why),
         _ => Ok(()),
     }
+}
+
+/// Finds KiCad, but in none of the folders of the designs. From here on programs run
+/// and temporary folders exist, so Ctrl+C has to be handled.
+pub(crate) fn start_kicad(forbidden: Vec<PathBuf>) -> Result<(Tool, Cancel)> {
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    ctrlc::set_handler(move || stop.cancel()).context("setting up Ctrl+C")?;
+    let kicad = find_kicad(&FindOptions {
+        explicit: None,
+        forbidden,
+        cancel: cancel.clone(),
+    })?;
+    Ok((kicad, cancel))
 }
 
 /// Compares and prints. Returns whether the circuits differ.
@@ -50,16 +64,7 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
     let in_new = || format!("loading new revision {}", cli.new.display());
     let mut forbidden = design_folders(&cli.old).with_context(in_old)?;
     forbidden.extend(design_folders(&cli.new).with_context(in_new)?);
-    // From here on programs run and temporary folders exist, so Ctrl+C has to be
-    // handled.
-    let cancel = Cancel::default();
-    let stop = cancel.clone();
-    ctrlc::set_handler(move || stop.cancel()).context("setting up Ctrl+C")?;
-    let kicad = find_kicad(&FindOptions {
-        explicit: None,
-        forbidden,
-        cancel: cancel.clone(),
-    })?;
+    let (kicad, cancel) = start_kicad(forbidden)?;
     // Both sides always use the same KiCad.
     let load = |file: &Path| load_schematic(file, &kicad, &cancel);
     let (old, new) = both(|| load(&cli.old), || load(&cli.new));

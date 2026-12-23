@@ -8,9 +8,10 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use etchy_kicad::Node;
+use etchy_kicad::{Node, NodeKind};
 use serde_json::{json, Value};
 
+use crate::board_plan::read_counted;
 use crate::kicad::quoted;
 use crate::sheets::{head, lists, value};
 use crate::ConvertError;
@@ -37,9 +38,12 @@ pub(crate) struct Copied {
 
 /// The board and its project as KiCad is to read them. `name` is the board's file name.
 /// Messages of errors continue the name of the board, as in [`crate::plan_board`].
+///
+/// What was written is read again, and is refused if anything in it is not what etchy
+/// meant to write.
 pub(crate) fn copy_board(
     bytes: &[u8],
-    root: &Node,
+    root: Node,
     project: Option<&Value>,
     name: &str,
     plotted: &[String],
@@ -49,74 +53,318 @@ pub(crate) fn copy_board(
         stem: name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         left: Cell::new(MAX_ALL_TEXT),
     };
-    let texts = Texts::read(root, project, plotted, &fill);
+    let texts = Texts::read(&root, project, plotted, &fill);
     texts.check_size()?;
-    let mut changes: Vec<(Range<usize>, String)> = Vec::new();
-    prepare(root, &fill, &mut Fonts::default(), &mut changes)?;
+    let mut changes = Changes::default();
+    changes.collect(&root, &fill)?;
     let project = project.map(|project| only_what_is_drawn(project, &fill));
     if fill.left.get() == 0 {
         return bad("uses the name of its file so often that etchy does not read it");
     }
+    let notes = texts.notes(&root);
+    // Two of these for a large board are more than is needed.
+    drop((root, texts));
 
     // The places are in the order of the file, and none is inside another.
     let mut board = Vec::with_capacity(bytes.len());
     let mut from = 0;
-    for (place, text) in changes {
+    for (place, change) in &changes.list {
         board.extend_from_slice(&bytes[from..place.start]);
-        board.extend_from_slice(text.as_bytes());
+        change.write(&mut board);
         from = place.end;
     }
     board.extend_from_slice(&bytes[from..]);
+    changes.check(&board)?;
     Ok(Copied {
         board,
         project,
-        notes: texts.notes(root),
+        notes,
     })
 }
 
-fn place(node: &Node) -> Range<usize> {
-    node.span.start.offset..node.span.end.offset
+/// What is written in place of a part of the file. Text of the design is only ever in
+/// here as itself, and [`Change::write`] is the only thing that writes it.
+#[derive(Debug, PartialEq)]
+enum Change {
+    Nothing,
+    Text(String),
+    NoOutputFolder,
+    Fonts(Vec<Font>),
 }
 
-/// Collects what is written differently in the copy.
-fn prepare(
-    node: &Node,
-    fill: &Fill,
-    fonts: &mut Fonts,
-    changes: &mut Vec<(Range<usize>, String)>,
-) -> Result<(), ConvertError> {
-    if let Some(text) = node.text() {
-        if has_variables(text) {
-            let settled = fill.settle(text);
-            if settled != text {
-                changes.push((place(node), quoted(&settled)));
+/// A font to be kept.
+#[derive(Clone, Debug, PartialEq)]
+struct Font {
+    number: usize,
+    /// One of [`FONT_KINDS`].
+    kind: &'static str,
+    checksum: Hex,
+    data: Base64,
+}
+
+const FONT_KINDS: [&str; 8] = ["ttf", "otf", "ttc", "otc", "woff", "woff2", "pfb", "pfa"];
+
+/// Text that holds nothing but hexadecimal digits.
+#[derive(Clone, Debug, PartialEq)]
+struct Hex(String);
+
+impl Hex {
+    fn new(text: &str) -> Option<Self> {
+        let good = text.bytes().all(|b| b.is_ascii_hexdigit());
+        good.then(|| Self(text.into()))
+    }
+}
+
+/// Text that holds nothing but Base64.
+#[derive(Clone, Debug, PartialEq)]
+struct Base64(String);
+
+impl Base64 {
+    /// From `(data |AAAA BBBB|)`, whose words must not be in quotes: in those anything
+    /// can be written, also the end of the list and more after it.
+    fn new(data: &Node) -> Option<Self> {
+        let mut words = String::new();
+        for word in data.as_list()?.iter().skip(1) {
+            match &word.kind {
+                NodeKind::Atom(word) => words.push_str(word),
+                NodeKind::String(_) | NodeKind::List(_) => return None,
             }
         }
-        return Ok(());
+        let inside = words.strip_prefix('|')?.strip_suffix('|')?;
+        let good = |b: u8| b.is_ascii_alphanumeric() || b"+/=".contains(&b);
+        inside.bytes().all(good).then(|| Self(inside.into()))
     }
-    let children = node.as_list().unwrap_or_default();
+}
+
+impl Font {
+    fn name(&self) -> String {
+        format!("etchy-f{}.{}", self.number, self.kind)
+    }
+}
+
+/// The words and brackets in `(file (name N) (type font) (data D) (checksum C))`.
+const NODES_OF_A_FONT: usize = 14;
+
+impl Change {
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut put = |text: &str| out.extend_from_slice(text.as_bytes());
+        match self {
+            Self::Nothing => {}
+            Self::Text(text) => put(&quoted(text)),
+            Self::NoOutputFolder => put("(outputdirectory \"\")"),
+            Self::Fonts(fonts) => {
+                put("(embedded_files");
+                for font in fonts {
+                    put(" (file (name ");
+                    put(&quoted(&font.name()));
+                    put(") (type font) (data |");
+                    put(&font.data.0);
+                    put("|) (checksum ");
+                    put(&quoted(&font.checksum.0));
+                    put("))");
+                }
+                put(")");
+            }
+        }
+    }
+
+    /// How many words and brackets this is.
+    fn nodes(&self) -> usize {
+        match self {
+            Self::Nothing => 0,
+            Self::Text(_) => 1,
+            Self::NoOutputFolder => 3,
+            Self::Fonts(fonts) => 2 + NODES_OF_A_FONT * fonts.len(),
+        }
+    }
+}
+
+/// Everything that is written differently in the copy.
+#[derive(Default)]
+struct Changes {
+    list: Vec<(Range<usize>, Change)>,
+    /// How many words and brackets the copy has.
+    nodes: usize,
+    fonts: usize,
+    font_bytes: u64,
+}
+
+impl Changes {
+    fn add(&mut self, node: &Node, change: Change) {
+        self.nodes += change.nodes();
+        let place = node.span.start.offset..node.span.end.offset;
+        self.list.push((place, change));
+    }
+
+    fn collect(&mut self, node: &Node, fill: &Fill) -> Result<(), ConvertError> {
+        if let Some(text) = node.text() {
+            let settled = if has_variables(text) {
+                fill.settle(text)
+            } else {
+                text.into()
+            };
+            if settled == text {
+                self.nodes += 1;
+            } else {
+                self.add(node, Change::Text(settled));
+            }
+            return Ok(());
+        }
+        match head(node) {
+            // KiCad plots no pictures, and for a plot it needs no 3D model.
+            Some("model" | "image") => self.add(node, Change::Nothing),
+            Some("embedded_files") => {
+                let fonts = self.fonts_of(node)?;
+                self.add(node, Change::Fonts(fonts));
+            }
+            Some("outputdirectory") => self.add(node, Change::NoOutputFolder),
+            name => {
+                self.nodes += 1;
+                let children = node.as_list().unwrap_or_default();
+                // KiCad names each plot after the user's name for the layer. Only the
+                // table of the board has rows.
+                let is_table = name == Some("layers");
+                for child in children {
+                    match child.as_list().filter(|_| is_table) {
+                        Some(row) => {
+                            self.nodes += 1;
+                            for (at, word) in row.iter().enumerate() {
+                                if at < 3 {
+                                    self.collect(word, fill)?;
+                                } else {
+                                    self.add(word, Change::Nothing);
+                                }
+                            }
+                        }
+                        None => self.collect(child, fill)?,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The fonts of `(embedded_files (file ...))`. Files of other kinds are left out.
+    /// KiCad writes each into a folder for that and takes part of the file's name from
+    /// the board, so they get names that etchy makes up.
+    fn fonts_of(&mut self, node: &Node) -> Result<Vec<Font>, ConvertError> {
+        let mut fonts = Vec::new();
+        for file in lists(node, "file").filter(|f| value(f, "type") == Some("font")) {
+            let name = value(file, "name").unwrap_or_default();
+            let wrong = |what: &str| bad(format!("has a font inside, {name}, {what}"));
+            let kind = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+            let kind = FONT_KINDS.iter().find(|k| kind.as_deref() == Some(**k));
+            let Some(kind) = kind else {
+                return wrong("that is not named like one");
+            };
+            let checksum = value(file, "checksum").and_then(Hex::new);
+            let Some(checksum) = checksum.filter(|c| matches!(c.0.len(), 32 | 64)) else {
+                return wrong("without a proper checksum");
+            };
+            let mut all = lists(file, "data");
+            let data = match (all.next(), all.next()) {
+                (Some(data), None) => Base64::new(data),
+                _ => None,
+            };
+            let Some(data) = data else {
+                return wrong("that etchy can't read");
+            };
+            match unpacked_size(&data.0) {
+                Some(size @ 1..=MAX_FONT) => self.font_bytes += size,
+                Some(_) => return wrong("that is too big or empty"),
+                None => return wrong("that etchy can't read"),
+            }
+            if self.font_bytes > MAX_FONTS {
+                return wrong("and all of them together are too big");
+            }
+            self.fonts += 1;
+            fonts.push(Font {
+                number: self.fonts,
+                kind,
+                checksum,
+                data,
+            });
+        }
+        Ok(fonts)
+    }
+
+    /// Reads the copy as KiCad will and looks for anything that etchy did not mean to
+    /// write.
+    fn check(&self, board: &[u8]) -> Result<(), ConvertError> {
+        let (root, nodes) = read_counted(board)?;
+        let wrong = |what: &str| bad(format!("can't be copied safely: {what}"));
+        if nodes != self.nodes {
+            return wrong("the copy has more or less in it than it should");
+        }
+        let mut found = Vec::new();
+        find_files(&root, &mut found);
+        let meant = self.list.iter().filter_map(|(_, change)| match change {
+            Change::Fonts(fonts) => Some(fonts),
+            _ => None,
+        });
+        let meant: Vec<&Vec<Font>> = meant.collect();
+        let mut meant = meant.into_iter();
+        for node in found {
+            let good = match head(node) {
+                Some("outputdirectory") => {
+                    let words = node.as_list().unwrap_or_default();
+                    words.len() == 2 && words[1].text() == Some("")
+                }
+                Some("embedded_files") => meant.next().is_some_and(|f| are_fonts(node, f)),
+                Some("layers") => {
+                    let rows = node.as_list().unwrap_or_default().iter();
+                    let mut rows = rows.filter_map(Node::as_list);
+                    rows.all(|row| row.len() == 3)
+                }
+                _ => false,
+            };
+            if !good {
+                return wrong(&format!(
+                    "the copy still has a \"{}\" in it",
+                    head(node).unwrap_or_default()
+                ));
+            }
+        }
+        match meant.next() {
+            Some(_) => wrong("the copy lacks a font"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Every item that names a file or holds one, or that KiCad names files after.
+fn find_files<'a>(node: &'a Node, found: &mut Vec<&'a Node>) {
     match head(node) {
-        // KiCad plots no pictures, and for a plot it needs no 3D model.
-        Some("model" | "image") => changes.push((place(node), String::new())),
-        Some("embedded_files") => changes.push((place(node), fonts.of(node)?)),
-        Some("outputdirectory") => {
-            changes.push((place(node), "(outputdirectory \"\")".into()));
-        }
-        // KiCad names each plot after the user's name for the layer. Only the table of
-        // the board has rows.
-        Some("layers") if children.iter().any(|row| row.as_list().is_some()) => {
-            for row in children {
-                let row = row.as_list().unwrap_or_default();
-                changes.extend(row.iter().skip(3).map(|n| (place(n), String::new())));
-            }
-        }
+        Some(
+            "model" | "image" | "embedded_files" | "file" | "data" | "outputdirectory" | "layers",
+        ) => found.push(node),
         _ => {
-            for child in children {
-                prepare(child, fill, fonts, changes)?;
+            for child in node.as_list().unwrap_or_default() {
+                find_files(child, found);
             }
         }
     }
-    Ok(())
+}
+
+/// Whether a list of files has exactly these fonts, each with nothing else to it.
+fn are_fonts(node: &Node, fonts: &[Font]) -> bool {
+    let files = node.as_list().unwrap_or_default();
+    let is = |file: &Node, font: &Font| {
+        let parts = file.as_list().unwrap_or_default();
+        let data =
+            |n: &Node| head(n) == Some("data") && Base64::new(n).as_ref() == Some(&font.data);
+        let pair = |n: &Node, name: &str, text: &str| {
+            let words = n.as_list().unwrap_or_default();
+            head(n) == Some(name) && words.len() == 2 && words[1].text() == Some(text)
+        };
+        parts.len() == 5
+            && head(file) == Some("file")
+            && pair(&parts[1], "name", &font.name())
+            && pair(&parts[2], "type", "font")
+            && data(&parts[3])
+            && pair(&parts[4], "checksum", &font.checksum.0)
+    };
+    files.len() == fonts.len() + 1 && files.iter().skip(1).zip(fonts).all(|(file, f)| is(file, f))
 }
 
 /// The settings of a project that can change what is plotted: the text variables, and
@@ -147,55 +395,6 @@ fn only_what_is_drawn(project: &Value, fill: &Fill) -> Vec<u8> {
     });
     copy["text_variables"] = Value::Object(variables.collect());
     copy.to_string().into_bytes()
-}
-
-/// Files inside a board. Only fonts are kept, because text is drawn with them. KiCad
-/// writes each into a folder for that and takes part of the file's name from the board.
-#[derive(Default)]
-struct Fonts {
-    count: usize,
-    bytes: u64,
-}
-
-impl Fonts {
-    /// The fonts of `(embedded_files (file ...))`, under names that etchy makes up.
-    fn of(&mut self, node: &Node) -> Result<String, ConvertError> {
-        let mut out = String::from("(embedded_files");
-        for file in lists(node, "file").filter(|f| value(f, "type") == Some("font")) {
-            let name = value(file, "name").unwrap_or_default();
-            let wrong = |what: &str| bad(format!("has a font inside, {name}, {what}"));
-            let kind = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-            let kinds = ["ttf", "otf", "ttc", "otc", "woff", "woff2", "pfb", "pfa"];
-            let Some(kind) = kind.filter(|k| kinds.contains(&k.as_str())) else {
-                return wrong("that is not named like one");
-            };
-            let checksum = value(file, "checksum").unwrap_or_default();
-            let is_hex = checksum.bytes().all(|b| b.is_ascii_hexdigit());
-            if !is_hex || !matches!(checksum.len(), 32 | 64) {
-                return wrong("without a proper checksum");
-            }
-            let data = lists(file, "data").next().and_then(Node::as_list);
-            let data = data.unwrap_or_default().iter().skip(1);
-            let data: String = data.filter_map(Node::text).collect();
-            let data = data.trim_matches('|');
-            match unpacked_size(data) {
-                Some(size @ 1..=MAX_FONT) => self.bytes += size,
-                Some(_) => return wrong("that is too big or empty"),
-                None => return wrong("that etchy can't read"),
-            }
-            if self.bytes > MAX_FONTS {
-                return wrong("and all of them together are too big");
-            }
-            self.count += 1;
-            out.push_str(&format!(
-                "(file (name \"etchy-f{}.{kind}\") (type font) (data |{data}|) \
-                 (checksum \"{checksum}\"))",
-                self.count
-            ));
-        }
-        out.push(')');
-        Ok(out)
-    }
 }
 
 /// The size a Zstandard file says it unpacks to. It is in the first few bytes.
@@ -579,11 +778,11 @@ mod tests {
 
     fn copy(body: &str, project: Option<Value>) -> Result<(String, String, Vec<String>), String> {
         let text = format!("{START} {body})");
-        let root = read_tree(text.as_bytes()).unwrap();
+        let root = read_tree(text.as_bytes()).map_err(|e| e.to_string())?;
         let plotted = ["F.SilkS".to_string()];
         let copied = copy_board(
             text.as_bytes(),
-            &root,
+            root,
             project.as_ref(),
             "my.v1.kicad_pcb",
             &plotted,
@@ -662,6 +861,87 @@ mod tests {
         // Without data KiCad would write an empty file of that name.
         let empty = "(embedded_files (file (name \"x.ttf\") (type font) (checksum \"00\")))";
         assert!(copy(empty, None).is_err());
+    }
+
+    /// Text in quotes can hold `|)` and whole lists after it. None of it may come into the
+    /// copy as anything but text.
+    #[test]
+    fn data_can_not_add_to_the_copy() {
+        let hash = "0123456789ABCDEF0123456789ABCDEF";
+        let good = packed(1000);
+        let more = r#"|) (checksum \"00\")) (file (name \"/etc/x.kicad_wks\") (type worksheet) (data |AAAA"#;
+        let file = |data: &str| {
+            format!(
+                "(embedded_files (file (name \"x.ttf\") (type font) (data {data}) \
+                 (checksum \"{hash}\")))"
+            )
+        };
+        assert!(copy(&file(&format!("|{good}|")), None).is_ok());
+        // KiCad breaks long lines.
+        let (start, end) = good.split_at(8);
+        assert!(copy(&file(&format!("|{start}\n\t\t{end}|")), None).is_ok());
+        for data in [
+            format!("\"{good}{more}\""),
+            format!("\"|{good}|\""),
+            format!("|{good}| \"{more}\""),
+            format!("|{good}| (x)"),
+            format!("|{good}| x"),
+            format!("|{good}| |{good}|"),
+            format!("|{good}|) (data |{good}|"),
+            good.clone(),
+        ] {
+            assert!(copy(&file(&data), None).is_err(), "{data}");
+        }
+        // The same in every other text that is written.
+        let evil = r#"\") (model \"/etc/x\") (x \"${FILENAME}"#;
+        let (board, ..) = copy(&format!("(gr_text \"{evil}\")"), None).unwrap();
+        let root = read_tree(format!("{START} {board})").as_bytes()).unwrap();
+        let item = &root.as_list().unwrap()[2];
+        assert_eq!(
+            item.as_list().unwrap()[1].text(),
+            Some("\") (model \"/etc/x\") (x \"my.v1.kicad_pcb")
+        );
+    }
+
+    /// The second look, on copies that the first did not make right.
+    #[test]
+    fn a_copy_with_something_else_in_it_is_refused() {
+        let hash = "0123456789ABCDEF0123456789ABCDEF";
+        let body = format!(
+            "(layers (0 \"F.Cu\" signal)) (setup (pcbplotparams (outputdirectory \"\"))) \
+             (embedded_files (file (name \"etchy-f1.ttf\") (type font) (data |{}|) \
+             (checksum \"{hash}\"))) (net 1 \"a\")",
+            packed(1000)
+        );
+        let text = format!("{START} {body})");
+        let root = read_tree(text.as_bytes()).unwrap();
+        let fill = Fill {
+            name: "x",
+            stem: "x",
+            left: Cell::new(100),
+        };
+        let mut changes = Changes::default();
+        changes.collect(&root, &fill).unwrap();
+        changes.check(text.as_bytes()).unwrap();
+        let edits = [
+            ("(net 1 \"a\")", "(net 1 \"a\") (net 2 \"b\")"),
+            ("(net 1 \"a\")", ""),
+            // These have as many words as before.
+            ("(net 1 \"a\")", "(model 1 \"/etc/x\")"),
+            ("(net 1 \"a\")", "(image 1 \"/etc/x\")"),
+            ("(net 1 \"a\")", "(file 1 \"/etc/x\")"),
+            ("(outputdirectory \"\")", "(outputdirectory \"/etc\")"),
+            ("etchy-f1.ttf", "../x.ttf"),
+            ("(type font)", "(type model)"),
+            (hash, "../../x"),
+            ("|KLUv", "|AAAA"),
+            ("(embedded_files", "(embedded_x"),
+        ];
+        for (from, to) in edits {
+            assert!(text.contains(from), "{from}");
+            let edited = text.replacen(from, to, 1);
+            assert!(changes.check(edited.as_bytes()).is_err(), "{to}");
+        }
     }
 
     #[test]

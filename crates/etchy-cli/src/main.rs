@@ -16,6 +16,7 @@ use etchy_core::{
 };
 use serde::Serialize;
 
+mod board;
 mod circuit;
 mod log;
 #[cfg(feature = "pdf")]
@@ -61,10 +62,10 @@ impl From<Exit> for ExitCode {
                   every commit in a git range (see `etchy log --help`)."
 )]
 struct Cli {
-    /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad
-    /// schematic (`.kicad_sch` or `.kicad_pro`), or a git ref (see `--git` / the
-    /// optional [SUBDIR] argument). Schematics need KiCad 9 or 10 installed;
-    /// ETCHY_KICAD_CLI names its kicad-cli if etchy can't find it.
+    /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad board
+    /// (`.kicad_pcb`), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), or a git
+    /// ref (see `--git` / the optional [SUBDIR] argument). KiCad files need KiCad 9
+    /// or 10 installed; ETCHY_KICAD_CLI names its kicad-cli if etchy can't find it.
     old: PathBuf,
     /// New revision: the same kind of input as OLD.
     new: PathBuf,
@@ -127,6 +128,12 @@ struct Cli {
     /// so stale waivers can't pile up.
     #[arg(long, requires = "waivers")]
     fail_on_stale_waivers: bool,
+
+    /// KiCad boards only: compare although a zone has no saved copper. KiCad leaves
+    /// such a zone out of the plot, so etchy stops without this. The zones are named
+    /// in a warning.
+    #[arg(long)]
+    allow_unfilled_zones: bool,
 
     /// PDF inputs only: rasterization resolution in DPI (default 150). One DPI
     /// for all sheet sizes — larger sheets produce more pixels, text stays
@@ -687,9 +694,28 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // asked about (review finding). A typo stays a loud "not a directory" error.
     let git_mode = cli.git || cli.subdir.is_some();
 
+    let boards = [&cli.old, &cli.new].map(|p| board::is_board(p));
+    if boards[0] != boards[1] && !git_mode {
+        let (board, other) = if boards[0] {
+            (&cli.old, &cli.new)
+        } else {
+            (&cli.new, &cli.old)
+        };
+        anyhow::bail!(
+            "a KiCad board can only be compared with another KiCad board, but {} is one and {} \
+             is not. Gerbers that were exported before differ from what etchy has KiCad plot",
+            board.display(),
+            other.display()
+        );
+    }
+    let is_board = boards.contains(&true) || cli.subdir.as_deref().is_some_and(board::is_board);
+    if cli.allow_unfilled_zones && !is_board {
+        anyhow::bail!("--allow-unfilled-zones applies to KiCad boards only");
+    }
+
     let paths = [Some(&cli.old), Some(&cli.new), cli.subdir.as_ref()];
     let schematics = paths.map(|p| p.is_some_and(|p| circuit::is_schematic(p)));
-    if !git_mode {
+    if !git_mode && !is_board {
         circuit::refuse_unreadable(&cli.old)?;
         circuit::refuse_unreadable(&cli.new)?;
         if schematics[0] != schematics[1] {
@@ -744,7 +770,12 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         anyhow::bail!("--dpi / --out / --min-region-px apply to PDF inputs only");
     }
 
-    let (old, of, ow, new, nf, nw) = if git_mode {
+    let mut native = None;
+    let (old, of, ow, new, nf, nw) = if is_board {
+        let ((old, of, ow), (new, nf, nw), how) = board::load_boards(cli)?;
+        native = Some(how);
+        (old, of, ow, new, nf, nw)
+    } else if git_mode {
         let subdir = git_subdir(cli.subdir.as_deref())?;
         if cli.subdir.is_none() {
             // Whole-repo scans flatten every Gerber/Excellon blob at the ref into
@@ -775,7 +806,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         (old, of, ow, new, nf, nw)
     };
 
-    let diff = compare_detailed(&old, &new).context("comparing revisions")?;
+    let mut diff = compare_detailed(&old, &new).context("comparing revisions")?;
     let mut report = report_with_load_warnings(&diff, ow, nw, of, nf);
 
     // Waivers (#425) apply to the same diff every output reads. Their warnings
@@ -793,6 +824,12 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
 
     // Optional self-contained HTML report (M1 output).
     if let Some(path) = &cli.html {
+        if native.is_some() {
+            // What KiCad said belongs in the report too. Waivers add their own.
+            let of_waivers = waived.as_ref().map_or(0, |w| w.warnings().len());
+            let count = report.warnings.len() - of_waivers;
+            diff.report.warnings = report.warnings[..count].to_vec();
+        }
         let html = etchy_core::board_report_html_with_waivers(
             &diff,
             &cli.old.to_string_lossy(),
@@ -800,6 +837,9 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
             cli.top_regions as usize,
             waived.as_ref(),
         );
+        let html = native
+            .as_ref()
+            .map_or_else(|| html.clone(), |n| n.add_to_html(&html));
         std::fs::write(path, html)
             .with_context(|| format!("writing HTML report to {}", path.display()))?;
     }
@@ -816,11 +856,14 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     let format = if cli.json { Format::Json } else { cli.format };
     let limit = cli.top_regions as usize;
     let out = match format {
-        Format::Json => board_json(&report, &verdict, waived.as_ref()),
+        Format::Json => board_json(&report, &verdict, waived.as_ref(), native.as_ref()),
         Format::Md => {
             let mut s = report.to_markdown_summary_with_limit(limit);
             if let Some(w) = &waived {
                 s.push_str(&w.to_markdown(limit));
+            }
+            if let Some(native) = &native {
+                s.push_str(&format!("\n{}\n", native.line()));
             }
             verdict.append_markdown_note(&mut s);
             s
@@ -833,7 +876,11 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
                     eprintln!("  - {w}");
                 }
             }
-            format_summary(&report, &verdict, waived.as_ref())
+            let mut s = format_summary(&report, &verdict, waived.as_ref());
+            if let Some(native) = &native {
+                s.push_str(&format!("\n{}", native.line()));
+            }
+            s
         }
     };
     write_stdout(&out, Exit::from_passed(verdict.passed))?;
@@ -915,6 +962,7 @@ fn board_json(
     report: &DiffReport,
     verdict: &GateVerdict,
     waivers: Option<&WaiverReport>,
+    native: Option<&board::Native>,
 ) -> String {
     #[derive(Serialize)]
     struct BoardJson<'a> {
@@ -923,11 +971,15 @@ fn board_json(
         gate: &'a GateVerdict,
         #[serde(skip_serializing_if = "Option::is_none")]
         waivers: Option<&'a WaiverReport>,
+        /// Only for boards that were opened directly.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        native: Option<&'a board::Native>,
     }
     serde_json::to_string_pretty(&BoardJson {
         report,
         gate: verdict,
         waivers,
+        native,
     })
     .expect("BoardJson serializes")
 }
@@ -1563,7 +1615,7 @@ mod tests {
             ),
             "{summary}"
         );
-        let json = board_json(&r, &v, None);
+        let json = board_json(&r, &v, None, None);
         assert!(json.contains("\"drill_count_layers\""), "{json}");
         assert!(json.contains("\"drill_counts_changed\": true"), "{json}");
         let mut md = String::new();
@@ -1572,7 +1624,7 @@ mod tests {
         assert!(v.describe().ends_with("; hole counts changed on drill-pth"));
         // No count change: the JSON gate object stays as before.
         let plain = gate(None, None, "all").verdict(&report(), None);
-        assert!(!board_json(&report(), &plain, None).contains("drill_count_layers"));
+        assert!(!board_json(&report(), &plain, None, None).contains("drill_count_layers"));
     }
 
     /// A waiver report with nothing waived and `stale` stale waivers.
@@ -1682,7 +1734,7 @@ mod tests {
         // #258: a JSON consumer must be able to read the exit outcome directly.
         let r = report();
         let v = gate(Some(1.0), None, "all").verdict(&r, None);
-        let json = board_json(&r, &v, None);
+        let json = board_json(&r, &v, None, None);
         // The report's own contract is untouched (flattened in).
         assert!(json.contains("\"schema_version\": 1"), "json: {json}");
         assert!(json.contains("\"any_changes\": true"));

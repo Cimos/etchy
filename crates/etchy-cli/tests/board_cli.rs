@@ -1,0 +1,339 @@
+//! Comparing KiCad boards from the command line, with a stand-in for KiCad.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
+use std::{env, fs};
+
+/// Held by each test. Linux won't start a program that is open for writing, and
+/// a program started by another test could hold a copy open for a moment.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn gerber(function: &str, points: &[(i64, i64)]) -> String {
+    let mut out = format!("%TF.FileFunction,{function}*%\n%FSLAX46Y46*%\n%MOMM*%\n");
+    out.push_str("%ADD10C,0.5*%\nD10*\n");
+    for (x, y) in points {
+        out.push_str(&format!("X{}Y{}D03*\n", x * 1_000_000, -y * 1_000_000));
+    }
+    out + "M02*\n"
+}
+
+/// Two boards that differ in one track on F.Cu, and a fake KiCad.
+struct Bench(tempfile::TempDir);
+
+const PAIR: [&str; 2] = ["old/main.kicad_pcb", "new/main.kicad_pcb"];
+
+impl Bench {
+    fn new() -> Self {
+        let bench = Self(tempfile::tempdir().unwrap());
+        let mut plan = String::from("version 10.0.9\ncomplain Font 'X' not found\n");
+        for (side, end) in [("old", 20), ("new", 25)] {
+            let text = format!(
+                r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+                (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.Fab" user))
+                (gr_line (start 0 0) (end 50 50) (layer "Edge.Cuts"))
+                (gr_line (start 0 0) (end 50 50) (layer "F.Fab"))
+                (segment (start 10 10) (end {end} 10) (width 0.5) (layer "F.Cu"))
+                (gr_text "side-{side}" (layer "F.Fab")))"#
+            );
+            bench.write(&format!("{side}/main.kicad_pcb"), &text);
+            let edge = gerber("Profile,NP", &[(0, 0), (50, 50)]);
+            let track = gerber("Copper,L1,Top", &[(10, 10), (end, 10)]);
+            for (name, text) in [
+                ("F_Cu.gtl", track),
+                ("B_Cu.gbl", gerber("Copper,L2,Bot", &[])),
+                ("Edge_Cuts.gm1", edge),
+            ] {
+                bench.write(&format!("plots-{side}/gerbers/board-{name}"), &text);
+            }
+            for name in ["PTH", "NPTH"] {
+                let text = "M48\nFMAT,2\nMETRIC\n%\nG90\nG05\nM30\n";
+                bench.write(&format!("plots-{side}/drill/board-{name}.drl"), text);
+            }
+            let plots = bench.path(&format!("plots-{side}"));
+            plan.push_str(&format!("plots-if side-{side} {}\n", plots.display()));
+        }
+        plan.push_str(&format!("log {}\n", bench.path("log.txt").display()));
+        let kicad = bench.kicad();
+        fs::copy(env!("CARGO_BIN_EXE_fake-kicad-cli"), &kicad).unwrap();
+        fs::write(kicad.with_extension("plan"), plan).unwrap();
+        bench
+    }
+
+    fn kicad(&self) -> PathBuf {
+        let name = format!("kicad-cli{}", env::consts::EXE_SUFFIX);
+        fs::create_dir_all(self.path("bin")).unwrap();
+        self.path("bin").join(name)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap_or_default()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn etchy(&self, args: &[&str]) -> Ran {
+        run(self.0.path(), Some(&self.kicad()), args)
+    }
+
+    fn pair(&self, more: &[&str]) -> Ran {
+        self.etchy(&[&PAIR, more].concat())
+    }
+}
+
+fn run(folder: &Path, kicad: Option<&Path>, args: &[&str]) -> Ran {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_etchy"));
+    command.current_dir(folder).args(args);
+    match kicad {
+        Some(path) => command.env("ETCHY_KICAD_CLI", path),
+        None => command.env_remove("ETCHY_KICAD_CLI").env("PATH", ""),
+    };
+    let out = command.output().unwrap();
+    Ran {
+        code: out.status.code().unwrap(),
+        stdout: String::from_utf8(out.stdout).unwrap(),
+        stderr: String::from_utf8(out.stderr).unwrap(),
+    }
+}
+
+#[derive(Debug)]
+struct Ran {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+#[test]
+fn a_changed_board_exits_1() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let ran = b.pair(&[]);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(ran.stdout.contains("1 of 5 layer(s) changed"), "{ran:?}");
+    let line = "Read with KiCad 10.0.9. Layers left out: F.Fab.\n";
+    assert!(ran.stdout.ends_with(line), "{ran:?}");
+    assert!(ran.stderr.contains("- old KiCad: Font 'X' not found"));
+    // Two runs of KiCad for each side.
+    assert_eq!(b.read("log.txt").lines().count(), 4);
+
+    let ran = b.etchy(&[PAIR[0], PAIR[0]]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+}
+
+#[test]
+fn gates_work_on_native_boards() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    assert_eq!(b.pair(&["--gate-layers", "copper"]).code, 1);
+    assert_eq!(b.pair(&["--gate-layers", "silk"]).code, 0);
+    assert_eq!(b.pair(&["--fail-on-area", "100"]).code, 0);
+    assert_eq!(b.pair(&["--fail-on-regions", "1"]).code, 1);
+    let waiver = |x: f64| {
+        let text = format!(
+            "[[waiver]]\nlayer = \"top-copper\"\nbox = [{x}, -11, 26, -9]\nreason = \"moved\"\n"
+        );
+        b.write("waivers.toml", &text);
+        b.pair(&["--waivers", "waivers.toml"])
+    };
+    assert_eq!(waiver(19.0).code, 0);
+    assert_eq!(waiver(24.0).code, 1);
+}
+
+#[test]
+fn json_names_the_tool_and_left_out_layers() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write(
+        "new/main.kicad_pcb",
+        &b.read("new/main.kicad_pcb")
+            .replace("\"F.Fab\"))", "\"F.Fab\")) "),
+    );
+    let ran = b.pair(&["--format", "json"]);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(
+        json["native"],
+        serde_json::json!({
+            "read_with": "KiCad 10.0.9",
+            "old": { "left_out": ["F.Fab"] },
+            "new": { "left_out": ["F.Fab"] },
+        })
+    );
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["gate"]["passed"], false);
+    let warnings = json["warnings"].to_string();
+    assert!(
+        warnings.contains("old KiCad: Font 'X' not found"),
+        "{warnings}"
+    );
+}
+
+#[test]
+fn every_output_works() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let ran = b.pair(&["--format", "md", "--html", "report.html", "--svg", "svg"]);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    let line = "Read with KiCad 10.0.9. Layers left out: F.Fab.";
+    assert!(ran.stdout.contains(line), "{ran:?}");
+    let html = b.read("report.html");
+    assert!(html.contains(line) && html.contains("Font 'X' not found") || html.contains("Font &"));
+    assert!(html.contains("new KiCad:"), "{html}");
+    let pictures = fs::read_dir(b.path("svg")).unwrap().count();
+    assert_eq!(pictures, 1);
+}
+
+#[test]
+fn board_against_a_gerber_folder_is_refused() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    for pair in [
+        ["old/main.kicad_pcb", "plots-new"],
+        ["plots-old", "new/main.kicad_pcb"],
+    ] {
+        let ran = b.etchy(&pair);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        assert!(ran.stderr.contains("another KiCad board"), "{ran:?}");
+    }
+    assert_eq!(b.read("log.txt"), "");
+}
+
+#[test]
+fn board_against_a_schematic_is_refused() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write("new/main.kicad_sch", "(kicad_sch)");
+    b.write("new/x.pdf", "%PDF");
+    for other in ["new/main.kicad_sch", "new/x.pdf", "new/none.PcbDoc"] {
+        for pair in [[PAIR[0], other], [other, PAIR[0]]] {
+            let ran = b.etchy(&pair);
+            assert_eq!(ran.code, 2, "{ran:?}");
+            assert!(ran.stderr.contains("another KiCad board"), "{ran:?}");
+        }
+    }
+}
+
+#[test]
+fn unfilled_zone_exits_2_and_names_the_option() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let zone = r#"(zone (net "GND") (layer "B.Cu") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"#;
+    let text = b.read(PAIR[1]);
+    b.write(
+        PAIR[1],
+        &text.replacen("(segment", &format!("{zone} (segment"), 1),
+    );
+    let ran = b.pair(&[]);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    for part in ["GND on B.Cu", "--allow-unfilled-zones", "new"] {
+        assert!(ran.stderr.contains(part), "{ran:?}");
+    }
+    let ran = b.pair(&["--allow-unfilled-zones"]);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(ran.stderr.contains("GND on B.Cu"), "{ran:?}");
+}
+
+#[test]
+fn options_for_other_inputs_are_refused() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let ran = b.etchy(&[
+        "plots-old/gerbers",
+        "plots-new/gerbers",
+        "--allow-unfilled-zones",
+    ]);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(ran.stderr.contains("KiCad boards only"), "{ran:?}");
+    for option in [&["--dpi", "100"][..], &["--out", "x"]] {
+        let ran = b.pair(option);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        assert!(ran.stderr.contains("PDF inputs only"), "{ran:?}");
+    }
+    for args in [
+        &["a", "b", "new/main.kicad_pcb"][..],
+        &[PAIR[0], PAIR[1], "--git"],
+    ] {
+        let ran = b.etchy(args);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        assert!(ran.stderr.contains("git refs"), "{ran:?}");
+    }
+    assert_eq!(b.read("log.txt"), "");
+}
+
+/// No program is run before both boards have been read, and none from their folders.
+#[test]
+fn no_program_of_a_design_is_run() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let mark = b.path("ran.txt");
+    let plan = b.read("bin/kicad-cli.plan");
+    fs::write(
+        b.kicad().with_extension("plan"),
+        format!("{plan}mark {}\n", mark.display()),
+    )
+    .unwrap();
+    let text = b.read(PAIR[1]);
+    b.write(PAIR[1], "(kicad_pcb");
+    assert_eq!(b.pair(&[]).code, 2);
+    assert!(!mark.exists());
+    b.write(PAIR[1], &text);
+    // KiCad's own folder beside the board of one side.
+    b.write("bin/main.kicad_pcb", &text);
+    let ran = b.etchy(&[PAIR[0], "bin/main.kicad_pcb"]);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(ran.stderr.contains("inside the design folder"), "{ran:?}");
+    assert!(!mark.exists());
+    assert_eq!(b.pair(&[]).code, 1);
+    assert!(mark.exists());
+}
+
+/// A folder of Gerbers is read as before, also with a board in it, and with no KiCad.
+#[test]
+fn folder_with_a_board_file_reads_the_gerbers() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let folders = ["plots-old/gerbers", "plots-new/gerbers"];
+    let before = run(b.0.path(), None, &[&folders[..], &["--json"]].concat());
+    assert_eq!(before.code, 1, "{before:?}");
+    b.write("plots-old/gerbers/main.kicad_pcb", &b.read(PAIR[0]));
+    let after = run(b.0.path(), None, &[&folders[..], &["--json"]].concat());
+    assert_eq!(before.stdout, after.stdout);
+    // And a folder that is named like a board.
+    fs::rename(b.path("plots-old/gerbers"), b.path("x.kicad_pcb")).unwrap();
+    let named = run(b.0.path(), None, &["x.kicad_pcb", folders[1], "--json"]);
+    assert_eq!(before.stdout, named.stdout);
+}
+
+/// `snapshots/gerber.json` was written by etchy 0.4.0. A change of the format that is
+/// wanted gets a new file.
+#[test]
+fn gerber_json_is_unchanged() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    for (side, drill) in [("old", 1), ("new", 2)] {
+        let holes = "X20.0Y-20.0\n".repeat(drill);
+        let text = format!("M48\nMETRIC\nT1C0.300\n%\nG90\nT1\n{holes}M30\n");
+        b.write(&format!("plots-{side}/gerbers/board-PTH.drl"), &text);
+    }
+    let folders = ["plots-old/gerbers", "plots-new/gerbers"];
+    let gate = ["--json", "--gate-layers", "copper", "--fail-on-area", "9"];
+    let ran = run(b.0.path(), None, &[&folders[..], &gate].concat());
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots/gerber.json");
+    if let Some(to) = env::var_os("ETCHY_KEEP_SNAPSHOT_INPUT") {
+        fs::rename(b.0.path(), to).unwrap();
+    }
+    let expected = fs::read_to_string(path).unwrap_or_default();
+    let expected = expected.replace("\"0.4.0\"", concat!("\"", env!("CARGO_PKG_VERSION"), "\""));
+    assert_eq!(ran.stdout, expected.replace("\r\n", "\n"), "{ran:?}");
+}

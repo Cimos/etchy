@@ -143,6 +143,11 @@ pub fn plan_board(bytes: &[u8]) -> Result<BoardPlan, ConvertError> {
 
 /// Reads a board, or refuses it if KiCad could read it in another way than etchy.
 pub(crate) fn read_tree(bytes: &[u8]) -> Result<Node, ConvertError> {
+    read_counted(bytes).map(|(root, _)| root)
+}
+
+/// The same, with the number of words and lists in it.
+pub(crate) fn read_counted(bytes: &[u8]) -> Result<(Node, usize), ConvertError> {
     if bytes.starts_with(b"\xef\xbb\xbf") {
         return bad(
             "starts with a byte order mark, which KiCad does not accept; save it as UTF-8 \
@@ -163,7 +168,10 @@ pub(crate) fn read_tree(bytes: &[u8]) -> Result<Node, ConvertError> {
         ..Limits::default()
     };
     match parse_with_limits(bytes, limits) {
-        Ok(board) => Ok(board.root),
+        Ok(board) => {
+            let count = board.node_count();
+            Ok((board.root, count))
+        }
         Err(e) => bad(format!("can't be read: {e}")),
     }
 }
