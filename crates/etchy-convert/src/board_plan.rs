@@ -55,8 +55,10 @@ pub struct BoardPlan {
     pub saved_by: Option<String>,
     /// The diameter in nm of every hole, by the drill file it belongs in.
     pub(crate) holes: BTreeMap<DrillFile, Vec<Option<i64>>>,
-    /// What has to be drawn on each plotted layer.
-    pub(crate) drawn: BTreeMap<String, Vec<Drawn>>,
+    /// What has to be drawn on the plotted layers.
+    pub(crate) drawn: Vec<Drawn>,
+    /// The layers of the board, in the order of [`LayerSet`].
+    pub(crate) all_layers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,13 +77,57 @@ pub(crate) enum DrillFile {
 }
 
 /// An item of the file and points of it, in nm. At least one of the points has to be in
-/// the plot. No points means that there has to be something on the layer.
+/// the plot of each of its layers. No points means that there has to be something there.
+///
+/// It is one entry for all layers: a small file can have very many vias that each go
+/// through all of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Drawn {
     pub what: &'static str,
     pub line: usize,
+    pub layers: LayerSet,
     pub any_of: Vec<Point>,
 }
+
+/// Some of a board's layers: a bit for each, in the order of its table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LayerSet(u128);
+
+impl LayerSet {
+    fn one(at: usize) -> Self {
+        Self(1 << at)
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn has(self, at: usize) -> bool {
+        self.0 >> at & 1 == 1
+    }
+}
+
+/// The most copper layers that KiCad has, and the most layers of all kinds.
+const MAX_COPPER: usize = 32;
+const MAX_LAYERS: usize = 128;
+
+/// Words and brackets in one file. KiCad's largest demo, of 85 MB, has 12 million.
+const MAX_NODES: usize = 16_000_000;
+/// More than this in one board is no design.
+const MAX_ITEMS: usize = 5_000_000;
+const MAX_UNFILLED: usize = 10_000;
 
 pub(crate) type Point = (i64, i64);
 
@@ -112,7 +158,11 @@ pub(crate) fn read_tree(bytes: &[u8]) -> Result<Node, ConvertError> {
              word); open and save it in KiCad first",
         );
     }
-    match parse_with_limits(bytes, Limits::default()) {
+    let limits = Limits {
+        max_node_count: MAX_NODES,
+        ..Limits::default()
+    };
+    match parse_with_limits(bytes, limits) {
         Ok(board) => Ok(board.root),
         Err(e) => bad(format!("can't be read: {e}")),
     }
@@ -135,27 +185,30 @@ pub(crate) fn plan_tree(root: &Node) -> Result<BoardPlan, ConvertError> {
         ));
     }
     let layers = Layers::read(root)?;
+    let to_plot = layers.to_plot();
+    let plotted = to_plot.iter().filter_map(|name| layers.find(name));
     let mut plan = BoardPlan {
-        layers: layers.to_plot(),
+        layers: to_plot.clone(),
+        all_layers: layers.all.clone(),
         format,
         saved_by,
         ..BoardPlan::default()
     };
     let mut reader = Reader {
-        used: BTreeSet::new(),
+        used: LayerSet::default(),
+        plotted: plotted.fold(LayerSet::default(), LayerSet::with),
+        masks: layers.sides(".Mask"),
+        something: LayerSet::default(),
         layers,
         plan: &mut plan,
     };
     for node in root.as_list().unwrap_or_default() {
         reader.item(node, None)?;
     }
-    let used = reader.used;
-    let shown = reader.layers.all.iter();
-    plan.left_out = shown
-        .filter(|name| used.contains(*name) && !plan.layers.contains(name))
-        .cloned()
-        .collect();
-    if !used.contains("Edge.Cuts") {
+    let (used, layers) = (reader.used, reader.layers);
+    plan.left_out = layers.names(used.without(reader.plotted));
+    let outline = layers.find("Edge.Cuts").unwrap_or_default();
+    if used.and(outline).is_empty() {
         plan.notes
             .push("the board has no outline: nothing is drawn on Edge.Cuts".into());
     }
@@ -193,8 +246,13 @@ impl Layers {
         let (Some(table), None) = (tables.next(), tables.next()) else {
             return bad("does not have one table of layers");
         };
+        let rows = table.as_list().unwrap_or_default();
+        // Before anything is made of them.
+        if rows.len() > MAX_LAYERS {
+            return bad(format!("has more than the {MAX_LAYERS} layers KiCad has"));
+        }
         let (mut copper, mut all) = (Vec::new(), Vec::new());
-        for row in table.as_list().unwrap_or_default().iter().skip(1) {
+        for row in rows.iter().skip(1) {
             let row = row.as_list().unwrap_or_default();
             let text = |n: usize| row.get(n).and_then(Node::text);
             let (Some(name), Some(kind)) = (text(1), text(2)) else {
@@ -203,11 +261,15 @@ impl Layers {
             if all.iter().any(|n| n == name) {
                 return bad(format!("has the layer {name} twice"));
             }
-            // KiCad takes a layer for copper by its type and its place in the table, and
-            // not by its name.
-            let is_copper = matches!(kind, "signal" | "power" | "mixed" | "jumper");
-            if is_copper != name.ends_with(".Cu") || (is_copper && all.len() > copper.len()) {
-                return bad(format!("has the layer {name} as {kind}, which can't be"));
+            // KiCad takes the first layers for copper, up to one that is not by its type,
+            // and does not look at the names. Later on the type does not matter.
+            let copper_type = matches!(kind, "signal" | "power" | "mixed" | "jumper");
+            let is_first = all.len() == copper.len();
+            let is_copper = name.ends_with(".Cu");
+            if is_copper != (is_first && copper_type) {
+                return bad(format!(
+                    "has the layer {name} as {kind} in a place where it can't be"
+                ));
             }
             if is_copper {
                 copper.push(name.to_string());
@@ -230,6 +292,12 @@ impl Layers {
         if copper.len() < 2 {
             return bad("has fewer than two copper layers");
         }
+        if copper.len() > MAX_COPPER {
+            return bad(format!(
+                "has {} copper layers, and KiCad has {MAX_COPPER} at most",
+                copper.len()
+            ));
+        }
         Ok(Self { copper, all })
     }
 
@@ -241,32 +309,52 @@ impl Layers {
         [some(&ABOVE), self.copper.clone(), some(&BELOW)].concat()
     }
 
-    /// The layers that a name in the file stands for: itself, or several for `*.Cu`. Of
-    /// a wildcard the board may have only some.
-    fn named(&self, name: &str) -> Result<Vec<String>, ConvertError> {
-        let known = |names: &[String]| -> Vec<String> {
-            let has = names.iter().filter(|n| self.all.contains(n));
-            has.cloned().collect()
-        };
-        let sides = |rest: &str| known(&[format!("F{rest}"), format!("B{rest}")]);
+    fn find(&self, name: &str) -> Option<LayerSet> {
+        let at = self.all.iter().position(|n| n == name)?;
+        Some(LayerSet::one(at))
+    }
+
+    /// The front and back layer of a kind. The board may have only one of them.
+    fn sides(&self, rest: &str) -> LayerSet {
+        let sides = ["F", "B"].map(|side| self.find(&format!("{side}{rest}")));
+        let sides = sides.into_iter().flatten();
+        sides.fold(LayerSet::default(), LayerSet::with)
+    }
+
+    /// The copper is first in the table.
+    fn copper(&self, from: usize, to: usize) -> LayerSet {
+        let layers = (from..=to).map(LayerSet::one);
+        layers.fold(LayerSet::default(), LayerSet::with)
+    }
+
+    fn names(&self, layers: LayerSet) -> Vec<String> {
+        let all = self.all.iter().enumerate();
+        all.filter(|(at, _)| layers.has(*at))
+            .map(|(_, name)| name.clone())
+            .collect()
+    }
+
+    /// The layers that a name in the file stands for: itself, or several for `*.Cu`.
+    fn named(&self, name: &str) -> Result<LayerSet, ConvertError> {
+        let last = self.copper.len() - 1;
         match name {
-            "*.Cu" => return Ok(self.copper.clone()),
-            "*In.Cu" => return Ok(self.copper[1..self.copper.len() - 1].to_vec()),
-            "F&B.Cu" => return Ok(sides(".Cu")),
+            "*.Cu" => return Ok(self.copper(0, last)),
+            "*In.Cu" => return Ok(self.copper(1, last - 1)),
+            "F&B.Cu" => return Ok(self.sides(".Cu")),
             "*.Adhes" | "*.Paste" | "*.Mask" | "*.SilkS" | "*.Fab" | "*.CrtYd" => {
-                return Ok(sides(&name[1..]))
+                return Ok(self.sides(&name[1..]))
             }
             _ => {}
         }
         // KiCad says nothing about an item on a layer that the board does not have, and
         // plots it nowhere.
-        if !self.all.iter().any(|n| n == name) {
-            return bad(format!(
+        match self.find(name) {
+            Some(layer) => Ok(layer),
+            None => bad(format!(
                 "has something on the layer {name}, which is not in its table of layers; \
                  KiCad would leave it out"
-            ));
+            )),
         }
-        Ok(vec![name.to_string()])
     }
 }
 
@@ -347,7 +435,11 @@ fn is_set(node: &Node, name: &str) -> bool {
 struct Reader<'a> {
     layers: Layers,
     /// Every layer with something on it.
-    used: BTreeSet<String>,
+    used: LayerSet,
+    plotted: LayerSet,
+    masks: LayerSet,
+    /// Layers that are known to have something on them.
+    something: LayerSet,
     plan: &'a mut BoardPlan,
 }
 
@@ -406,11 +498,11 @@ impl Reader<'_> {
                 self.mark(node)?;
             }
             Some("image") => {
-                for layer in self.mark(node)? {
-                    if self.plan.layers.contains(&layer) {
-                        self.plan
-                            .notes
-                            .push(format!("KiCad does not plot the picture on {layer}"));
+                let on = self.mark(node)?.and(self.plotted);
+                for layer in self.layers.names(on) {
+                    let note = format!("KiCad does not plot the picture on {layer}");
+                    if !self.plan.notes.contains(&note) {
+                        self.plan.notes.push(note);
                     }
                 }
             }
@@ -420,31 +512,32 @@ impl Reader<'_> {
     }
 
     /// The layers an item is on.
-    fn layers_of(&self, node: &Node) -> Result<Vec<String>, ConvertError> {
-        let mut found = Vec::new();
+    fn layers_of(&self, node: &Node) -> Result<LayerSet, ConvertError> {
+        let mut found = LayerSet::default();
         for list in lists(node, "layer").chain(lists(node, "layers")) {
             let names = list.as_list().unwrap_or_default().iter().skip(1);
             for name in names.filter_map(Node::text) {
                 // `(layer "F.SilkS" knockout)`
                 if name != "knockout" {
-                    found.extend(self.layers.named(name)?);
+                    found = found.with(self.layers.named(name)?);
                 }
             }
         }
-        found.sort();
-        found.dedup();
         Ok(found)
     }
 
-    fn mark(&mut self, node: &Node) -> Result<Vec<String>, ConvertError> {
+    fn all_copper(&self) -> LayerSet {
+        self.layers.copper(0, self.layers.copper.len() - 1)
+    }
+
+    fn mark(&mut self, node: &Node) -> Result<LayerSet, ConvertError> {
         let layers = self.layers_of(node)?;
-        self.used.extend(layers.iter().cloned());
+        self.used = self.used.with(layers);
         Ok(layers)
     }
 
     fn need_copper(&self, node: &Node, what: &str) -> Result<(), ConvertError> {
-        let layers = self.layers_of(node)?;
-        if layers.iter().any(|l| l.ends_with(".Cu")) {
+        if !self.layers_of(node)?.and(self.all_copper()).is_empty() {
             return Ok(());
         }
         bad(format!(
@@ -460,27 +553,49 @@ impl Reader<'_> {
         what: &'static str,
         any_of: Vec<Point>,
     ) -> Result<(), ConvertError> {
-        for layer in self.mark(node)? {
-            self.expect(layer, node, what, any_of.clone());
-        }
-        Ok(())
+        let layers = self.mark(node)?;
+        self.expect(layers, node, what, any_of)
     }
 
-    fn expect(&mut self, layer: String, node: &Node, what: &'static str, any_of: Vec<Point>) {
-        if self.plan.layers.contains(&layer) {
-            // KiCad makes one shape of a whole mask, so nothing keeps its points there.
-            let any_of = if layer.ends_with(".Mask") {
-                vec![]
-            } else {
-                any_of
-            };
-            let line = node.span.start.line;
-            let drawn = self.plan.drawn.entry(layer).or_default();
-            // One item without points says as much as many.
-            if !any_of.is_empty() || !drawn.iter().any(|d| d.any_of.is_empty()) {
-                drawn.push(Drawn { what, line, any_of });
-            }
+    fn expect(
+        &mut self,
+        layers: LayerSet,
+        node: &Node,
+        what: &'static str,
+        any_of: Vec<Point>,
+    ) -> Result<(), ConvertError> {
+        let line = node.span.start.line;
+        let layers = layers.and(self.plotted);
+        // KiCad makes one shape of a whole mask, so nothing keeps its points there.
+        let mut anything = layers.and(self.masks);
+        let mut points = layers.without(self.masks);
+        if any_of.is_empty() {
+            (anything, points) = (layers, LayerSet::default());
         }
+        let drawn = &mut self.plan.drawn;
+        if !points.is_empty() {
+            drawn.push(Drawn {
+                what,
+                line,
+                layers: points,
+                any_of,
+            });
+        }
+        // One item without points says as much as many.
+        let anything = anything.without(self.something);
+        self.something = self.something.with(anything);
+        if !anything.is_empty() {
+            drawn.push(Drawn {
+                what,
+                line,
+                layers: anything,
+                any_of: vec![],
+            });
+        }
+        if drawn.len() > MAX_ITEMS {
+            return bad(format!("has more than {MAX_ITEMS} items"));
+        }
+        Ok(())
     }
 
     fn via(&mut self, node: &Node) -> Result<(), ConvertError> {
@@ -506,21 +621,22 @@ impl Reader<'_> {
         if !["blind", "buried", "micro"].iter().any(|kind| is(kind)) {
             (from, to) = (0, self.layers.copper.len() - 1);
         }
-        let span = self.layers.copper[from..=to].to_vec();
-        self.used.extend(span.iter().cloned());
+        let span = self.layers.copper(from, to);
+        self.used = self.used.with(span);
         // Rings on layers where nothing connects can be left out on purpose.
         let all_rings = !is_set(node, "remove_unused_layers")
             && !is_set(node, "start_end_only")
             && lists(node, "padstack").next().is_none();
         if all_rings {
-            for layer in &span {
-                self.expect(layer.clone(), node, "via", vec![at]);
-            }
+            self.expect(span, node, "via", vec![at])?;
         }
         let drill = lists(node, "drill").next();
         let drill = drill.map(|d| length(d, 1)).transpose()?;
         if drill != Some(0) {
-            let file = DrillFile::Plated(span[0].clone(), span[span.len() - 1].clone());
+            let file = DrillFile::Plated(
+                self.layers.copper[from].clone(),
+                self.layers.copper[to].clone(),
+            );
             self.plan.holes.entry(file).or_default().push(drill);
         }
         for back in lists(node, "backdrill").chain(lists(node, "tertiary_drill")) {
@@ -561,7 +677,12 @@ impl Reader<'_> {
         let words = node.as_list().unwrap_or_default();
         let word = |n: usize| words.get(n).and_then(Node::text).unwrap_or_default();
         let (kind, shape) = (word(2), word(3));
-        let layers = self.mark(node)?;
+        let mut layers = self.mark(node)?;
+        if kind == "thru_hole" {
+            // KiCad gives a plated hole a ring on every layer, also where the file has
+            // `F&B.Cu` for it.
+            layers = layers.with(self.all_copper());
+        }
 
         let own = Place::read(node)?;
         // A pad's angle is from the board and not from its footprint.
@@ -598,15 +719,16 @@ impl Reader<'_> {
             _ => return bad(format!("has a pad of an unknown kind, at line {line}")),
         }
 
+        // An opening can be smaller than its pad, but not all of them are gone.
+        let openings = layers.without(self.all_copper());
+        self.expect(openings, node, "pad", vec![])?;
         let plain = matches!(shape, "circle" | "oval" | "rect" | "roundrect")
             && kind != "np_thru_hole"
             && !is_set(node, "remove_unused_layers")
             && lists(node, "padstack").next().is_none()
             && lists(node, "size").all(|s| length(s, 1).is_ok_and(|n| n > 0));
         if plain {
-            for layer in layers.into_iter().filter(|l| l.ends_with(".Cu")) {
-                self.expect(layer, node, "pad", vec![drawn_at]);
-            }
+            self.expect(layers.and(self.all_copper()), node, "pad", vec![drawn_at])?;
         }
         Ok(())
     }
@@ -616,26 +738,26 @@ impl Reader<'_> {
             return Ok(());
         }
         let layers = self.mark(node)?;
-        let mut filled = BTreeSet::new();
+        let mut filled = LayerSet::default();
         for area in lists(node, "filled_polygon") {
-            let on = match self.layers_of(area)? {
-                on if on.is_empty() => layers.iter().take(1).cloned().collect(),
-                on => on,
-            };
+            // Without a layer it is on the zone's only one.
+            let on = Some(self.layers_of(area)?).filter(|on| !on.is_empty());
+            let on = on.unwrap_or(layers);
             let points = lists(area, "pts").flat_map(|p| p.as_list().unwrap_or_default());
             let points = points.filter(|p| head(p) == Some("xy")).take(20);
             let points = points.map(point).collect::<Result<Vec<_>, _>>()?;
-            if points.is_empty() {
-                continue;
-            }
-            for layer in on {
-                self.expect(layer.clone(), area, "filled area", points.clone());
-                filled.insert(layer);
+            if !points.is_empty() {
+                self.expect(on, area, "filled area", points)?;
+                filled = filled.with(on);
             }
         }
-        let plotted = layers.iter().filter(|l| self.plan.layers.contains(l));
-        let missing: Vec<String> = plotted.filter(|l| !filled.contains(*l)).cloned().collect();
+        let missing = layers.and(self.plotted).without(filled);
         if !missing.is_empty() {
+            if self.plan.unfilled.len() >= MAX_UNFILLED {
+                return bad(format!(
+                    "has more than {MAX_UNFILLED} zones that are not filled"
+                ));
+            }
             let net = value(node, "net_name").or_else(|| {
                 // From KiCad 10 the net itself is the name.
                 value(node, "net").filter(|n| n.parse::<u64>().is_err())
@@ -643,7 +765,7 @@ impl Reader<'_> {
             self.plan.unfilled.push(UnfilledZone {
                 net: net.unwrap_or_default().into(),
                 name: value(node, "name").unwrap_or_default().into(),
-                layers: missing,
+                layers: self.layers.names(missing),
             });
         }
         Ok(())
@@ -935,6 +1057,36 @@ mod tests {
         assert!(plan_board(twice.as_bytes()).is_err());
     }
 
+    /// A small file with every via on every layer must not come to more than the file.
+    #[test]
+    fn a_small_file_can_not_stand_for_a_lot() {
+        let start = std::time::Instant::now();
+        let table = |copper: usize| -> String {
+            let inner = (1..copper - 1).map(|n| format!("({n} \"In{n}.Cu\" signal)"));
+            let inner: String = inner.collect();
+            format!("(0 \"F.Cu\" signal) {inner} (2 \"B.Cu\" signal)")
+        };
+        let vias = "(via (at 1 1) (size 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\"))".repeat(20_000);
+        let read = |copper| plan_board(text("20241229", &table(copper), &vias).as_bytes());
+        for too_many in [34, 128, 129, 20_000] {
+            let e = read(too_many).unwrap_err().to_string();
+            assert!(e.contains("KiCad has"), "{e}");
+        }
+        // One entry for each via, whatever the number of layers.
+        let plan = read(32).unwrap();
+        assert_eq!(plan.drawn.len(), 20_000);
+        assert_eq!((0..32).filter(|n| plan.drawn[0].layers.has(*n)).count(), 32);
+        // The same layers named over and over.
+        let names = "\"*.Cu\" ".repeat(100_000);
+        let zone = format!("(zone (layers {names}) {OUTLINE})").repeat(3);
+        let plan = plan_board(text("20241229", &table(32), &zone).as_bytes()).unwrap();
+        assert_eq!(plan.unfilled.len(), 3);
+        assert!(plan.unfilled.iter().all(|z| z.layers.len() == 32));
+        let zones = "(zone (layers \"*.Cu\"))".repeat(MAX_UNFILLED + 1);
+        assert!(plan_board(text("20241229", &table(32), &zones).as_bytes()).is_err());
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
     /// KiCad says nothing in any of these cases, and the item is in no file.
     #[test]
     fn items_that_kicad_would_drop_are_an_error() {
@@ -971,6 +1123,7 @@ mod tests {
             r#"(0 "F.Cu" signal) (4 "In1.Cu" user) (2 "B.Cu" signal)"#,
             r#"(0 "F.Cu" signal) (1 "F.Mask" user) (2 "B.Cu" signal)"#,
             r#"(0 "F.Cu" signal) (1 "F.Mask" signal) (2 "B.Cu" signal)"#,
+            r#"(0 "F.Cu" signal) (2 "B.Cu" signal) (39 "User.1" signal)"#,
             r#"(0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (1 "F.Mask" user)"#,
         ] {
             assert!(
@@ -978,6 +1131,10 @@ mod tests {
                 "{layers}"
             );
         }
+        // KiCad 9 wrote this for a while, and it means nothing.
+        let odd = format!("{LAYERS} (39 \"User.1\" signal)");
+        let plan = plan_board(text("20241229", &odd, "").as_bytes()).unwrap();
+        assert_eq!(plan.layers.len(), 7);
     }
 
     #[test]

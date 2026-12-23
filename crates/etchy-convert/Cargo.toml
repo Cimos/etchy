@@ -25,6 +25,10 @@ serde_json.workspace = true
 tempfile = "3"
 thiserror.workspace = true
 
+[dev-dependencies]
+# Compares the plots of real boards in the tests.
+etchy-core = { path = "../etchy-core" }
+
 [features]
 # Builds the stand-in for kicad-cli that the tests run. Never shipped.
 test-tools = []
@@ -40,4 +44,8 @@ required-features = ["test-tools"]
 
 [[test]]
 name = "schematic"
+required-features = ["test-tools"]
+
+[[test]]
+name = "board"
 required-features = ["test-tools"]

@@ -19,10 +19,10 @@ use crate::units::complete;
 use crate::variables::Variables;
 use crate::ConvertError;
 
-const EXPORT_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const EXPORT_LIMIT: Duration = Duration::from_secs(120);
 
 /// The versions etchy's tests run.
-const TESTED: [u64; 2] = [9, 10];
+pub(crate) const TESTED: [u64; 2] = [9, 10];
 
 /// The first version with design variants.
 const FIRST_WITH_VARIANTS: u64 = 10;
@@ -193,7 +193,7 @@ pub fn design_files(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
 }
 
 /// The folders that a design's files are in, also where links lead.
-fn folders_of(files: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn folders_of(files: &[PathBuf]) -> Vec<PathBuf> {
     let real = files.iter().filter_map(|f| fs::canonicalize(f).ok());
     let folders = files.iter().cloned().chain(real);
     let folders: BTreeSet<PathBuf> = folders
@@ -263,7 +263,7 @@ pub fn compare_schematics(old: &Schematic, new: &Schematic) -> Result<CircuitRep
 
 /// KiCad starts some messages with the time, as in `12:48:41: Font ...`. Without
 /// it the same design always gives the same report.
-fn without_time(line: &str) -> &str {
+pub(crate) fn without_time(line: &str) -> &str {
     let is_time = |t: &str| t.len() == 8 && t.chars().all(|c| c.is_ascii_digit() || c == ':');
     match line.split_once(": ") {
         Some((time, rest)) if is_time(time) => rest,
@@ -274,7 +274,7 @@ fn without_time(line: &str) -> &str {
 /// Two messages that say nothing about the design: KiCad complains about its own
 /// lock file when two copies start at once, as etchy does, and the font library
 /// about a cache folder it can't write to.
-fn is_about_the_computer(line: &str) -> bool {
+pub(crate) fn is_about_the_computer(line: &str) -> bool {
     line.contains("Invalid lock file '") || line.starts_with("Fontconfig ")
 }
 
@@ -367,14 +367,14 @@ fn way_to(from: &Path, to: &Path) -> String {
     names.join("/")
 }
 
-fn read_up_to(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_up_to(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     fs::File::open(path)?.take(most).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
 /// Text in quotes as KiCad writes it.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

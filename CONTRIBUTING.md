@@ -70,7 +70,7 @@ cargo test  --workspace --features $FEATURES
 `test-tools` builds a stand-in for `kicad-cli` that fails in chosen ways. Tests that
 use it are left out without the feature.
 
-Schematic changes also need a run against real KiCad. This one runs KiCad 9 and 10 in
+Changes to schematics or KiCad boards also need a run against real KiCad. This one runs KiCad 9 and 10 in
 their own container images, as CI does:
 
 ```bash
@@ -79,9 +79,9 @@ scripts/test-real-kicad.sh
 ```
 
 With a KiCad on your computer, `ETCHY_TEST_KICAD=1 cargo test -p etchy-convert --test
-real_kicad` uses that one, and fails if it finds none. `ETCHY_KICAD_CLI` picks the
-program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every schematic in
-it too. The cases are described in
+real_kicad --test real_kicad_boards` uses that one, and fails if it finds none. `ETCHY_KICAD_CLI` picks the
+program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every schematic
+and board in it too. The cases are described in
 [`corpus/native/kicad/schematics/README.md`](corpus/native/kicad/schematics/README.md).
 
 `committed_corpus_matches_ground_truth` skips unless the gitignored golden

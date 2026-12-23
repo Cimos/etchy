@@ -14,6 +14,9 @@ pub enum ConvertError {
     /// Something in the design's own files.
     #[error("{0}")]
     Design(String),
+    /// Zones of a board with no saved copper. The user can choose to go on.
+    #[error("{0}")]
+    UnfilledZones(String),
     /// The tool is missing, does not run, or did not do its work.
     #[error("{0}")]
     Tool(String),

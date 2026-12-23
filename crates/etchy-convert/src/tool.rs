@@ -264,6 +264,34 @@ pub fn run(
     limit: Duration,
     cancel: &Cancel,
 ) -> Result<Output, ConvertError> {
+    run_within(tool, args, limit, cancel, &Bounds::default())
+}
+
+/// More limits on a tool that writes files.
+#[derive(Default)]
+pub(crate) struct Bounds<'a> {
+    /// Variables to set, each to a folder.
+    pub folders: &'a [(&'a str, &'a Path)],
+    /// A folder the tool writes to, and how many bytes it may come to.
+    pub output: Option<(&'a Path, u64)>,
+}
+
+/// How often to look at what the tool has written.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+fn size_of(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.filter_map(|e| Some(e.metadata().ok()?.len())).sum()
+}
+
+/// [`run`] with more limits.
+pub(crate) fn run_within(
+    tool: &Tool,
+    args: &[&OsStr],
+    limit: Duration,
+    cancel: &Cancel,
+    bounds: &Bounds,
+) -> Result<Output, ConvertError> {
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
     }
@@ -272,6 +300,7 @@ pub fn run(
     command
         .args(args)
         .current_dir(folder.path())
+        .envs(bounds.folders.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -300,12 +329,27 @@ pub fn run(
     let stdout = read_in_background(child.stdout().take());
     let stderr = read_in_background(child.stderr().take());
     let mut pause = Duration::from_millis(2);
+    let mut looked = start;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(failed)? {
             break status;
         }
+        let look = looked.elapsed() >= LOOK_EVERY;
+        if look {
+            looked = Instant::now();
+        }
+        let too_much = bounds
+            .output
+            .filter(|(to, most)| look && size_of(to) > *most);
         let stop = if cancel.is_cancelled() {
             ConvertError::Cancelled
+        } else if let Some((_, most)) = too_much {
+            ConvertError::Tool(format!(
+                "{} {} was stopped because it wrote over {} MiB",
+                tool.name,
+                tool.version,
+                most / (1024 * 1024)
+            ))
         } else if start.elapsed() >= limit {
             ConvertError::TimedOut {
                 name: tool.name.clone(),

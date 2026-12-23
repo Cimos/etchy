@@ -17,6 +17,11 @@
 //!   INPUT and its folder in place of FOLDER
 //! - `record FILE`: writes the arguments and the current folder to FILE
 //! - `litter FILE`: writes FILE beside the input, as KiCad does
+//! - `plots FOLDER`: copies the files in FOLDER/gerbers or FOLDER/drill to the folder
+//!   after `--output`, depending on what is asked for
+//! - `plots-if WORD FOLDER`: the same, if the input has WORD in it
+//! - `sparse FILE MIB`: writes an empty file of that size to the folder after `--output`
+//! - `log FILE`: adds the arguments to FILE, on one line
 
 use std::io::Write;
 use std::path::Path;
@@ -97,6 +102,39 @@ fn main() {
                 let text = format!("{}\n{}\n", args.join("\n"), folder.display());
                 fs::write(value, text).expect("record");
             }
+            "plots" | "plots-if" => {
+                let input = fs::read_to_string(args.last().expect("an input")).expect("text");
+                let (word, folder) = match key {
+                    "plots" => ("", value),
+                    _ => value.split_once(' ').expect("a word and a folder"),
+                };
+                if input.contains(word) {
+                    let kind = if args.iter().any(|a| a == "gerbers") {
+                        "gerbers"
+                    } else {
+                        "drill"
+                    };
+                    let folder = Path::new(folder).join(kind);
+                    for entry in fs::read_dir(folder).expect("the plots") {
+                        let entry = entry.expect("a plot");
+                        fs::copy(entry.path(), output(&args).join(entry.file_name()))
+                            .expect("copy a plot");
+                    }
+                }
+            }
+            "sparse" => {
+                let (name, size) = value.split_once(' ').expect("a name and a size");
+                let file = fs::File::create(output(&args).join(name)).expect("the file");
+                let size: u64 = size.parse().expect("a size");
+                file.set_len(size * 1024 * 1024).expect("the size");
+            }
+            "log" => {
+                let file = fs::OpenOptions::new().create(true).append(true).open(value);
+                let line = format!("{}\n", args.join(" "));
+                file.expect("the log")
+                    .write_all(line.as_bytes())
+                    .expect("log");
+            }
             "litter" => {
                 let input = Path::new(args.last().expect("an input"));
                 fs::write(input.with_file_name(value), "x").expect("litter");
@@ -113,6 +151,11 @@ fn main() {
             other => panic!("unknown step {other}"),
         }
     }
+}
+
+fn output(args: &[String]) -> &Path {
+    let at = args.iter().position(|a| a == "--output");
+    Path::new(&args[at.expect("--output is given") + 1])
 }
 
 fn save(from: &Path, to: &Path, links: &mut String) {

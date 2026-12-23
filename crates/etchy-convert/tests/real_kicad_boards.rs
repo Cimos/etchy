@@ -1,0 +1,825 @@
+//! Boards with a real KiCad 9 or 10, as in `real_kicad.rs`: these run when
+//! `ETCHY_TEST_KICAD` is set. `ETCHY_BOARDS` names the folder `corpus/native/kicad`
+//! when the tests run on another computer, and `ETCHY_KICAD_DEMOS` KiCad's demos.
+
+mod own_plot;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{env, fs};
+
+use etchy_convert::{
+    find_kicad, load_board, match_drills, run, BoardOptions, Cancel, FindOptions, NativeBoard, Tool,
+};
+use etchy_core::{board_from_bytes, compare_detailed, Board, BoardDiff, LayerStatus};
+
+fn kicad() -> Option<Tool> {
+    env::var_os("ETCHY_TEST_KICAD")?;
+    let tool = find_kicad(&FindOptions::default()).expect("ETCHY_TEST_KICAD needs a KiCad");
+    eprintln!("using KiCad {} from {}", tool.version, tool.path.display());
+    Some(tool)
+}
+
+fn is_ten(tool: &Tool) -> bool {
+    !tool.version.starts_with("9.")
+}
+
+fn corpus(name: &str) -> PathBuf {
+    let here = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/native/kicad");
+    env::var_os("ETCHY_BOARDS")
+        .map_or(here.into(), PathBuf::from)
+        .join(name)
+}
+
+fn mad(side: &str) -> PathBuf {
+    corpus(&format!("mad_rp2040/{side}/Mad_RP2040.kicad_pcb"))
+}
+
+fn fixture(name: &str) -> PathBuf {
+    corpus(&format!("fixtures/kicad7/{name}.kicad_pcb"))
+}
+
+fn load(path: &Path, tool: &Tool) -> Result<NativeBoard, String> {
+    let options = BoardOptions::default();
+    load_board(path, tool, &options, &Cancel::default()).map_err(|e| e.to_string())
+}
+
+fn compare(old: &NativeBoard, new: &NativeBoard) -> BoardDiff {
+    let copy = |b: &NativeBoard| NativeBoard {
+        files: b.files.clone(),
+        label: b.label.clone(),
+        read_with: b.read_with.clone(),
+        sources: vec![],
+        folders: vec![],
+        left_out: vec![],
+        warnings: vec![],
+    };
+    let (mut old, mut new) = (copy(old), copy(new));
+    match_drills(&mut old, &mut new);
+    let board = |b: NativeBoard| {
+        let (board, _, mut warnings) = board_from_bytes(b.files).unwrap();
+        // KiCad always plots the mask as its openings.
+        warnings.retain(|w| !(w.contains("_Mask.") && w.contains("negative-polarity")));
+        assert_eq!(warnings, [""; 0]);
+        board
+    };
+    compare_detailed(&board(old), &board(new)).unwrap()
+}
+
+/// The names of the changed layers, in order.
+fn changed(diff: &BoardDiff) -> Vec<String> {
+    let layers = diff.report.layers.iter();
+    layers
+        .filter(|l| l.status != LayerStatus::Unchanged)
+        .map(|l| l.name())
+        .collect()
+}
+
+/// A folder with a board file `x.kicad_pcb` in it.
+fn folder_with(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("x.kicad_pcb");
+    fs::write(&path, text).unwrap();
+    (folder, path)
+}
+
+fn load_text(text: &str, tool: &Tool) -> Result<NativeBoard, String> {
+    let (_folder, path) = folder_with(text);
+    load(&path, tool)
+}
+
+fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+fn copy_of(source: &Path) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    for (path, bytes) in contents(source) {
+        let copy = folder.path().join(path.strip_prefix(source).unwrap());
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::write(copy, bytes).unwrap();
+    }
+    folder
+}
+
+/// Runs KiCad on a design itself, without any of etchy's checks.
+fn raw(tool: &Tool, input: &Path, out: &Path, args: &[&str]) -> bool {
+    let mut args: Vec<&OsStr> = ["pcb", "export"]
+        .iter()
+        .chain(args)
+        .map(OsStr::new)
+        .collect();
+    args.extend([OsStr::new("--output"), out.as_os_str(), input.as_os_str()]);
+    let limit = Duration::from_secs(120);
+    run(tool, &args, limit, &Cancel::default()).unwrap().ok
+}
+
+#[test]
+fn mad_rp2040_boards() {
+    let Some(tool) = kicad() else { return };
+    let before = contents(&corpus("mad_rp2040"));
+    let (old, new) = (
+        load(&mad("old"), &tool).unwrap(),
+        load(&mad("new"), &tool).unwrap(),
+    );
+    assert_eq!(old.warnings, [""; 0]);
+    let diff = compare(&old, &new);
+    assert_eq!(diff.report.layers.len(), 13);
+    assert_eq!(changed(&diff).len(), 10, "{:?}", changed(&diff));
+    let counts = |kind: &str, size: f64| {
+        let mut layers = diff.report.layers.iter().filter(|l| l.kind == kind);
+        let table = layers.next().unwrap().drill_table.as_ref().unwrap();
+        let mut rows = table.rows.iter();
+        let row = rows.find(|r| (r.diameter_mm - size).abs() < 1e-6).unwrap();
+        (row.counts.old_holes, row.counts.new_holes)
+    };
+    assert_eq!(counts("drill-pth", 0.25), (208, 222));
+    assert_eq!(counts("drill-npth", 2.2), (6, 0));
+    assert_eq!(counts("drill-npth", 3.2), (0, 6));
+    assert!(contents(&corpus("mad_rp2040")) == before);
+}
+
+#[test]
+fn board_against_itself_is_clean() {
+    let Some(tool) = kicad() else { return };
+    let (old, new) = (
+        load(&mad("old"), &tool).unwrap(),
+        load(&mad("old"), &tool).unwrap(),
+    );
+    assert_eq!(changed(&compare(&old, &new)), [""; 0]);
+}
+
+/// The size of each hole and where it is, in mm: once, or twice for a slot.
+fn holes(drill: &[u8]) -> Vec<(f64, Vec<f64>)> {
+    let text = std::str::from_utf8(drill).unwrap();
+    let mut sizes = BTreeMap::new();
+    let mut size = 0.0;
+    let mut found = Vec::new();
+    for line in text.lines() {
+        if let Some((tool, size)) = line.split_once('C').filter(|_| line.starts_with('T')) {
+            sizes.insert(tool, size.parse::<f64>().unwrap());
+        } else if line.starts_with('T') {
+            size = sizes[line];
+        } else if line.starts_with('X') {
+            let numbers = line.replace("G85", "X").replace('Y', "X");
+            let numbers = numbers.split('X').skip(1).filter(|n| !n.is_empty());
+            found.push((size, numbers.map(|n| n.parse().unwrap()).collect()));
+        }
+    }
+    found
+}
+
+/// KiCad writes the place of a hole with three digits, and cuts the rest off.
+fn same_holes(ours: &[(f64, Vec<f64>)], theirs: &[(f64, Vec<f64>)]) -> Result<(), String> {
+    let mut left = theirs.to_vec();
+    for (size, place) in ours {
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.0011);
+        let turned: Vec<f64> = place
+            .iter()
+            .copied()
+            .cycle()
+            .skip(2)
+            .take(place.len())
+            .collect();
+        let is_it = |(s, p): &(f64, Vec<f64>)| {
+            s == size && p.len() == place.len() && (near(place, p) || near(&turned, p))
+        };
+        let Some(at) = left.iter().position(is_it) else {
+            return Err(format!("no hole of {size} mm at {place:?}"));
+        };
+        left.remove(at);
+    }
+    match left.first() {
+        Some(more) => Err(format!("a hole too many: {more:?}")),
+        None => Ok(()),
+    }
+}
+
+/// Every drawn item of a board, plotted by the test itself from the file, against what
+/// KiCad plotted: pads, tracks, vias and filled areas on each copper layer, and all holes.
+#[test]
+fn copper_is_where_the_file_says() {
+    let Some(tool) = kicad() else { return };
+    for side in ["old", "new"] {
+        let theirs = load(&mad(side), &tool).unwrap();
+        let ours = own_plot::plot(&fs::read(mad(side)).unwrap());
+        let mut compared = 0;
+        for (name, own) in ours {
+            let (_, kicads) = theirs.files.iter().find(|(n, _)| *n == name).unwrap();
+            compared += 1;
+            if name.ends_with(".drl") {
+                same_holes(&holes(&own), &holes(kicads)).unwrap();
+                continue;
+            }
+            let board = |bytes: &[u8]| {
+                let files = [(name.clone(), bytes.to_vec())];
+                board_from_bytes(files).unwrap().0
+            };
+            let diff = compare_detailed(&board(&own), &board(kicads)).unwrap();
+            let layer = &diff.report.layers[0];
+            let off = layer.added_area_mm2 + layer.removed_area_mm2;
+            let count = layer.regions.len();
+            eprintln!("{side} {name}: {off:.6} mm2 in {count} regions");
+            // KiCad draws the round ends of the solder jumpers with corners, up to 5
+            // microns inside of the curve. Nothing larger may differ.
+            for region in &layer.regions {
+                let [left, top, right, bottom] = region.bbox_nm;
+                let size = (right - left).min(bottom - top);
+                assert!(
+                    region.area_mm2 < 0.001 && size < 100_000,
+                    "{name}: {region:?}"
+                );
+            }
+            assert!(off < 0.05, "{side} {name}: {off} mm2");
+        }
+        assert_eq!(compared, 6);
+    }
+}
+
+fn once(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "{from}");
+    text.replacen(from, to, 1)
+}
+
+/// The items that start with `start` and have `with` in them, by their lines.
+fn items<'a>(text: &'a str, start: &'a str, with: &'a str) -> impl Iterator<Item = &'a str> {
+    let indent: String = start.chars().take_while(|c| *c == '\t').collect();
+    let starts = text.match_indices(start).filter(move |(at, _)| {
+        text[..*at].ends_with('\n') && text[at + start.len()..].starts_with('\n')
+    });
+    let all = starts.map(move |(at, _)| {
+        let end = text[at..].find(&format!("\n{indent})\n")).unwrap();
+        &text[at..at + end + indent.len() + 2]
+    });
+    all.filter(move |item| item.contains(with))
+}
+
+fn item<'a>(text: &'a str, start: &'a str, with: &'a str) -> &'a str {
+    let found = items(text, start, with).next();
+    found.unwrap_or_else(|| panic!("no {start} with {with}"))
+}
+
+fn own_board(text: &str) -> Board {
+    let files = own_plot::plot(text.as_bytes());
+    board_from_bytes(files).unwrap().0
+}
+
+/// The copper layers and drill files that differ when the test plots both by itself.
+fn changed_by_own_plot(old: &Board, new: &str) -> BTreeSet<String> {
+    let diff = compare_detailed(old, &own_board(new)).unwrap();
+    changed(&diff).into_iter().collect()
+}
+
+/// `x` of `(name x y)` in an item, moved.
+fn moved(item: &str, name: &str, by: f64) -> String {
+    let at = item.find(&format!("({name} ")).unwrap() + name.len() + 2;
+    let end = at + item[at..].find([' ', ')']).unwrap();
+    let x: f64 = item[at..end].parse().unwrap();
+    format!("{}{:.6}{}", &item[..at], x + by, &item[end..])
+}
+
+/// One edit at a time to a real board. Each has to be listed on the layers it is on, and
+/// no other layer may change.
+#[test]
+fn single_edits_are_listed_on_their_layers() {
+    let Some(tool) = kicad() else { return };
+    let text = fs::read_to_string(mad("old")).unwrap();
+    let before = load(&mad("old"), &tool).unwrap();
+    let own = own_board(&text);
+    let mut edits: Vec<(&str, String, Vec<&str>)> = Vec::new();
+    for (layer, name) in [
+        ("F.Cu", "top-copper"),
+        ("In1.Cu", "inner-copper1"),
+        ("In2.Cu", "inner-copper2"),
+        ("B.Cu", "bottom-copper"),
+    ] {
+        let layer = format!("(layer \"{layer}\")");
+        // Most tracks to the ground are under the filled area of the same net.
+        let mut tracks = items(&text, "\t(segment", &layer);
+        let track = tracks.find(|track| {
+            ["", &moved(track, "start", 0.05)].iter().all(|new| {
+                let changed = changed_by_own_plot(&own, &once(&text, track, new));
+                changed == [name.to_string()].into()
+            })
+        });
+        let track = track.unwrap();
+        let there = moved(track, "start", 0.05);
+        edits.push(("a track moved", once(&text, track, &there), vec![name]));
+        edits.push(("a track removed", once(&text, track, ""), vec![name]));
+        let wider = once(track, "(width 0.", "(width 0.9");
+        edits.push(("a track wider", once(&text, track, &wider), vec![name]));
+    }
+    // A via is on every layer, but its ring can be under a filled area.
+    let copper = [
+        "top-copper",
+        "inner-copper1",
+        "inner-copper2",
+        "bottom-copper",
+    ];
+    for via in items(&text, "\t(via", "(drill 0.25)").step_by(50) {
+        let without = once(&text, via, "");
+        let changed = changed_by_own_plot(&own, &without);
+        assert!(changed.contains("drill-pth"));
+        let all = copper.iter().chain(&["drill-pth"]);
+        let expected = all.filter(|name| changed.contains(**name)).copied();
+        edits.push(("a via removed", without, expected.collect()));
+        let drill = once(via, "(drill 0.25)", "(drill 0.21)");
+        let drill = once(&text, via, &drill);
+        edits.push(("a via's hole", drill, vec!["drill-pth"]));
+    }
+
+    let pad = item(&text, "\t\t(pad \"1\" smd roundrect", "\"F.Paste\"");
+    let size = moved(pad, "size", 0.1);
+    edits.push((
+        "a pad larger",
+        once(&text, pad, &size),
+        vec!["top-copper", "top-mask", "top-paste"],
+    ));
+    let pad = item(&text, "\t\t(pad \"\" np_thru_hole circle", "(drill 2.2)");
+    let hole = once(pad, "(drill 2.2)", "(drill 2.1)");
+    let hole = once(&hole, "(size 2.2 2.2)", "(size 2.1 2.1)");
+    edits.push((
+        "a mounting hole",
+        once(&text, pad, &hole),
+        vec!["drill-npth", "top-mask", "bottom-mask"],
+    ));
+
+    let silk = item(&text, "\t(gr_text \"TX\"", "F.SilkS");
+    edits.push((
+        "text moved",
+        once(&text, silk, &moved(silk, "at", 0.2)),
+        vec!["top-silk"],
+    ));
+    edits.push((
+        "text changed",
+        once(&text, "(gr_text \"HAND\"", "(gr_text \"HAMD\""),
+        vec!["bottom-silk"],
+    ));
+    let outline = item(&text, "\t(gr_line", "\"Edge.Cuts\"");
+    edits.push((
+        "the outline",
+        once(&text, outline, &moved(outline, "start", 0.1)),
+        vec!["outline"],
+    ));
+    let fill = item(&text, "\t\t(filled_polygon", "(layer \"In1.Cu\")");
+    let point = moved(fill, "xy", 0.3);
+    edits.push((
+        "a filled area",
+        once(&text, fill, &point),
+        vec!["inner-copper1"],
+    ));
+    // The outline of a zone alone draws nothing until it is filled again.
+    let mask = once(
+        &text,
+        "(pad_to_mask_clearance 0.00127)",
+        "(pad_to_mask_clearance 0.05)",
+    );
+    edits.push(("the mask's size", mask, vec!["top-mask", "bottom-mask"]));
+    let paste = once(
+        &text,
+        "(pad_to_paste_clearance_ratio -0.08)",
+        "(pad_to_paste_clearance_ratio -0.1)",
+    );
+    edits.push(("the paste's size", paste, vec!["top-paste", "bottom-paste"]));
+    let fab = item(&text, "\t\t(fp_line", "\"F.Fab\"");
+    edits.push((
+        "a line on a layer that is left out",
+        once(&text, fab, &moved(fab, "start", 1.0)),
+        vec![],
+    ));
+
+    assert!(edits.len() >= 15, "{}", edits.len());
+    let mut wrong = Vec::new();
+    for (what, edited, expected) in edits {
+        assert_ne!(edited, text, "{what}");
+        let new = load_text(&edited, &tool).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let got = changed(&compare(&before, &new));
+        let got: BTreeSet<&str> = got.iter().map(String::as_str).collect();
+        if got != expected.iter().copied().collect() {
+            wrong.push(format!("{what}: {got:?}, not {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A track under a filled area of its own net. Without it the board is made the same, so
+/// nothing is listed. docs/TRUST.md says so.
+#[test]
+fn a_track_under_a_fill_makes_no_difference() {
+    let Some(tool) = kicad() else { return };
+    let text = fs::read_to_string(mad("old")).unwrap();
+    let own = own_board(&text);
+    let tracks = items(&text, "\t(segment", "(layer \"F.Cu\")");
+    let hidden = tracks.map(|track| once(&text, track, ""));
+    let hidden = hidden
+        .take(40)
+        .find(|new| changed_by_own_plot(&own, new).is_empty());
+    let new = load_text(&hidden.unwrap(), &tool).unwrap();
+    assert_eq!(
+        changed(&compare(&load(&mad("old"), &tool).unwrap(), &new)),
+        [""; 0]
+    );
+}
+
+#[test]
+fn via_spans_keep_their_layers() {
+    let Some(tool) = kicad() else { return };
+    let text = fs::read_to_string(fixture("via_spans")).unwrap();
+    let old = load_text(&text, &tool).unwrap();
+    let drills = |b: &NativeBoard| -> Vec<String> {
+        let names = b.files.iter().map(|(name, _)| name.clone());
+        names.filter(|n| n.ends_with(".drl")).collect()
+    };
+    assert_eq!(
+        drills(&old),
+        [
+            "board-NPTH.drl",
+            "board-PTH.drl",
+            "board-PTH-front-in1.drl",
+            "board-PTH-in1-in2.drl"
+        ]
+    );
+    // The same holes at the same places, one layer further down.
+    let via = r#"(layers "F.Cu" "In1.Cu")"#;
+    let new = load_text(&once(&text, via, r#"(layers "F.Cu" "In2.Cu")"#), &tool).unwrap();
+    let diff = compare(&old, &new);
+    let drills: Vec<(&str, bool)> = diff
+        .report
+        .layers
+        .iter()
+        .filter(|l| l.kind.starts_with("drill"))
+        .map(|l| {
+            assert_eq!(l.label_old, l.label_new);
+            let name = l.label_old.as_deref().unwrap();
+            (name, l.status != LayerStatus::Unchanged)
+        })
+        .collect();
+    let drills: BTreeMap<&str, bool> = drills.into_iter().collect();
+    assert_eq!(
+        drills,
+        [
+            ("board-NPTH.drl", false),
+            ("board-PTH.drl", false),
+            ("board-PTH-front-in1.drl", true),
+            ("board-PTH-front-in2.drl", true),
+            ("board-PTH-in1-in2.drl", false),
+        ]
+        .into()
+    );
+}
+
+#[test]
+fn different_layer_counts() {
+    let Some(tool) = kicad() else { return };
+    let four = fs::read_to_string(fixture("via_spans")).unwrap();
+    // An outline shows that the two are the same board.
+    let outline = "(gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) \
+        (fill none) (layer \"Edge.Cuts\"))\n  (via (at";
+    let four = once(&four, "(via (at", outline);
+    let vias: Vec<&str> = four.lines().filter(|l| l.contains("(via blind")).collect();
+    let mut two = once(&four, "    (2 \"In1.Cu\" power)\n", "");
+    two = once(&two, "    (4 \"In2.Cu\" power)\n", "");
+    for via in vias {
+        two = once(&two, via, "");
+    }
+    let (four, two) = (
+        load_text(&four, &tool).unwrap(),
+        load_text(&two, &tool).unwrap(),
+    );
+    for (old, new, status) in [
+        (&two, &four, LayerStatus::AddedLayer),
+        (&four, &two, LayerStatus::RemovedLayer),
+    ] {
+        let diff = compare(old, new);
+        for layer in &diff.report.layers {
+            let expected = match layer.kind {
+                "inner-copper" => status,
+                "top-copper" => LayerStatus::Changed,
+                "drill-pth" if layer.label_old.as_deref() != Some("board-PTH.drl") => {
+                    LayerStatus::Changed
+                }
+                _ => LayerStatus::Unchanged,
+            };
+            assert_eq!(layer.status, expected, "{}", layer.name());
+        }
+    }
+}
+
+#[test]
+fn every_fixture_plots() {
+    let Some(tool) = kicad() else { return };
+    let mut read = 0;
+    for entry in fs::read_dir(corpus("fixtures/kicad7")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let board = load(&path, &tool);
+        if name == "unfilled_zone" {
+            let e = board.unwrap_err();
+            assert!(e.contains("GND on F.Cu"), "{e}");
+            // KiCad says nothing of it.
+            let folder = tempfile::tempdir().unwrap();
+            assert!(raw(
+                &tool,
+                &path,
+                folder.path(),
+                &["gerbers", "--layers", "F.Cu"]
+            ));
+            let plot = contents(folder.path());
+            assert!(plot.values().all(|p| !p.windows(3).any(|w| w == b"G36")));
+            continue;
+        }
+        let board = board.unwrap();
+        same_as_the_design(&path, &tool, &board).unwrap();
+        board_from_bytes(board.files).unwrap();
+        read += 1;
+    }
+    assert_eq!(read, 7);
+}
+
+/// What etchy adds to one side only must read as no holes at all.
+#[test]
+fn an_empty_drill_file_is_like_kicads() {
+    let Some(tool) = kicad() else { return };
+    let board = load(&fixture("track_arc"), &tool).unwrap();
+    let mut other = load(&fixture("via_spans"), &tool).unwrap();
+    let mut board = board;
+    match_drills(&mut board, &mut other);
+    let empty = |name: &str| {
+        let (_, bytes) = board.files.iter().find(|(n, _)| n == name).unwrap();
+        String::from_utf8(bytes.clone()).unwrap()
+    };
+    let theirs = empty("board-NPTH.drl");
+    let theirs: Vec<&str> = theirs.lines().filter(|l| !l.starts_with(';')).collect();
+    let ours = empty("board-PTH-front-in1.drl");
+    assert_eq!(theirs, ours.lines().collect::<Vec<_>>());
+}
+
+/// A board with text that KiCad fills in, under a name and with a project.
+struct Texts {
+    folder: tempfile::TempDir,
+}
+
+impl Texts {
+    fn new(text: &str) -> Self {
+        let new = Self {
+            folder: tempfile::tempdir().unwrap(),
+        };
+        new.write("board-v1.kicad_pcb", &Self::board(text));
+        new.write(
+            "board-v1.kicad_pro",
+            r#"{ "meta": { "version": 3 }, "text_variables": { "REV": "A", "DEEP": "x${REV}" } }"#,
+        );
+        new
+    }
+
+    fn board(text: &str) -> String {
+        format!(
+            r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+            (general (thickness 1.6)) (paper "A4") (title_block (rev "T1"))
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user "Legend") (25 "Edge.Cuts" user))
+            (setup (pad_to_mask_clearance 0)) (net 0 "")
+            (gr_rect (start 0 0) (end 90 20) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+            (footprint "a:b" (layer "F.Cu") (at 5 5) (property "Reference" "U1" (at 0 0) (layer "F.SilkS")
+                (effects (font (size 1 1) (thickness 0.1))))
+              (property "Value" "V1" (at 0 2) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.1)))))
+            (gr_text "{text}" (at 40 10) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.1)))))"#
+        )
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.folder.path().join(name), text).unwrap();
+    }
+
+    fn load(&self, tool: &Tool) -> NativeBoard {
+        load(&self.folder.path().join("board-v1.kicad_pcb"), tool).unwrap()
+    }
+}
+
+/// Text that KiCad fills in has to show a change of what it stands for, and must not
+/// change by itself.
+#[test]
+fn text_variables_are_compared_as_plotted() {
+    let Some(tool) = kicad() else { return };
+    let silk = |b: &NativeBoard| {
+        let (_, bytes) = b.files.iter().find(|(n, _)| n.contains("Silk")).unwrap();
+        drawing(bytes)
+    };
+    let plain = |text: &str| silk(&Texts::new(text).load(&tool));
+    // Each is drawn as what it stands for.
+    let mut cases = vec![
+        ("${REV}", "A"),
+        ("${REVISION}", "T1"),
+        ("${FILENAME}", "board-v1.kicad_pcb"),
+        ("${PROJECTNAME}", "board-v1"),
+        ("${FILEPATH}", "FILEPATH"),
+        ("${CURRENT_DATE}", "CURRENT_DATE"),
+        ("${NOT_THERE}", "${NOT_THERE}"),
+    ];
+    if is_ten(&tool) {
+        cases.extend([
+            // KiCad 9 draws what is in the variable as it is written.
+            ("${DEEP}", "xA"),
+            ("${U1:VALUE}", "V1"),
+            ("@{1+1}", "2"),
+            ("${CURRENT_TIME_HH_MM_SS}", "CURRENT_TIME_HH_MM_SS"),
+            ("${VCSHASH}", "VCSHASH"),
+        ]);
+    }
+    for (text, stands_for) in cases {
+        let drawn = plain(text);
+        assert_eq!(drawn, plain(stands_for), "{text}");
+        assert_ne!(drawn, plain("other"), "{text}");
+    }
+    if is_ten(&tool) {
+        for text in ["@{now()}", "@{random()}", "@{vcsidentifier()}"] {
+            let board = Texts::new(text);
+            assert_eq!(silk(&board.load(&tool)), silk(&board.load(&tool)));
+            assert!(board.load(&tool).warnings[0].contains(text));
+        }
+    }
+
+    // And a change of the project alone shows.
+    let (old, new) = (Texts::new("${REV}"), Texts::new("${REV}"));
+    new.write(
+        "board-v1.kicad_pro",
+        r#"{ "text_variables": { "REV": "B", "DEEP": "x${REV}" } }"#,
+    );
+    let diff = compare(&old.load(&tool), &new.load(&tool));
+    assert_eq!(changed(&diff), ["top-silk"]);
+}
+
+/// From KiCad 10 design rules can set the size of openings in the mask.
+#[test]
+fn design_rules_are_read() {
+    let Some(tool) = kicad().filter(is_ten) else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("x.kicad_pcb");
+    fs::copy(mad("old"), &path).unwrap();
+    let old = load(&path, &tool).unwrap();
+    let rule = "(version 1)\n(rule m (constraint solder_mask_expansion (opt 0.2mm)))\n";
+    fs::write(path.with_extension("kicad_dru"), rule).unwrap();
+    let new = load(&path, &tool).unwrap();
+    assert_eq!(new.sources.len(), 2);
+    let changed = changed(&compare(&old, &new));
+    assert_eq!(changed, ["top-mask", "bottom-mask"]);
+}
+
+/// A board made to lead KiCad to other files. KiCad has to plot what it would without all
+/// that, and nothing may appear outside. What it opens was looked at with strace.
+#[test]
+fn a_board_can_not_lead_kicad_elsewhere() {
+    let Some(tool) = kicad() else { return };
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    fs::create_dir_all(at("design")).unwrap();
+    fs::create_dir_all(at("evil")).unwrap();
+    let evil = at("evil").display().to_string().replace('\\', "/");
+    let text = fs::read_to_string(mad("old")).unwrap();
+    let clean = load(&mad("old"), &tool).unwrap();
+    let mut hostile = once(
+        &text,
+        "(outputdirectory \"",
+        &format!("(outputdirectory \"{evil}/"),
+    );
+    hostile = once(
+        &hostile,
+        "(0 \"F.Cu\" signal)",
+        &format!("(0 \"F.Cu\" signal \"{evil}/layer\")"),
+    );
+    hostile = once(
+        &hostile,
+        "(9 \"F.Adhes\" user \"F.Adhesive\")",
+        "(9 \"F.Adhes\" user \"../../x\")",
+    );
+    let more = format!(
+        "\t(image (at 150 50) (layer \"F.SilkS\") (scale 1) (data \"{evil}/x.png\"))\n\
+         \t(embedded_files (file (name \"x.kicad_wks\") (type worksheet) (data |AAAA|) \
+         (checksum \"/../../{evil}/hash\")))\n)\n"
+    );
+    let end = hostile.trim_end().len() - 1;
+    hostile.replace_range(end.., &more);
+    hostile = hostile.replace("(model \"", &format!("(model \"{evil}/"));
+    fs::write(at("design/x.kicad_pcb"), hostile).unwrap();
+    let project = serde_json::json!({
+        "pcbnew": { "page_layout_descr_file": format!("{evil}/x.kicad_wks"),
+            "last_paths": { "plot": evil.clone() } },
+        "schematic": { "page_layout_descr_file": format!("{evil}/x.kicad_wks") },
+        "cvpcb": { "equivalence_files": [format!("{evil}/x.equ")] },
+        "text_variables": { "KIPRJMOD": evil.clone(), "KICAD9_3DMODEL_DIR": evil.clone() },
+    });
+    fs::write(at("design/x.kicad_pro"), project.to_string()).unwrap();
+    let table = format!("(fp_lib_table (lib (name x)(type KiCad)(uri {evil}/x.pretty)))");
+    fs::write(at("design/fp-lib-table"), table).unwrap();
+    let before = contents(folder.path());
+    let got = load(&at("design/x.kicad_pcb"), &tool).unwrap();
+    assert!(contents(folder.path()) == before);
+    for ((name, a), (_, b)) in got.files.iter().zip(&clean.files) {
+        assert_eq!(drawing(a), drawing(b), "{name}");
+    }
+    assert!(got
+        .warnings
+        .iter()
+        .any(|w| w.contains("picture on F.SilkS")));
+}
+
+#[test]
+fn every_demo_board_is_read_whole() {
+    let Some(tool) = kicad() else { return };
+    let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    let options = BoardOptions {
+        allow_unfilled_zones: true,
+    };
+    for path in contents(Path::new(&demos)).into_keys() {
+        if path.extension() != Some(OsStr::new("kicad_pcb")) {
+            continue;
+        }
+        let start = std::time::Instant::now();
+        match load_board(&path, &tool, &options, &Cancel::default()) {
+            Ok(b) => {
+                eprintln!(
+                    "{}: {} files, {:?}, left out {:?}, {:#?}",
+                    path.display(),
+                    b.files.len(),
+                    start.elapsed(),
+                    b.left_out,
+                    b.warnings
+                );
+                if let Err(e) = same_as_the_design(&path, &tool, &b) {
+                    wrong.push(format!("{}: {e}", path.display()));
+                }
+            }
+            // The older KiCad can't read all of them.
+            Err(e) if e.to_string().contains("needs KiCad 10") => eprintln!("{e}"),
+            Err(e) => wrong.push(e.to_string()),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Without the lines that have the date or a name made from that of the file.
+fn drawing(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let lines = text.lines().map(str::trim);
+    let made = |l: &str| l.contains(" date 20") || l.contains("CreationDate");
+    let lines = lines.filter(|l| !made(l) && !l.starts_with("%TF.ProjectId"));
+    lines.map(String::from).collect()
+}
+
+/// Has KiCad plot the design itself, with all that is in it and beside it, and compares
+/// that with what it made of etchy's copy.
+fn same_as_the_design(path: &Path, tool: &Tool, board: &NativeBoard) -> Result<(), String> {
+    let folder = copy_of(path.parent().unwrap());
+    let input = folder.path().join(path.file_name().unwrap());
+    let out = folder.path().join("etchy-out");
+    let layers = "F.SilkS,F.Paste,F.Mask,*.Cu,B.Mask,B.Paste,B.SilkS,Edge.Cuts";
+    for args in [
+        &["gerbers", "--layers", layers][..],
+        &["drill", "--excellon-separate-th"][..],
+    ] {
+        let mut args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        args.splice(0..0, ["pcb", "export"].map(OsStr::new));
+        args.extend([OsStr::new("--output"), out.as_os_str(), input.as_os_str()]);
+        let limit = Duration::from_secs(120);
+        assert!(run(tool, &args, limit, &Cancel::default()).unwrap().ok);
+    }
+    let theirs: BTreeSet<Vec<String>> = contents(&out)
+        .into_iter()
+        .filter(|(name, _)| name.extension() != Some(OsStr::new("gbrjob")))
+        .map(|(_, bytes)| drawing(&bytes))
+        .collect();
+    let mut count = 0;
+    for (name, bytes) in &board.files {
+        count += 1;
+        if !theirs.contains(&drawing(bytes)) {
+            return Err(format!(
+                "{name} is not what KiCad makes of the design itself"
+            ));
+        }
+    }
+    let written = contents(&out).len() - 1;
+    if written != count {
+        return Err(format!(
+            "{count} files, and KiCad makes {written} of the design"
+        ));
+    }
+    Ok(())
+}
