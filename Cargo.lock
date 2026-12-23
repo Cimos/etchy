@@ -908,6 +908,7 @@ dependencies = [
  "etchy-kicad",
  "process-wrap",
  "quick-xml",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",

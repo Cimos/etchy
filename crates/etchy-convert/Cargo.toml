@@ -21,6 +21,7 @@ process-wrap = { version = "11", default-features = false, features = [
     "kill-on-drop",
 ] }
 quick-xml = "0.41"
+serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 thiserror.workspace = true

@@ -23,6 +23,8 @@ pub enum WarningKind {
     RepeatedField,
     /// Text whose variables could not be filled in for certain.
     TextVariables,
+    /// Several symbols have the id that should tell them apart.
+    RepeatedId,
     /// Something is in the design that is not in the comparison.
     NotCompared,
     /// The file is a sheet of a larger schematic.
@@ -78,6 +80,9 @@ pub fn grouped(warnings: &[Warning]) -> Vec<String> {
             WarningKind::TextVariables => {
                 "parts have text variables that could not be filled in for certain, so the text \
                  is compared as written, with what it uses"
+            }
+            WarningKind::RepeatedId => {
+                "ids are used by several symbols, which are matched by their number instead"
             }
             WarningKind::NotCompared => "parts or units are not fully compared",
             WarningKind::PartOfLargerSchematic => "files belong to a larger schematic",

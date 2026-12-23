@@ -9,6 +9,7 @@
 #   cargo +nightly fuzz run gerber_drill_table   (Gerber drill layer to drill table)
 #   cargo +nightly fuzz run board_builder        (a few named files through BoardBuilder)
 #   cargo +nightly fuzz run kicad_netlist        (KiCad's XML netlist)
+#   cargo +nightly fuzz run altium_json          (what the Altium script writes)
 [package]
 name = "etchy-fuzz"
 version = "0.0.0"
@@ -71,6 +72,13 @@ bench = false
 [[bin]]
 name = "kicad_netlist"
 path = "fuzz_targets/kicad_netlist.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "altium_json"
+path = "fuzz_targets/altium_json.rs"
 test = false
 doc = false
 bench = false

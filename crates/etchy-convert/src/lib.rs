@@ -6,6 +6,7 @@
 #[cfg(target_arch = "wasm32")]
 compile_error!("etchy-convert runs other programs, so it can't be built for the web");
 
+mod altium;
 mod altium_project;
 mod error;
 mod kicad;
@@ -17,6 +18,7 @@ mod tool;
 mod units;
 mod variables;
 
+pub use altium::{read_altium_json, AltiumNetlist, SheetUse, UnitUse};
 pub use altium_project::{read_project, AltiumProject};
 pub use error::ConvertError;
 pub use kicad::{
