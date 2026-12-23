@@ -79,7 +79,6 @@ impl Names {
     }
 
     /// For the sheets of another tool than KiCad.
-    #[allow(dead_code)]
     pub fn with_ending(self, ending: &'static str) -> Self {
         Self { ending, ..self }
     }

@@ -9,6 +9,7 @@ use std::{env, fs};
 
 use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
 
+use crate::altium_load::altium_files;
 use crate::names::{changed_name, new_key, Names, Original, FOLDER};
 use crate::netlist::{major_version, read_with_hints, Hints, Netlist, MAX_NETLIST_BYTES};
 use crate::opening::{tidy, Opener};
@@ -216,14 +217,17 @@ fn files_of(root: &Path, tree: &SheetTree) -> Vec<PathBuf> {
     tree.files.iter().cloned().chain(project).collect()
 }
 
-/// Every file that [`load_schematic`] would read, without running KiCad.
+/// Every file that reading the schematic takes, without running a program.
 pub fn design_files(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
+    if is_altium(path) {
+        return altium_files(path);
+    }
     let root = schematic_root(path)?;
     Ok(files_of(&root, &read_sheets(&root)?))
 }
 
 /// The folders that a design's files are in, also where links lead.
-fn folders_of(files: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn folders_of(files: &[PathBuf]) -> Vec<PathBuf> {
     let real = files.iter().filter_map(|f| fs::canonicalize(f).ok());
     let folders = files.iter().cloned().chain(real);
     let folders: BTreeSet<PathBuf> = folders
@@ -239,6 +243,12 @@ pub fn design_folders(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
     let mut files = design_files(path)?;
     files.push(tidy(path)?);
     Ok(folders_of(&files))
+}
+
+/// Whether a path is named like an Altium project, or like one of its sheets: that is
+/// refused with the name of its project.
+pub fn is_altium(path: &Path) -> bool {
+    has_extension(path, "PrjPcb") || has_extension(path, "SchDoc")
 }
 
 /// Whether a path is named like a schematic that etchy can open.
@@ -376,7 +386,7 @@ fn without_paths(
 }
 
 /// The way from the folder of `from` to `to`, for a person to read.
-fn way_to(from: &Path, to: &Path) -> String {
+pub(crate) fn way_to(from: &Path, to: &Path) -> String {
     let folder = from.parent().unwrap_or(Path::new(""));
     let mut up = 0;
     let shared = folder.ancestors().find(|above| {
@@ -395,7 +405,7 @@ fn way_to(from: &Path, to: &Path) -> String {
     names.join("/")
 }
 
-fn read_up_to(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_up_to(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     fs::File::open(path)?.take(most).read_to_end(&mut bytes)?;
     Ok(bytes)

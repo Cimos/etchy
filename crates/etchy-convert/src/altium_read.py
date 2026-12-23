@@ -9,6 +9,7 @@ The folders are those of the designs. Nothing is imported from them.
 
 import json
 import os
+import re
 import sys
 
 NO_MODULE = 3
@@ -19,20 +20,50 @@ def inside(path, folders):
     return any(path == f or path.startswith(f.rstrip(os.sep) + os.sep) for f in folders)
 
 
+def is_remote(path):
+    return path.replace("\\", "/").startswith(("//", "/??/"))
+
+
 def guard(folder):
-    """A design is only text to read. Nothing that it says may start a program, reach
-    another computer or write outside the temporary folder."""
+    """Nothing is written, started or connected to while a design is read. This is only
+    the second line of defence. The first is that the folder holds nothing but files that
+    etchy wrote, which name no other file. Python does not report everything here: not
+    os.stat, for one, and not what a compiled module does by itself."""
     folder = os.path.realpath(folder)
+    starts = ("os.exec", "os.fork", "os.kill", "os.posix_spawn", "os.spawn", "os.startfile", "os.system")
+    families = ("_winapi", "ftplib", "http", "imaplib", "poplib", "pty", "smtplib", "socket", "subprocess", "urllib", "webbrowser")
+    changes = ("os", "shutil", "sqlite3", "tempfile")
+    only_read = ("os.add_dll_directory", "os.fwalk", "os.listdir", "os.scandir", "os.walk")
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+    # altium_monkey sorts names with the system's own ICU library.
+    icu = re.compile(r"(lib)?icu[a-z0-9]*(\.[a-z0-9]+)*", re.IGNORECASE)
+
+    def text(path):
+        return os.fsdecode(os.fspath(path))
+
+    def allowed(event, args):
+        family = event.partition(".")[0]
+        # A number stands for a file that is open already.
+        paths = [text(a) for a in args if isinstance(a, (str, bytes, os.PathLike))]
+        if event == "open":
+            if isinstance(args[0], int):
+                return True
+            path, mode, flags = text(args[0]), args[1], args[2]
+            writes = isinstance(mode, str) and any(c in mode for c in "wax+")
+            writes = writes or isinstance(flags, int) and flags & write_flags
+            return not writes and not is_remote(path)
+        if event == "ctypes.dlopen":
+            name = os.path.basename(paths[0]) if paths else ""
+            local = bool(paths) and not is_remote(paths[0]) and not inside(paths[0], [folder])
+            return local and bool(icu.fullmatch(name))
+        if event.startswith(starts) or family in families:
+            return False
+        if event in only_read:
+            return not any(map(is_remote, paths))
+        return family not in changes or event in ("os.putenv", "os.unsetenv")
 
     def check(event, args):
-        refused = event.startswith(("subprocess.", "socket.", "os.exec", "os.spawn", "urllib."))
-        refused = refused or event in ("os.system", "os.posix_spawn", "os.startfile", "os.fork")
-        if event == "open" and isinstance(args[0], (str, bytes)):
-            path = os.fsdecode(args[0])
-            writes = isinstance(args[1], str) and any(c in args[1] for c in "wax+")
-            refused = path.replace("\\", "/").startswith("//")
-            refused = refused or writes and path != os.devnull and not inside(path, [folder])
-        if refused:
+        if not allowed(event, args):
             raise PermissionError(f"etchy does not allow {event} while a design is read: {args}")
 
     sys.addaudithook(check)
@@ -109,7 +140,7 @@ def nets_of(payload, by_document):
 
 def look_up_first():
     """altium_monkey sorts names with the system's ICU library. Python runs ldconfig to
-    find that, so it is done here, before any of the design is read."""
+    find that, so it is done here, before anything of the design is read."""
     import ctypes.util
     import functools
 
@@ -121,6 +152,8 @@ def look_up_first():
 def read(project, output):
     from altium_monkey import AltiumDesign
 
+    # After this nothing can be opened for writing.
+    output = open(output, "w", encoding="utf-8")
     guard(os.path.dirname(project))
     design = AltiumDesign.from_prjpcb(project)
     payload = design.to_json(include_indexes=False, include_compile_metadata=True, include_pnp=False)
@@ -147,8 +180,8 @@ def read(project, output):
         "errors": [text for severity, text in said if severity == "error"],
         "warnings": [text for severity, text in said if severity != "error"],
     }
-    with open(output, "w", encoding="utf-8") as file:
-        json.dump(result, file)
+    with output:
+        json.dump(result, output)
 
 
 def version():

@@ -183,11 +183,11 @@ pub(crate) fn is_inside(program: &Path, folders: &[PathBuf]) -> bool {
 }
 
 /// With links followed, so that one folder can't pass under two names.
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     let Ok(found) = fs::metadata(path) else {
         return false;
     };

@@ -38,7 +38,6 @@ pub struct AltiumNetlist {
     /// What altium_monkey itself calls an error.
     pub errors: Vec<String>,
     pub warnings: Vec<Warning>,
-    #[allow(dead_code)] // Until projects are loaded and checked.
     pub(crate) details: Details,
 }
 
@@ -48,13 +47,21 @@ pub(crate) struct Details {
     /// Every pin by its part and its id, with its number and the net it is on. The net
     /// is a number, since two nets can have one name.
     pub pins: BTreeMap<(String, String), Vec<(String, usize)>>,
-    /// Every name that a net has or could have had.
-    pub net_names: BTreeSet<String>,
+    pub nets: Vec<ListedNet>,
     /// The parts each variant does not fit.
     pub not_fitted: BTreeMap<String, BTreeSet<String>>,
     /// It read the file with the project's own numbers for parts.
-    #[allow(dead_code)]
     pub annotation: bool,
+}
+
+/// One net as altium_monkey lists it.
+#[derive(Debug)]
+pub(crate) struct ListedNet {
+    pub name: String,
+    pub made_up: bool,
+    /// Every name that it has or could have had.
+    pub names: BTreeSet<String>,
+    pub pins: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -138,6 +145,31 @@ struct RawVariant {
     parameters: Vec<BTreeMap<String, String>>,
 }
 
+/// Ids and names are put together from others, so a short answer can come to very much.
+const MAX_JOINED: usize = 100_000_000;
+/// The way to a sheet and its name. Sixty levels of real ones are shorter.
+const MAX_PATH: usize = 4_000;
+/// How many sheets a net's name gives.
+const SHEETS_IN_NAME: usize = 3;
+
+/// Counts text that is put together, before it is.
+pub(crate) struct Joined(usize);
+
+impl Joined {
+    pub fn new() -> Self {
+        Self(MAX_JOINED)
+    }
+
+    pub fn add(&mut self, length: usize) -> Result<(), String> {
+        let left = self.0.checked_sub(length);
+        self.0 = left.ok_or_else(|| {
+            let most = MAX_JOINED / 1_000_000;
+            format!("the names and ids of its sheets come to over {most} MB")
+        })?;
+        Ok(())
+    }
+}
+
 fn bad<T>(what: impl Into<String>) -> Result<T, ConvertError> {
     Err(ConvertError::Altium(what.into()))
 }
@@ -147,7 +179,6 @@ pub fn read_altium_json(json: &[u8]) -> Result<AltiumNetlist, ConvertError> {
 }
 
 /// The same with the design's own names put back for those in the copy.
-#[allow(dead_code)]
 pub(crate) fn read_with_names(json: &[u8], names: &Names) -> Result<AltiumNetlist, ConvertError> {
     read_with_limits(json, &LIMITS, Some(names))
 }
@@ -333,11 +364,24 @@ impl Answer {
             return bad("it uses a sheet that it does not list");
         }
 
+        let long = |s: &&SheetUse| s.path.len().max(s.name.len()) > MAX_PATH;
+        if let Some(sheet) = self.sheets.iter().find(long) {
+            let start: String = sheet.name.chars().take(100).collect();
+            return bad(format!(
+                "the way to the sheet {start} is over {MAX_PATH} bytes"
+            ));
+        }
+        let mut joined = Joined::new();
         let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for part in &self.parts {
-            let own = part.units.iter().filter(|u| !u.id.is_empty());
-            let own = own.map(|u| format!("{}\\{}", self.sheets[u.sheet].path, u.id));
-            ids.entry(part.designator.clone()).or_default().extend(own);
+            let own = ids.entry(part.designator.clone()).or_default();
+            for unit in part.units.iter().filter(|u| !u.id.is_empty()) {
+                let path = &self.sheets[unit.sheet].path;
+                joined
+                    .add(path.len() + unit.id.len())
+                    .map_err(ConvertError::Altium)?;
+                own.push(format!("{path}\\{}", unit.id));
+            }
         }
         drop_repeated_ids(&mut ids, &mut warnings);
         let logical: BTreeMap<&str, &str> = self
@@ -352,14 +396,19 @@ impl Answer {
         };
         let mut nets: Vec<(&RawNet, Net)> = Vec::new();
         for (n, net) in self.nets.iter().enumerate() {
-            let names = [&net.name].into_iter().chain(&net.aliases);
-            details.net_names.extend(names.chain(&net.labels).cloned());
             for pin in &net.pins {
                 let key = (pin.part.clone(), pin.id.clone());
                 let on = details.pins.entry(key).or_default();
                 on.push((pin.number.clone(), n));
             }
             let auto_named = is_made_up(net, &logical);
+            let names = [&net.name].into_iter().chain(&net.aliases);
+            details.nets.push(ListedNet {
+                name: net.name.clone(),
+                made_up: auto_named,
+                names: names.chain(&net.labels).cloned().collect(),
+                pins: net.pins.len(),
+            });
             if net.pins.is_empty() || (auto_named && net.pins.len() == 1) {
                 continue;
             }
@@ -373,7 +422,9 @@ impl Answer {
                 },
             ));
         }
-        let nets = self.told_apart(nets);
+        let nets = self
+            .told_apart(nets, &mut joined)
+            .map_err(ConvertError::Altium)?;
         warnings.extend(pins_on_several(&nets));
 
         let mut parts = Vec::new();
@@ -407,13 +458,19 @@ impl Answer {
 
     /// Nets of the same name that are not connected get the names of their sheets, and a
     /// number if that is not enough. With local net names that is a normal design.
-    fn told_apart(&self, nets: Vec<(&RawNet, Net)>) -> Vec<Net> {
+    fn told_apart(
+        &self,
+        nets: Vec<(&RawNet, Net)>,
+        joined: &mut Joined,
+    ) -> Result<Vec<Net>, String> {
         let mut same: BTreeMap<String, Vec<(&RawNet, Net)>> = BTreeMap::new();
         for (raw, net) in nets {
             same.entry(net.name.clone()).or_default().push((raw, net));
         }
         // A name that is made here must not be one that a net already has.
         let mut taken: BTreeSet<String> = same.keys().cloned().collect();
+        // Where the numbers after each name have got to.
+        let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
         let mut out = Vec::new();
         for (_, mut group) in same {
             if group.len() == 1 {
@@ -423,25 +480,30 @@ impl Answer {
             // In the order of their pins, so that it does not matter how they were listed.
             group.sort_by(|(_, a), (_, b)| a.pins.cmp(&b.pins));
             for (raw, mut net) in group {
-                let on: BTreeSet<&str> = raw
-                    .sheets
-                    .iter()
-                    .map(|s| self.sheets[*s].name.as_str())
-                    .collect();
-                let on: Vec<&str> = on.into_iter().collect();
-                let base = format!("{} (on {})", net.name, on.join(", "));
+                let on: BTreeSet<usize> = raw.sheets.iter().copied().collect();
+                let shown = on.iter().take(SHEETS_IN_NAME);
+                let shown = shown.map(|s| self.sheets[*s].name.as_str());
+                let mut base = format!("{} (on ", net.name);
+                for (n, sheet) in shown.enumerate() {
+                    joined.add(base.len() + sheet.len())?;
+                    base += if n > 0 { ", " } else { "" };
+                    base += sheet;
+                }
+                base += match on.len() > SHEETS_IN_NAME {
+                    true => " and others)",
+                    false => ")",
+                };
                 let mut name = base.clone();
-                for n in 2.. {
-                    if taken.insert(name.clone()) {
-                        break;
-                    }
-                    name = format!("{base} ({n})");
+                let next = numbers.entry(base.clone()).or_insert(1);
+                while !taken.insert(name.clone()) {
+                    *next += 1;
+                    name = format!("{base} ({next})");
                 }
                 net.name = name;
                 out.push(net);
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -829,6 +891,52 @@ mod tests {
             assert!(read_altium_json(&whole.as_bytes()[..end]).is_err(), "{end}");
         }
         assert!(read_altium_json(format!("{whole} x").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_short_answer_can_not_come_to_much() {
+        let long = "x".repeat(MAX_PATH);
+        let with = |sheet: Value, parts: Vec<Value>, nets: Vec<Value>| {
+            let mut a = answer(parts, nets);
+            a["sheets"][1] = sheet;
+            a
+        };
+        let sheet = |path: &str, name: &str| json!({"file": "f", "path": path, "name": name});
+        for sheet in [
+            sheet(&(long.clone() + "x"), ""),
+            sheet("", &(long.clone() + "x")),
+        ] {
+            let e = error(&with(sheet, two(), vec![]));
+            assert!(e.contains("over 4000 bytes"), "{e}");
+        }
+        // One long path on very many units.
+        let units: Vec<Value> = (0..30_000)
+            .map(|n| json!({"sheet": 1, "id": n.to_string(), "unit": n}))
+            .collect();
+        let mut parts = two();
+        parts[0]["units"] = units.into();
+        let e = error(&with(sheet(&long, ""), parts, vec![]));
+        assert!(e.contains("over 100 MB"), "{e}");
+        // One long name on very many nets that are called the same.
+        let many = vec![net("CLK", &["CLK"], &[1], &["R1.1"]); 30_000];
+        let e = error(&with(sheet("", &long), two(), many));
+        assert!(e.contains("over 100 MB"), "{e}");
+        // A net on many sheets names the first few.
+        let mut a = answer(
+            two(),
+            vec![
+                net("CLK", &["CLK"], &[0, 1, 2, 3], &["R1.1"]),
+                net("CLK", &["CLK"], &[0], &["R1.2"]),
+            ],
+        );
+        for name in ["c", "d"] {
+            a["sheets"].as_array_mut().unwrap().push(sheet("", name));
+        }
+        let n = read(&a);
+        assert!(n
+            .circuit
+            .nets()
+            .contains_key("CLK (on main, main\\IO, c and others)"));
     }
 
     #[test]

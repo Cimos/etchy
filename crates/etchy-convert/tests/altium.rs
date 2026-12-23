@@ -1,0 +1,734 @@
+//! Loading Altium projects, with a stand-in for altium_monkey in a real Python.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+use etchy_circuit::WarningKind;
+use etchy_convert::testing::{fake_python, write_project, Drawing};
+use etchy_convert::{
+    compare_schematics, design_files, design_folders, find_altium_python, find_altium_python_in,
+    load_altium, Cancel, ConvertError, FindOptions, Places, Schematic, Tool,
+};
+
+const VERSION: &str = "2026.11.26";
+
+struct Bench {
+    folder: tempfile::TempDir,
+    tool: Tool,
+}
+
+impl Bench {
+    fn new() -> Self {
+        Self::with("")
+    }
+
+    /// `tweak` is Python that changes the stand-in.
+    fn with(tweak: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let python = fake_python(&folder.path().join("python"), VERSION, tweak);
+        let tool = find_altium_python(&FindOptions {
+            explicit: Some(python),
+            ..FindOptions::default()
+        });
+        Self {
+            folder,
+            tool: tool.unwrap(),
+        }
+    }
+
+    /// A tweak that changes the answer. `p` is the payload.
+    fn answering(change: &str) -> Self {
+        Self::with(&format!(
+            "def tweak(self, p):\n    {change}\nAltiumDesign.tweak = tweak"
+        ))
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn project(&self, side: &str, sheets: &[(&str, &Drawing)], more: &str) -> PathBuf {
+        let path = self.at(side).join("main.PrjPcb");
+        fs::create_dir_all(self.at(side)).unwrap();
+        write_project(&path, sheets, more);
+        path
+    }
+
+    fn try_load(&self, path: &Path) -> Result<Schematic, ConvertError> {
+        load_altium(path, &self.tool, &Cancel::default())
+    }
+
+    fn load(&self, sheets: &[(&str, &Drawing)], more: &str) -> Schematic {
+        self.try_load(&self.project("design", sheets, more))
+            .unwrap()
+    }
+
+    fn error(&self, sheets: &[(&str, &Drawing)], more: &str) -> String {
+        let got = self.try_load(&self.project("design", sheets, more));
+        got.unwrap_err().to_string()
+    }
+
+    /// What changes from one drawing to another.
+    fn compare(&self, old: &Drawing, new: &Drawing, more: [&str; 2]) -> String {
+        let old = self.project("old", &[("main.SchDoc", old)], more[0]);
+        let new = self.project("new", &[("main.SchDoc", new)], more[1]);
+        let load = |path: &Path| self.try_load(path).unwrap();
+        let report = compare_schematics(&load(&old), &load(&new)).unwrap();
+        report.summary()
+    }
+}
+
+/// R1 between A and B, and R2 between B and C.
+fn drawing() -> Drawing {
+    let mut d = Drawing::new();
+    d.part("R1", "RAAA", "10k", (0, 0));
+    d.part("R2", "RBBB", "22k", (100, 0));
+    for (name, x) in [("A", 0), ("B", 40), ("B", 100), ("C", 140)] {
+        d.label(name, (x, 0));
+    }
+    d
+}
+
+fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_project_becomes_a_checked_circuit() {
+    let b = Bench::new();
+    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
+    let before = contents(&b.at("design"));
+    let s = b.try_load(&path).unwrap();
+    assert_eq!(s.circuit.parts().len(), 2);
+    let r1 = &s.circuit.parts()["R1"];
+    let field = |name: &str| r1.fields[name].as_str();
+    assert_eq!(field("value"), "10k");
+    assert_eq!(field("footprint"), "R0402");
+    assert_eq!(field("symbol"), "RES");
+    assert_eq!(field("units"), "A");
+    assert_eq!(field("pin 1 type"), "passive");
+    assert_eq!(r1.ids, ["\\RAAA".to_string()].into());
+    let nets: Vec<_> = s.circuit.nets().keys().cloned().collect();
+    assert_eq!(nets, ["A", "B", "C"]);
+    assert_eq!(s.circuit.nets()["B"].pins.len(), 2);
+    assert_eq!(s.read_with, format!("altium_monkey {VERSION}"));
+    assert_eq!(s.files.len(), 2);
+    assert_eq!(s.warnings, []);
+    // The design is as it was, and has no new file.
+    assert_eq!(contents(&b.at("design")), before);
+    assert_eq!(design_files(&path).unwrap(), s.files);
+    assert_eq!(design_folders(&path).unwrap(), s.folders);
+}
+
+#[test]
+fn each_kind_of_edit_is_listed() {
+    let b = Bench::new();
+    let same = b.compare(&drawing(), &drawing(), ["", ""]);
+    assert!(same.starts_with("No changes."), "{same}");
+
+    let mut value = Drawing::new();
+    value.part("R1", "RAAA", "10k", (0, 0));
+    value.part("R2", "RBBB", "33k", (100, 0));
+    for (name, x) in [("A", 0), ("C", 40), ("B", 100), ("C", 140)] {
+        value.label(name, (x, 0));
+    }
+    let text = b.compare(&drawing(), &value, ["", ""]);
+    assert!(text.contains("value 22k -> 33k"), "{text}");
+    assert!(
+        text.contains("lost R1.2") && text.contains("gained R1.2"),
+        "{text}"
+    );
+}
+
+#[test]
+fn channels_and_equal_ids_are_told_apart() {
+    let b = Bench::new();
+    let mut top = Drawing::new();
+    top.sub("Repeat(CH,1,2)", "SUBA", "io.SchDoc");
+    top.sub("U_X", "SUBB", r"sub\x.SchDoc");
+    let mut same = drawing();
+    same.0
+        .iter_mut()
+        .for_each(|r| *r = r.replace("Text=R", "Text=Q"));
+    let s = b.load(
+        &[
+            ("top.SchDoc", &top),
+            ("io.SchDoc", &drawing()),
+            (r"sub\x.SchDoc", &same),
+        ],
+        "",
+    );
+    let ids: Vec<&str> = s
+        .circuit
+        .parts()
+        .values()
+        .flat_map(|p| p.ids.iter().map(String::as_str))
+        .collect();
+    let expected = [
+        r"\SUBB\RAAA",
+        r"\SUBB\RBBB",
+        r"\1SUBA\RAAA",
+        r"\2SUBA\RAAA",
+        r"\1SUBA\RBBB",
+        r"\2SUBA\RBBB",
+    ];
+    assert_eq!(ids, expected);
+    assert_eq!(s.warnings, []);
+    assert_eq!(s.files.len(), 4);
+}
+
+#[test]
+fn copied_sheets_fall_back_to_designators() {
+    let b = Bench::new();
+    let mut second = drawing();
+    second
+        .0
+        .iter_mut()
+        .for_each(|r| *r = r.replace("Text=R", "Text=Q"));
+    let s = b.load(&[("a.SchDoc", &drawing()), ("b.SchDoc", &second)], "");
+    assert!(s.circuit.parts().values().all(|p| p.ids.is_empty()));
+    let warned = s
+        .warnings
+        .iter()
+        .filter(|w| w.kind == WarningKind::RepeatedId);
+    assert_eq!(warned.count(), 2);
+}
+
+#[test]
+fn a_missing_or_unknown_sheet_is_an_error() {
+    let leaves = "g = p['compiled_schematic_graph']; g['page_occurrences'].pop(); \
+        g['component_occurrences'] = [c for c in g['component_occurrences'] if c['page_occurrence_ref'] == 0]; \
+        p['components'] = p['components'][:2]";
+    let b = Bench::answering(leaves);
+    let mut other = drawing();
+    other
+        .0
+        .iter_mut()
+        .for_each(|r| *r = r.replace("Text=R", "Text=Q"));
+    let e = b.error(&[("a.SchDoc", &drawing()), ("b.SchDoc", &other)], "");
+    // The nets still have pins of the parts that are gone.
+    assert!(e.contains("no part has that pin"), "{e}");
+    let b = Bench::answering(&(leaves.to_string() + "; p['nets'] = []"));
+    let e = b.error(&[("a.SchDoc", &drawing()), ("b.SchDoc", &other)], "");
+    assert!(
+        e.contains("left out the sheet") && e.contains("b.SchDoc"),
+        "{e}"
+    );
+    // One without parts is only worth a warning.
+    let s = Bench::answering("p['compiled_schematic_graph']['page_occurrences'].pop()").load(
+        &[("a.SchDoc", &drawing()), ("notes.SchDoc", &Drawing::new())],
+        "",
+    );
+    assert!(
+        s.warnings[0].text.contains("notes.SchDoc"),
+        "{:?}",
+        s.warnings
+    );
+}
+
+#[test]
+fn whatever_altium_monkey_leaves_out_is_found() {
+    let graph = "p['compiled_schematic_graph']";
+    for (change, expected) in [
+        ("p['nets'] = p['nets'][:1]", "left out the pin R1.2"),
+        (
+            &*format!(
+                "{graph}['component_occurrences'].pop(); p['components'].pop(); \
+                 p['nets'] = [dict(n, endpoints=[e for e in n['endpoints'] if e['designator'] == 'R1']) for n in p['nets']]"
+            ),
+            "left out parts on the sheet",
+        ),
+        (
+            &format!("{graph}['component_occurrences'][0]['unit'] = 2"),
+            "takes unit 1 of R1 for unit 2",
+        ),
+        (
+            &format!("{graph}['component_occurrences'][0]['source_identity'] = {{'sch.source_key.source_uuid': 'X'}}"),
+            "that is not in the files",
+        ),
+        (
+            &format!("{graph}['page_occurrences'][0]['source_identity'] = {{'sch.source_key.source_path': 'X'}}"),
+            "which is not in the files",
+        ),
+        (
+            "p['components'][0]['parameters']['Comment'] = '1'; p['components'][0]['footprint'] = 'X'",
+            "reads footprint of R1 as \"X\", and etchy as \"R0402\"",
+        ),
+        ("p['components'] = []; p['nets'] = []", "there are no parts"),
+        (
+            "p['diagnostics'] = [{'severity': 'error', 'code': 'bad', 'message': 'wire'}]",
+            "found errors in the design: bad: wire",
+        ),
+        ("p['schema'] = 'other'", "unknown form other"),
+        ("raise ValueError('broken sheet')", "ValueError: broken sheet"),
+    ] {
+        let e = Bench::answering(change).error(&[("main.SchDoc", &drawing())], "");
+        assert!(e.contains(expected), "{change}: {e}");
+    }
+}
+
+#[test]
+fn a_lost_connection_is_found() {
+    // The stand-in does not know wires, and these two pins are joined by one.
+    let b = Bench::new();
+    let mut d = Drawing::new();
+    d.part("R1", "RAAA", "10k", (0, 0));
+    d.part("R2", "RBBB", "22k", (100, 0));
+    d.wire(&[(40, 0), (100, 0)]);
+    let e = b.error(&[("main.SchDoc", &d)], "");
+    assert!(
+        e.contains("lost a connection: R1.2 and R2.1") || e.contains("lost a connection: R2.1"),
+        "{e}"
+    );
+}
+
+#[test]
+fn units_that_disagree_are_each_compared() {
+    let b = Bench::new();
+    let with = |second: &str| {
+        let mut d = Drawing::new();
+        d.part("U1", "UAAA", "LM358", (0, 0));
+        let start = d.0.len();
+        d.part("U1", "UBBB", second, (100, 0));
+        for record in &mut d.0[start..] {
+            *record = record
+                .replace("CurrentPartId=1", "CurrentPartId=2")
+                .replace("OwnerPartId=1", "OwnerPartId=2")
+                .replace("Designator=1", "Designator=5")
+                .replace("Designator=2", "Designator=6");
+        }
+        d
+    };
+    let s = b.load(&[("main.SchDoc", &with("LM358A"))], "");
+    let u1 = &s.circuit.parts()["U1"];
+    assert_eq!(u1.fields["units"], "A, B");
+    assert_eq!(u1.fields["value"], "LM358");
+    assert_eq!(u1.fields["value (unit B)"], "LM358A");
+    assert_eq!(u1.pins.len(), 4);
+    assert_eq!(s.warnings[0].kind, WarningKind::UnitsDisagree);
+    let text = b.compare(&with("LM358"), &with("LM358A"), ["", ""]);
+    assert!(text.contains("value (unit B)"), "{text}");
+}
+
+#[test]
+fn two_parts_with_one_number_are_an_error() {
+    let b = Bench::new();
+    let mut d = drawing();
+    d.part("R1", "RCCC", "1k", (300, 0));
+    let e = b.error(&[("main.SchDoc", &d)], "");
+    assert!(e.contains("both numbered R1"), "{e}");
+}
+
+#[test]
+fn text_from_the_project_is_followed() {
+    let b = Bench::new();
+    let with = |comment: &str, value: &str| {
+        let mut d = Drawing::new();
+        let at = d.part("R1", "RAAA", comment, (0, 0));
+        d.add(format!("RECORD=41|OwnerIndex={at}|Name=Value|Text={value}"));
+        d
+    };
+    let project = |value: &str| format!("[Parameter1]\nName=RSENSE\nValue={value}\n");
+    // The project alone changes.
+    let d = with("=RSENSE", "x");
+    let text = b.compare(&d, &d, [&project("1k"), &project("2k")]);
+    assert!(text.contains("value 1k -> 2k"), "{text}");
+    let d = with("=Value + RSENSE", "x");
+    let text = b.compare(&d, &d, [&project("1k"), &project("2k")]);
+    assert!(text.contains("RSENSE=2k"), "{text}");
+    // A value that follows a parameter is one change and not two.
+    let text = b.compare(&with("=Value", "1k"), &with("=Value", "2k"), ["", ""]);
+    assert_eq!(text.matches("1k -> 2k").count(), 1, "{text}");
+    // And one that stops following it shows the parameter.
+    let text = b.compare(&with("=Value", "1k"), &with("1k", "3k"), ["", ""]);
+    assert!(text.contains("3k"), "{text}");
+}
+
+#[test]
+fn a_formula_as_a_net_name_is_refused() {
+    let mut d = drawing();
+    d.label("=RAIL", (0, 0));
+    let e = Bench::new().error(&[("main.SchDoc", &d)], "");
+    assert!(e.contains("=RAIL") && e.contains("main.SchDoc"), "{e}");
+}
+
+const VARIANT: &str = "[ProjectVariant1]\nDescription=Lite\nParameter1=Name=RAIL|Value=5V\n\
+    Variation1=Designator=R1|UniqueId=\\RAAA|Kind=1|AlternatePart=\n\
+    Variation2=Designator=R2|UniqueId=\\RBBB|Kind=2|AlternatePart=OTHER\n\
+    Variation3=Designator=R9|UniqueId=\\GONE|Kind=1|AlternatePart=\n\
+    ParamVariation1=ParameterName=Comment|VariantValue=47k\nParamDesignator1=R2\n\
+    [Parameter1]\nName=RAIL\nValue=3V3\n";
+
+#[test]
+fn variants_come_from_the_project_file() {
+    let b = Bench::new();
+    let mut d = drawing();
+    let r3 = d.part("R3", "RCCC", "=RAIL", (200, 0));
+    d.add(format!("RECORD=41|OwnerIndex={r3}|Name=Note|Text=plain"));
+    let s = b.load(&[("main.SchDoc", &d)], VARIANT);
+    let lite = &s.circuit.variants()["Lite"];
+    assert_eq!(lite["R1"]["fitted"], "no");
+    assert_eq!(lite["R2"]["value"], "47k");
+    assert_eq!(
+        lite["R2"]["alternate part (as text)"],
+        "AlternatePart=OTHER"
+    );
+    assert_eq!(s.circuit.parts()["R3"].fields["value"], "3V3");
+    assert_eq!(lite["R3"].iter().collect::<Vec<_>>().len(), 1);
+    assert_eq!(lite["R3"]["value"], "5V");
+    assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
+    assert!(s.warnings[0].text.contains("R9"));
+    // altium_monkey has to see the same.
+    for change in ["p['variants'][0]['dnp'] = []", "p['variants'] = []"] {
+        let e = Bench::answering(change).error(&[("main.SchDoc", &d)], VARIANT);
+        assert!(e.contains("variant"), "{e}");
+    }
+}
+
+#[test]
+fn a_variant_that_follows_the_value_is_one_change() {
+    let b = Bench::new();
+    let mut d = Drawing::new();
+    let at = d.part("R1", "RAAA", "=Value", (0, 0));
+    d.add(format!("RECORD=41|OwnerIndex={at}|Name=Value|Text=1k"));
+    let with = |parameter: &str| {
+        let text = format!(
+            "[ProjectVariant1]\nDescription=Lite\nParamDesignator1=R1\n\
+             ParamVariation1=ParameterName={parameter}|VariantValue=2k\n"
+        );
+        b.load(&[("main.SchDoc", &d)], &text).circuit.variants()["Lite"]["R1"].clone()
+    };
+    let one = [("value".to_string(), "2k".to_string())];
+    assert_eq!(with("Value"), one.clone().into());
+    assert_eq!(with("Comment"), one.into());
+}
+
+#[test]
+fn hidden_pins_joined_by_name_are_refused() {
+    let with = |more: &str| {
+        let mut d = drawing();
+        d.add(format!(
+            "RECORD=2|OwnerIndex=1|OwnerPartId=1|PinConglomerate=4|PinLength=10|Location.X=500|\
+             Name=VCC|Designator=14{more}"
+        ));
+        d
+    };
+    let e = Bench::new().error(&[("main.SchDoc", &with("|HiddenNetName=VCC"))], "");
+    assert!(
+        e.contains("hidden pin R1.14") && e.contains("net VCC"),
+        "{e}"
+    );
+    let s = Bench::new().load(&[("main.SchDoc", &with(""))], "");
+    assert!(
+        s.warnings[0].text.contains("R1.14 is hidden"),
+        "{:?}",
+        s.warnings
+    );
+}
+
+#[test]
+fn copies_of_a_pin_are_told_apart() {
+    let b = Bench::new();
+    let with = |first: &str, second: &str| {
+        let mut d = drawing();
+        for (name, y, net) in [("VREF", 50, first), ("VSS", 60, second)] {
+            d.add(format!(
+                "RECORD=2|OwnerIndex=1|OwnerPartId=1|PinConglomerate=0|PinLength=10|\
+                 Location.X=500|Location.Y={y}|Name={name}|Designator=30"
+            ));
+            if !net.is_empty() {
+                d.label(net, (510, y));
+            }
+        }
+        d
+    };
+    let text = b.compare(&with("A", "B"), &with("B", "A"), ["", ""]);
+    assert!(text.contains("VREF on B, VSS on A"), "{text}");
+    let text = b.compare(&with("A", "A"), &with("A", ""), ["", ""]);
+    assert!(text.contains("VREF on A, VSS on nothing"), "{text}");
+}
+
+#[test]
+fn what_is_under_a_mask_or_only_graphical_is_said() {
+    let without = "def drop(p):\n    p['compiled_schematic_graph']['component_occurrences'].pop()\n    p['components'].pop()\n    \
+        p['nets'] = [dict(n, endpoints=[e for e in n['endpoints'] if e['designator'] == 'R1']) for n in p['nets']]\n\
+        AltiumDesign.tweak = lambda self, p: drop(p)";
+    let b = Bench::with(without);
+    let mut masked = drawing();
+    masked.add("RECORD=211|Location.X=90|Location.Y=-10|Corner.X=150|Corner.Y=10");
+    let s = b.load(&[("main.SchDoc", &masked)], "");
+    assert!(
+        s.warnings[0].text.contains("under a compile mask"),
+        "{:?}",
+        s.warnings
+    );
+    let mut graphical = drawing();
+    for record in graphical
+        .0
+        .iter_mut()
+        .filter(|r| r.contains("UniqueID=RBBB"))
+    {
+        *record += "|ComponentKind=2";
+    }
+    let s = b.load(&[("main.SchDoc", &graphical)], "");
+    assert!(
+        s.warnings[0].text.contains("only graphical"),
+        "{:?}",
+        s.warnings
+    );
+}
+
+/// The copy has the design's text and none of its paths.
+#[test]
+fn python_sees_only_etchys_names() {
+    let look = r#"
+import glob
+def before(self):
+    names = sorted(glob.glob(self.folder + "*"))
+    assert len(names) == 2, names
+    data = b"".join(open(n, "rb").read() for n in names)
+    for word in (b"server", b"SECRET", b"main.SchDoc", b"evil", b"RAAA"):
+        assert word not in data, word
+    assert b"HierarchyMode=2" in data and b"RSENSE" in data
+AltiumDesign.before = before
+"#;
+    let b = Bench::with(look);
+    let mut d = drawing();
+    d.0[0] += r"|TemplateFileName=\\server\share\SECRET.SchDot";
+    d.add(r"RECORD=30|FileName=\\server\share\SECRET.png");
+    let more =
+        "OutputPath=\\\\server\\share\n[Document9]\nDocumentPath=\\\\server\\share\\evil.PcbLib\n\
+        [Document10]\nDocumentPath=evil.OutJob\n[GeneratedDocument1]\nDocumentPath=evil.txt\n\
+        [Parameter1]\nName=RSENSE\nValue=1\n[OutputGroup1]\nOutputDocumentPath1=evil\n";
+    let path = b.project("design", &[("main.SchDoc", &d)], "");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replace(
+            "HierarchyMode=2\n",
+            &format!("HierarchyMode=2\nOutputPath=\\\\server\n"),
+        ) + more,
+    )
+    .unwrap();
+    b.try_load(&path).unwrap();
+}
+
+/// The second line of defence: what a design might get altium_monkey to do.
+#[test]
+fn a_design_can_not_make_python_act() {
+    let t = tempfile::tempdir().unwrap();
+    let victim = t.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    let folder = t.path().join("made");
+    let v = format!("{:?}", victim.display().to_string());
+    let made = format!("{:?}", folder.display().to_string());
+    for act in [
+        format!("open({v}, 'w')"),
+        format!("open({v}, 'r+')"),
+        format!("open({v}.encode(), 'ab')"),
+        format!("os.open({v}, os.O_WRONLY | os.O_TRUNC)"),
+        format!("os.open({v}, os.O_RDWR)"),
+        format!("os.open(pathlib.Path({made}), os.O_CREAT)"),
+        format!("pathlib.Path({v}).write_text('x')"),
+        format!("pathlib.Path({v}).unlink()"),
+        format!("os.remove({v})"),
+        format!("os.rename({v}, {made})"),
+        format!("os.replace({v}, {made})"),
+        format!("os.link({v}, {made})"),
+        format!("os.symlink({v}, {made})"),
+        format!("os.truncate({v}, 0)"),
+        format!("os.chmod({v}, 0)"),
+        format!("os.mkdir({made})"),
+        format!("shutil.copyfile({v}, {made})"),
+        format!("shutil.move({v}, {made})"),
+        format!("shutil.rmtree({v})"),
+        format!("sqlite3.connect({made})"),
+        "tempfile.mkstemp()".into(),
+        "open('//server/share/x')".into(),
+        r"open(r'\\server\share\x')".into(),
+        r"os.listdir(r'\\server\share')".into(),
+        "subprocess.run(['true'])".into(),
+        "os.system('true')".into(),
+        "socket.create_connection(('127.0.0.1', 9))".into(),
+        "socket.getaddrinfo('localhost', 80)".into(),
+        "ctypes.CDLL('libnot_icu.so')".into(),
+        "ctypes.CDLL('//server/share/libicuuc.so')".into(),
+    ] {
+        let tweak = format!(
+            "import ctypes, os, pathlib, shutil, socket, sqlite3, subprocess, tempfile\n\
+             def before(self):\n    {act}\nAltiumDesign.before = before"
+        );
+        let e = Bench::with(&tweak).error(&[("main.SchDoc", &drawing())], "");
+        assert!(e.contains("etchy does not allow"), "{act}: {e}");
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep", "{act}");
+        assert!(!folder.exists(), "{act}");
+    }
+}
+
+#[test]
+fn nothing_is_imported_from_the_design() {
+    let b = Bench::new();
+    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
+    let ran = b.at("ran");
+    let bad = format!(
+        "open({:?}, 'w').write('x')\nraise SystemExit(9)\n",
+        ran.display().to_string()
+    );
+    for name in [
+        "altium_monkey",
+        "json",
+        "re",
+        "importlib",
+        "encodings",
+        "site",
+        "sitecustomize",
+        "usercustomize",
+    ] {
+        fs::write(b.at("design").join(format!("{name}.py")), &bad).unwrap();
+    }
+    assert!(b.try_load(&path).is_ok());
+    assert!(!ran.exists());
+    // Not even if this Python was told to look there.
+    let link = b.tool.path.parent().unwrap().parent().unwrap();
+    let packages = contents(link)
+        .into_keys()
+        .find(|p| p.ends_with("altium_monkey.py"))
+        .unwrap();
+    let packages = packages.parent().unwrap();
+    fs::write(
+        packages.join("design.pth"),
+        b.at("design").display().to_string(),
+    )
+    .unwrap();
+    fs::remove_file(packages.join("altium_monkey.py")).unwrap();
+    assert!(b.try_load(&path).is_err());
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_python_in_the_design_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let python = fake_python(&t.path().join("design/python"), VERSION, "");
+    let path = t.path().join("design/main.PrjPcb");
+    write_project(&path, &[("main.SchDoc", &drawing())], "");
+    let options = |explicit: Option<&PathBuf>| FindOptions {
+        explicit: explicit.cloned(),
+        forbidden: design_folders(&path).unwrap(),
+        cancel: Cancel::default(),
+    };
+    let e = find_altium_python(&options(Some(&python)))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("inside the design folder"), "{e}");
+    let places = Places {
+        path: Some(env::join_paths([python.parent().unwrap()]).unwrap()),
+        ..Places::default()
+    };
+    let e = find_altium_python_in(&options(None), &places)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("skipped, it is in the design folder"), "{e}");
+    let tool = Tool {
+        path: python,
+        name: "altium_monkey".into(),
+        version: VERSION.into(),
+    };
+    let e = load_altium(&path, &tool, &Cancel::default())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("inside the design folder"), "{e}");
+}
+
+#[test]
+fn the_first_python_with_altium_monkey_is_used() {
+    let t = tempfile::tempdir().unwrap();
+    let with = fake_python(&t.path().join("with"), VERSION, "");
+    let without = fake_python(&t.path().join("without"), VERSION, "");
+    let packages = contents(&t.path().join("without"));
+    let about = packages.keys().find(|p| p.ends_with("METADATA")).unwrap();
+    fs::remove_dir_all(about.parent().unwrap()).unwrap();
+    let find = |folders: &[&PathBuf], variable: Option<&PathBuf>| {
+        let places = Places {
+            variable: variable.map(|p| p.clone().into_os_string()),
+            path: Some(env::join_paths(folders.iter().map(|p| p.parent().unwrap())).unwrap()),
+            ..Places::default()
+        };
+        find_altium_python_in(&FindOptions::default(), &places)
+    };
+    let tool = find(&[&without, &with], None).unwrap();
+    assert_eq!(tool.path.parent(), with.parent());
+    assert_eq!(
+        (tool.name.as_str(), tool.version.as_str()),
+        ("altium_monkey", VERSION)
+    );
+    let e = find(&[&without], None).unwrap_err().to_string();
+    for part in ["pip install altium-monkey", "ETCHY_ALTIUM_PYTHON"] {
+        assert!(e.contains(part), "{e}");
+    }
+    // The one that is named is not replaced by another.
+    let e = find(&[&with], Some(&without)).unwrap_err().to_string();
+    assert!(
+        e.contains("ETCHY_ALTIUM_PYTHON is") && e.contains("pip install"),
+        "{e}"
+    );
+    let e = find(&[&with], Some(&"python3".into()))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("full path"), "{e}");
+}
+
+#[test]
+fn another_version_gives_a_warning() {
+    let t = tempfile::tempdir().unwrap();
+    let python = fake_python(&t.path().join("python"), "2027.1.1", "");
+    let options = FindOptions {
+        explicit: Some(python),
+        ..FindOptions::default()
+    };
+    let tool = find_altium_python(&options).unwrap();
+    let path = t.path().join("design/main.PrjPcb");
+    write_project(&path, &[("main.SchDoc", &drawing())], "");
+    let s = load_altium(&path, &tool, &Cancel::default()).unwrap();
+    assert_eq!(s.warnings[0].kind, WarningKind::UntestedVersion);
+    assert!(s.warnings[0].text.contains("2027.1.1"));
+}
+
+#[test]
+fn a_python_that_hangs_can_be_cancelled() {
+    let b = Bench::with("import time\nAltiumDesign.before = lambda self: time.sleep(100)");
+    let path = b.project("design", &[("main.SchDoc", &drawing())], "");
+    let cancel = Cancel::default();
+    let start = Instant::now();
+    let got = thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(700));
+            cancel.cancel();
+        });
+        load_altium(&path, &b.tool, &cancel)
+    });
+    assert!(matches!(got, Err(ConvertError::Cancelled)), "{got:?}");
+    assert!(start.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn messages_have_the_designs_own_names() {
+    let b = Bench::with(
+        "def before(self):\n    print('skipping', self.folder + self.files[0])\nAltiumDesign.before = before",
+    );
+    let s = b.load(&[("main.SchDoc", &drawing())], "");
+    assert_eq!(s.warnings[0].text, "altium_monkey: skipping main.SchDoc");
+}
