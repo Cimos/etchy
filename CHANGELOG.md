@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 - The viewer opens as a small window that asks for the old and new revision:
   drop them, browse, pick a pack next to the one already loaded, or reopen a
@@ -500,7 +502,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Cimos/etchy/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Cimos/etchy/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Cimos/etchy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Cimos/etchy/compare/v0.1.2...v0.2.0

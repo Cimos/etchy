@@ -273,7 +273,7 @@
   <section id="get">
     <span class="label">Get it</span>
     <h2 style="font-size:28px;margin:10px 0 6px">Run it locally, gate it in CI.</h2>
-    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.3.1" style="color:var(--copper-1);font-weight:700">Download v0.3.1</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
+    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.4.0" style="color:var(--copper-1);font-weight:700">Download v0.4.0</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
     <div class="getgrid">
       <div class="getcard">
         <div class="label" style="margin-bottom:10px">Install &amp; run</div>
@@ -281,7 +281,7 @@
 brew install --cask cimos/etchy/etchy
 
 <span class="out"># Container</span>
-docker pull ghcr.io/cimos/etchy:v0.3.1
+docker pull ghcr.io/cimos/etchy:v0.4.0
 
 etchy old/ new/                    <span class="out"># per-layer summary</span>
 etchy old/ new/ --format json      <span class="out"># machine-readable, for CI</span>
@@ -293,7 +293,7 @@ etchy old/ new/ --html diff.html   <span class="out"># one self-contained report
 - name: PCB diff
   run: etchy old/ new/ --gate-layers copper --fail-on-area 0.5</pre>
         <p style="color:var(--muted);font-size:13px;margin:12px 0 10px">Or add the Action — five lines, and every pull request that touches Gerbers gets a sticky layer-by-layer diff comment:</p>
-        <pre class="code">- uses: Cimos/etchy@v0.3.1
+        <pre class="code">- uses: Cimos/etchy@v0.4.0
   with:
     old: fab/rev-a
     new: fab/rev-b
@@ -305,12 +305,12 @@ etchy old/ new/ --html diff.html   <span class="out"># one self-contained report
   <section id="roadmap">
     <span class="label">Release status &amp; roadmap</span>
     <div class="roadmap-head">
-      <h2>v0.3.1 is available.</h2>
+      <h2>v0.4.0 is available.</h2>
       <span class="sub">Released 23 December 2026.</span>
     </div>
     <div class="road">
-      <div class="item"><h3>What's new in 0.3.1</h3><p>The viewer reloads when a fab pack changes on disk, and PDF resolution is now a setting. The Windows desktop shortcut keeps its icon across upgrades. Broken arcs and malformed files now give a clear error, and drill files with many holes load much faster. See the <a href="https://github.com/Cimos/etchy/blob/main/CHANGELOG.md" style="color:var(--copper-1)">changelog</a> for the full list.</p></div>
-      <div class="item"><h3>Next up: quicker opening, then native KiCad</h3><p>Planned for 0.4.0: a small window for picking the old and new revisions, and faster loading. Planned for 0.5.0: read <code>.kicad_pcb</code> files directly so KiCad users can skip the Gerber export.</p></div>
+      <div class="item"><h3>What's new in 0.4.0</h3><p>etchy opens as a small window: drop in the old and new revision, or reopen a recent pair. Boards load in the background and more than twice as fast on the demo board. A bad path now shows its error in the window. See the <a href="https://github.com/Cimos/etchy/blob/main/CHANGELOG.md" style="color:var(--copper-1)">changelog</a> for the full list.</p></div>
+      <div class="item"><h3>Next up: KiCad and Altium designs</h3><p>Planned for 0.5.0: compare schematics by parts, values and nets, and open KiCad boards without exporting Gerbers, using the KiCad or altium_monkey you have installed.</p></div>
     </div>
   </section>
   </main>

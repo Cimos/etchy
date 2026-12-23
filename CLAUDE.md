@@ -13,10 +13,9 @@ ground-up in **Rust**. Successor to the Python tool gerber-diff (frozen at
 `Cimos/Gerber-Diff-Tool` v0.11). `etchy old/ new/` → crisp SVG overlay + change
 heatmap + JSON magnitudes, on any Gerber/Excellon fab pack.
 
-**Status (2026-12-23):** v0.3.1 is prepared (tag pending): reload on file change,
-a PDF DPI setting, fuzz fixes and the Windows shortcut icon. v0.3.0 was released
-2026-11-23. Next is v0.4.0, a small opening window and faster loading. Native
-KiCad input is planned for v0.5.0.
+**Status (2026-12-23):** v0.4.0 is prepared (tag pending): the small opening window
+and faster loading. Next is v0.5.0: KiCad and Altium schematics compared by parts,
+values and nets, and KiCad boards, through installed tools.
 
 ## Decisions that constrain the work (from `docs/PRODUCT_DISCOVERY.md`)
 
@@ -29,7 +28,7 @@ KiCad input is planned for v0.5.0.
 - **Trust bar is top-tier: no silent misses.** Golden corpus + property + fuzz
   tests; fail-loud over wrong-but-quiet.
 - **Inputs:** Gerber RS-274X/X2, Excellon, schematic PDF (pixel); native KiCad
-  `.kicad_pcb` (then Altium `.PcbDoc`) parsed directly is planned for 0.4.0 — see
+  `.kicad_pcb` (then Altium `.PcbDoc`) parsed directly is planned for later — see
   `docs/design/native-cad-ingestion/`. **Non-goals:** IPC-2581/ODB++, native
   schematics, net/connectivity diff, BOM/component diff, DRC. The native object
   change list shows net names as labels only. Hold this line — don't drift into
@@ -45,7 +44,7 @@ KiCad input is planned for v0.5.0.
 | `etchy-cli` | binary `etchy` — primary CLI/CI surface. Exit codes: 0 no diff · 1 diff · 2 error. |
 | `etchy-gui` | native egui viewer (separate binary; never compiled headless). |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; uses pure-Rust `hayro`). |
-| `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (0.4.0 work in progress). |
+| `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (work in progress). |
 
 ## Conventions
 
@@ -60,6 +59,6 @@ KiCad input is planned for v0.5.0.
 ## Next work
 
 See `docs/ROADMAP.md` "Where we are" and `docs/REQUIREMENTS.md` for statuses.
-Current front: the opening window and faster loading (0.4.0, #389); then native KiCad parsing
-(0.5.0, `docs/design/native-cad-ingestion/plan.md`); WSLg clicks (#203).
-v0.3.1 is prepared and v0.3.0 is released (2026-11-23); the container is on ghcr and the repo is public.
+Current front: comparing KiCad and Altium designs (0.5.0,
+`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`); WSLg clicks (#203).
+v0.4.0 is prepared and v0.3.1 is tagged; the container is on ghcr and the repo is public.
