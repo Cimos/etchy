@@ -711,18 +711,9 @@ fn the_copy_has_no_links() {
 fn no_name_of_the_design_is_used_for_the_copy() {
     let _one = one_at_a_time();
     let b = Bench::new();
-    let mut names = vec![
-        "~x",
-        "~",
-        "$HOME",
-        "${HOME}",
-        "%TEMP%",
-        "-o",
-        "a b",
-        "etchy-s00001",
-    ];
+    let mut names = vec!["~x", "~", "$HOME", "%TEMP%", "-o", "a b", "etchy-s00001"];
     if cfg!(unix) {
-        names.extend([r"..\x", r"\x", r"C:\x", "a\"b", "CON"]);
+        names.extend(["a\"b", "CON", "a:b"]);
     }
     for name in names {
         let file = format!("{name}.kicad_sch");

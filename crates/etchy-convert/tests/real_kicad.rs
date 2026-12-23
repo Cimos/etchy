@@ -357,6 +357,194 @@ fn files_of_older_versions_read_the_same() {
         .contains("before KiCad 6"));
 }
 
+/// A design in `a/b/design` and, beside `a`, a sheet with other parts that no name in the
+/// design may lead KiCad to. The name of the sheet is in the main sheet, or in the
+/// project's list of top-level sheets.
+struct Outside {
+    folder: tempfile::TempDir,
+}
+
+impl Outside {
+    fn new(name: &str, listed: bool) -> Self {
+        let source = corpus().join("sub-sheet/old");
+        let new = Self {
+            folder: tempfile::tempdir().unwrap(),
+        };
+        let main = fs::read_to_string(source.join("main.kicad_sch")).unwrap();
+        let quoted = serde_json::json!(name).to_string();
+        let mut project = serde_json::json!({ "text_variables": { "QQ": new.path("out") } });
+        let main = if listed {
+            let id = |n: u8| format!("00000000-0000-4000-8000-00000000000{n}");
+            project["schematic"]["top_level_sheets"] = serde_json::json!([
+                { "uuid": id(1), "name": "main", "filename": "main.kicad_sch" },
+                { "uuid": id(2), "name": "psu", "filename": name },
+            ]);
+            without_sheet(&main)
+        } else {
+            main.replace("\"psu.kicad_sch\"", &quoted)
+        };
+        new.write("a/b/design/main.kicad_sch", &main);
+        new.write("a/b/design/main.kicad_pro", &project.to_string());
+        let evil = new.psu().replace("\"R4\"", "\"R94\"");
+        new.write("out/evil.kicad_sch", &evil.replace("\"R5\"", "\"R95\""));
+        new.write("out/psu.kicad_sch", &evil.replace("\"R5\"", "\"R95\""));
+        new
+    }
+
+    fn psu(&self) -> String {
+        fs::read_to_string(corpus().join("sub-sheet/old/psu.kicad_sch")).unwrap()
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Changes the file that names the sheets.
+    fn edit(&self, edit: impl Fn(&str) -> String) {
+        let path = self.path("a/b/design/main.kicad_sch");
+        let text = fs::read_to_string(&path).unwrap();
+        let new = edit(&text);
+        assert_ne!(text, new);
+        fs::write(path, new).unwrap();
+    }
+
+    fn parts(&self, tool: &Tool) -> Result<BTreeSet<String>, String> {
+        let main = self.path("a/b/design/main.kicad_sch");
+        let loaded = load_schematic(&main, tool, &Cancel::default());
+        let loaded = loaded.map_err(|e| e.to_string())?;
+        Ok(loaded.circuit.parts().keys().cloned().collect())
+    }
+
+    /// Whether KiCad opens the outside sheet if it gets the design itself.
+    fn is_opened_by_kicad(&self, tool: &Tool) -> bool {
+        self.raw_netlist(tool).contains("\"R94\"")
+    }
+
+    fn raw_netlist(&self, tool: &Tool) -> String {
+        let out = self.path("netlist.xml");
+        let main = self.path("a/b/design/main.kicad_sch");
+        let args = [
+            "sch", "export", "netlist", "--format", "kicadxml", "--output",
+        ];
+        let mut args = args.map(OsStr::new).to_vec();
+        args.extend([out.as_os_str(), main.as_os_str()]);
+        run(tool, &args, Duration::from_secs(120), &Cancel::default()).unwrap();
+        fs::read_to_string(out).unwrap()
+    }
+}
+
+/// Whether this KiCad reads the project's list of top-level sheets. 10.0.9 does. 9 and
+/// 10.0.5 leave all but the first out, and etchy then stops.
+fn reads_lists(tool: &Tool) -> bool {
+    let plain = Outside::new("psu.kicad_sch", true);
+    plain.write("a/b/design/psu.kicad_sch", &plain.psu());
+    plain.raw_netlist(tool).contains("\"R4\"")
+}
+
+/// The main sheet without its one sheet symbol.
+fn without_sheet(main: &str) -> String {
+    let start = main.find("(sheet ").or(main.find("(sheet\n")).unwrap();
+    let mut open = 0;
+    let end = main[start..].find(|c| {
+        open += i32::from(c == '(') - i32::from(c == ')');
+        open == 0
+    });
+    format!("{}{}", &main[..start], &main[start + end.unwrap() + 1..])
+}
+
+/// Designs that make KiCad itself open a file outside of them, while the name looks like
+/// that of a file inside. etchy has to stop before it runs KiCad.
+#[test]
+fn a_design_can_not_lead_kicad_elsewhere() {
+    let Some(tool) = kicad() else { return };
+    let (ten, lists) = (has_variants(&tool), reads_lists(&tool));
+    for listed in [false, true] {
+        // Before KiCad 6 the second property is the file, whatever its name.
+        let old = Outside::new("psu.kicad_sch", listed);
+        old.write("a/b/design/psu.kicad_sch", &old.psu());
+        let evil = old.path("out/evil.kicad_sch").display().to_string();
+        let evil = evil.replace('\\', "/");
+        old.edit(|text| {
+            let property =
+                format!("(property \"X\" \"{evil}\" (at 0 0 0)) (property \"Sheetfile\"");
+            text.replace("(version 20250114)", "(version 20200310)")
+                .replace("(property \"Sheetfile\"", &property)
+        });
+        if !listed {
+            assert!(old.is_opened_by_kicad(&tool));
+        }
+        assert!(old.parts(&tool).unwrap_err().contains("before KiCad 6"));
+
+        if cfg!(unix) {
+            let name = r"..\..\..\out\evil.kicad_sch";
+            let back = Outside::new(name, listed);
+            back.write(&format!("a/b/design/{name}"), &back.psu());
+            assert!((listed && !lists) || back.is_opened_by_kicad(&tool));
+            assert!(back.parts(&tool).unwrap_err().contains("rename"));
+        }
+
+        for (name, by_kicad) in [
+            ("${QQ}/psu.kicad_sch", ten && !listed),
+            // This one is not tried on KiCad: it opens the home folder.
+            ("~/psu.kicad_sch", false),
+        ] {
+            let design = Outside::new(name, listed);
+            design.write(&format!("a/b/design/{name}"), &design.psu());
+            assert!(!by_kicad || design.is_opened_by_kicad(&tool), "{name}");
+            let e = design.parts(&tool).unwrap_err();
+            assert!(e.contains(name) && e.contains("KiCad"), "{e}");
+        }
+    }
+}
+
+/// Odd names that are only names. KiCad reads etchy's copy, so what it makes of them does
+/// not matter.
+#[test]
+fn odd_sheet_names_give_the_right_sheet() {
+    let Some(tool) = kicad() else { return };
+    let expected: BTreeSet<String> = ["C1", "C2", "R1", "R2", "R3", "R4", "R5", "U1"]
+        .map(String::from)
+        .into();
+    let lists = reads_lists(&tool);
+    for listed in [false, true] {
+        for name in [
+            r"sub\psu.kicad_sch",
+            "sub/psu.kicad_sch",
+            "$QQ/psu.kicad_sch",
+            "$(QQ)/psu.kicad_sch",
+            "%QQ%/psu.kicad_sch",
+            "~x.kicad_sch",
+            "@{1+1}.kicad_sch",
+            "a{slash}b.kicad_sch",
+            "../../psu.kicad_sch",
+        ] {
+            let design = Outside::new(name, listed);
+            let file = format!("a/b/design/{}", name.replace('\\', "/"));
+            design.write(&file, &design.psu());
+            // Other fields of a sheet stay, as text.
+            if !listed {
+                let evil = design.path("out/evil.kicad_sch").display().to_string();
+                let evil = evil.replace('\\', "/");
+                design.edit(|text| {
+                    let more =
+                        format!("(property \"X\" \"{evil}\" (at 0 0 0)) (property \"Sheetname\"");
+                    text.replace("(property \"Sheetname\"", &more)
+                });
+            }
+            match design.parts(&tool) {
+                Ok(parts) => assert_eq!(parts, expected, "{name}"),
+                Err(e) => assert!(listed && !lists, "{name}: {e}"),
+            }
+        }
+    }
+}
+
 /// A sheet given by its whole path, as KiCad writes for one on another drive. KiCad
 /// gets the way to etchy's copy instead and reads the same.
 #[test]

@@ -359,16 +359,6 @@ fn sheet_file(parent: &Path, sub: &Sub, opener: &Opener) -> Result<PathBuf, Conv
         return Ok(file);
     }
     let within = format!("sheet \"{}\" in {}", sub.name, parent.display());
-    if let Some(start) = sub.file.find("${") {
-        let end = sub.file[start..]
-            .find('}')
-            .map_or(sub.file.len(), |e| start + e + 1);
-        return bad(format!(
-            "{within} uses the variable {}, which KiCad does not fill in here; \
-             give the sheet's file as a plain path",
-            &sub.file[start..end]
-        ));
-    }
     bad(format!(
         "{} is missing; it is the file of {within}",
         file.display()
@@ -1322,14 +1312,74 @@ mod tests {
     #[test]
     fn unresolved_variable_is_named() {
         let d = Design::new();
-        // KiCad's command line does not fill in any variable here, not even its
-        // own KIPRJMOD, and leaves the sheet out without a word.
+        // KiCad 10 fills in the project's variables here and KiCad 9 does not.
         for file in ["${LIB}/x.kicad_sch", "${KIPRJMOD}/x.kicad_sch"] {
             d.sheet("main.kicad_sch", &[("a", file)], "");
             d.sheet("x.kicad_sch", &[], "");
             let e = d.error();
             assert!(e.contains(&file[..file.find('/').unwrap()]), "{e}");
             assert!(e.contains("main.kicad_sch"), "{e}");
+        }
+    }
+
+    /// KiCad would open another file than the one with this name.
+    #[test]
+    fn names_that_kicad_reads_otherwise_are_refused() {
+        let names = [
+            "~/x.kicad_sch",
+            "~me/x.kicad_sch",
+            r"~\\x.kicad_sch",
+            "${QQ}/x.kicad_sch",
+            "a${QQ}.kicad_sch",
+            "file:///x.kicad_sch",
+            " x.kicad_sch",
+            "x.kicad_sch ",
+        ];
+        for name in names {
+            let d = Design::new();
+            d.sheet("main.kicad_sch", &[("a", name)], "");
+            assert!(d.error().contains("KiCad"), "{name}: {}", d.error());
+            // And in the project's list, where the sheet itself is fine.
+            d.sheet("main.kicad_sch", &[], "");
+            assert!(d.read().is_ok());
+            let name = name.replace(r"\\", r"\");
+            let list = serde_json::json!({ "schematic": { "top_level_sheets": [
+                { "filename": "main.kicad_sch" }, { "filename": name }
+            ] } });
+            d.write("main.kicad_pro", &list.to_string());
+            assert!(d.error().contains("KiCad"), "{name}: {}", d.error());
+        }
+        // These are only names.
+        for name in ["~x.kicad_sch", "$HOME/x.kicad_sch", "a~/%QQ%.kicad_sch"] {
+            let d = Design::new();
+            d.sheet("main.kicad_sch", &[("a", name)], "");
+            d.sheet(name, &[], "");
+            assert!(d.read().is_ok(), "{name}");
+        }
+    }
+
+    /// KiCad takes `\` for a folder on every system.
+    #[test]
+    fn a_backslash_is_a_folder_as_for_kicad() {
+        let list = r#"{"schematic": {"top_level_sheets": [{"filename": "sub\\psu.kicad_sch"}]}}"#;
+        for listed in [false, true] {
+            let d = Design::new();
+            if listed {
+                d.sheet("main.kicad_sch", &[], "");
+                d.write("main.kicad_pro", list);
+            } else {
+                d.sheet("main.kicad_sch", &[("a", r"sub\\psu.kicad_sch")], "");
+            }
+            d.sheet("sub/psu.kicad_sch", &[], "");
+            let files = d.read().unwrap().files;
+            assert!(files.contains(&d.path("sub/psu.kicad_sch")), "{files:?}");
+            // On Linux a file can have that very name. KiCad does not open it.
+            if cfg!(unix) {
+                d.sheet(r"sub\psu.kicad_sch", &[], "");
+                assert!(d.error().contains("rename"), "{}", d.error());
+                fs::remove_file(d.path("sub/psu.kicad_sch")).unwrap();
+                assert!(d.error().contains("rename"), "{}", d.error());
+            }
         }
     }
 

@@ -168,7 +168,17 @@ pub(crate) fn complete(
                     .values()
                     .map(|s| s.fields.get(&format!("{field} (copy 1)")));
                 if let Some(Some(first)) = firsts.find(Option::is_some) {
-                    part.fields.insert(field, first.clone());
+                    part.fields.insert(field.clone(), first.clone());
+                }
+                // With one unit the plain field is the first copy, so that one would be
+                // listed twice. If it is left out and there is a second one, it is the
+                // same as the plain field, so nothing is lost.
+                let copy = format!("{field} (copy 1)");
+                if units.len() == 1 && part.fields.get(&copy) == part.fields.get(&field) {
+                    part.fields.remove(&copy);
+                    if open.remove(&copy) {
+                        open.insert(field);
+                    }
                 }
             }
             let names: Vec<&str> = repeated.into_iter().collect();
