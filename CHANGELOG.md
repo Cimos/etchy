@@ -22,6 +22,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   the open PDF pair and keeps the page, zoom, position and rulers (#223).
 
 ### Changed
+- Boards load faster: the files of a fab pack are parsed in parallel, and the
+  command line loads both revisions at the same time. Results, warnings and
+  errors are the same as before.
 - Viewer: a schematic PDF pair too big for the raster caps at the chosen DPI
   now renders at the highest DPI that fits instead of refusing to load. A
   warning in the warnings chip and the Pages panel names the DPI used, the

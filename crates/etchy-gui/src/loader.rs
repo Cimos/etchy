@@ -55,17 +55,15 @@ pub fn board_from_bytes(
 ) -> Result<(Board, Option<GerberFormat>, Vec<String>)> {
     let mut files: Vec<(String, Vec<u8>)> = files.into_iter().collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut builder = etchy_core::BoardBuilder::new();
-    for (name, bytes) in files {
+    for (name, bytes) in &files {
         if bytes.len() as u64 > MAX_LAYER_FILE_BYTES {
             bail!(
                 "{name} is {} bytes, over the {MAX_LAYER_FILE_BYTES}-byte per-file limit",
                 bytes.len()
             );
         }
-        builder.push(name, bytes)?;
     }
-    Ok(builder.finish())
+    Ok(etchy_core::board_from_bytes(files)?)
 }
 
 /// Walk a directory (one level), read each Gerber file, classify it, and
