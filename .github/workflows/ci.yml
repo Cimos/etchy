@@ -138,7 +138,7 @@ jobs:
       # regenerate the corpus here — that step relied on python3, which the
       # GitHub-hosted Windows runner doesn't provide, and on a bash-only guard.
       - name: Test
-        run: cargo test --locked --workspace --features "$TEST_TOOLS"
+        run: cargo test --no-fail-fast --locked --workspace --features "$TEST_TOOLS"
 
   # Schematics compared with real KiCad 9 and 10, in KiCad's own images pinned by
   # digest. Only a few small crates are built, so there is no cache. Most of the

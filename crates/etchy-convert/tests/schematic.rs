@@ -627,10 +627,12 @@ fn a_program_behind_a_link_into_the_design_is_not_run() {
     )
     .unwrap();
     symlink(b.path("design/main.kicad_sch"), b.path("opened.kicad_sch")).unwrap();
-    let real = |p: &str| b.path(p);
     let folders = design_folders(&b.path("design/main.kicad_sch")).unwrap();
+    // Where links lead. The temporary folder itself is behind a link on macOS.
     for folder in ["design", "design/sheets", "real"] {
-        assert!(folders.contains(&real(folder)), "{folder} in {folders:?}");
+        let folder = fs::canonicalize(b.path(folder)).unwrap();
+        let known = |f: &PathBuf| fs::canonicalize(f).is_ok_and(|f| f == folder);
+        assert!(folders.iter().any(known), "{folder:?} in {folders:?}");
     }
     // KiCad looks for sheets beside the link and not beside the file it leads to, so
     // this design is not complete, and then nothing may be run.
