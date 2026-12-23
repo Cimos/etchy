@@ -14,7 +14,8 @@
 //! - `copy FILE`: writes FILE's content to the path after `--output`
 //! - `copy-named`: the same, for the file that `test_netlist` in the project names
 //! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
-//!   INPUT and its folder in place of FOLDER
+//!   INPUT, its folder in place of FOLDER, and in place of COPY what the names of all
+//!   copied sheets start with, before their number. `complain` fills these in too
 //! - `record FILE`: writes the arguments and the current folder to FILE
 //! - `litter FILE`: writes FILE beside the input, as KiCad does
 
@@ -46,7 +47,7 @@ fn main() {
     for (key, value) in steps {
         match key {
             "print" => println!("{value}"),
-            "complain" => eprintln!("{value}"),
+            "complain" => eprintln!("{}", filled(value, args.last())),
             "flood" => {
                 let block = vec![b'x'; value.parse().expect("a size")];
                 std::io::stderr().write_all(&block).expect("error output");
@@ -76,11 +77,8 @@ fn main() {
             "copy-filled" => {
                 let at = args.iter().position(|a| a == "--output");
                 let to = &args[at.expect("--output is given") + 1];
-                let input = Path::new(args.last().expect("an input"));
-                let folder = input.parent().expect("a folder").display().to_string();
                 let text = fs::read_to_string(value).expect("the netlist");
-                let text = text.replace("INPUT", &input.display().to_string());
-                fs::write(to, text.replace("FOLDER", &folder)).expect("write the output");
+                fs::write(to, filled(&text, args.last())).expect("write the output");
             }
             "save-folder" => {
                 let input = Path::new(args.last().expect("an input"));
@@ -113,6 +111,15 @@ fn main() {
             other => panic!("unknown step {other}"),
         }
     }
+}
+
+fn filled(text: &str, input: Option<&String>) -> String {
+    let input = Path::new(input.expect("an input"));
+    let folder = input.parent().unwrap_or(Path::new(""));
+    let name = input.file_stem().unwrap_or_default().to_string_lossy();
+    text.replace("INPUT", &input.display().to_string())
+        .replace("FOLDER", &folder.display().to_string())
+        .replace("COPY", name.trim_end_matches("00001"))
 }
 
 fn save(from: &Path, to: &Path, links: &mut String) {

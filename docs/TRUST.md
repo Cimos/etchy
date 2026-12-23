@@ -138,6 +138,11 @@ A design can come from anyone, so opening one is limited:
   etchy checked, as plain files in one folder with names that etchy makes up. No name from
   the design is used for a file or left where KiCad takes a sheet's file from. Library
   tables and settings that name files are left out. Tests try this on real KiCad 9 and 10.
+- **The names in the copy don't get into the result.** They have a random part that is new
+  on each run and is nowhere in the design, so etchy can tell them from the design's own
+  text and put the real names back. KiCad 10 can calculate with text, and etchy can't undo
+  that. A design with a calculation (`@{...}`) that also uses a file's or the project's
+  name in text, such as `${FILENAME}`, gives an error with KiCad 10.
 - **A sheet's file has to be the one KiCad opens.** etchy refuses a name that KiCad reads
   as something else than it says: with `${...}` in it, a home folder (`~/`), an address, or
   spaces at its ends. `\` is a folder, as in KiCad, also on Linux and macOS. A file there

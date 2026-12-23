@@ -128,6 +128,21 @@ impl Bench {
     }
 }
 
+/// The files that KiCad got, with `COPY` for what is new in their names on each run.
+fn copied(folder: &Path) -> BTreeMap<String, String> {
+    let files = fs::read_dir(folder).unwrap().map(|e| e.unwrap());
+    let files: BTreeMap<String, String> = files
+        .map(|e| {
+            let name = e.file_name().into_string().unwrap();
+            (name, fs::read_to_string(e.path()).unwrap())
+        })
+        .collect();
+    let first = files.keys().find_map(|n| n.strip_suffix("00001.kicad_sch"));
+    let first = first.unwrap().to_string();
+    let plain = |text: &str| text.replace(&first, "COPY");
+    files.iter().map(|(n, t)| (plain(n), plain(t))).collect()
+}
+
 /// Parts with their sheets, and the sheets KiCad lists.
 fn netlist(parts: &[(&str, &str)], sheets: &[&str]) -> String {
     let sheets: String = sheets
@@ -302,7 +317,7 @@ fn design_folder_is_untouched() {
         ["sch", "export", "netlist", "--format", "kicadxml"]
     );
     assert_eq!(args[5], "--output");
-    assert!(args[7].ends_with("etchy-s00001.kicad_sch"));
+    assert!(args[7].ends_with("00001.kicad_sch"));
     assert!(!args[7].starts_with(b.path("design").to_str().unwrap()));
 }
 
@@ -334,18 +349,14 @@ fn kicad_gets_no_paths_to_other_files() {
         &format!("save-folder {}\ncopy NETLIST", seen.display()),
     )
     .unwrap();
-    let mut names: Vec<String> = fs::read_dir(&seen)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
+    let names: Vec<String> = copied(&seen).into_keys().collect();
     let expected = [
-        "etchy-s00001.kicad_pro",
-        "etchy-s00001.kicad_sch",
-        "etchy-s00002.kicad_sch",
+        "COPY00001.kicad_pro",
+        "COPY00001.kicad_sch",
+        "COPY00002.kicad_sch",
     ];
     assert_eq!(names, expected);
-    let project = fs::read_to_string(seen.join("etchy-s00001.kicad_pro")).unwrap();
+    let project = copied(&seen)["COPY00001.kicad_pro"].clone();
     assert!(!project.contains("evil"), "{project}");
     assert!(
         project.contains("Lite") && project.contains("kept"),
@@ -668,20 +679,20 @@ fn kicad_opens_only_copies_of_what_etchy_read() {
             &format!("save-folder {}\ncopy NETLIST", seen.display()),
         )
         .unwrap();
-        let main = fs::read_to_string(seen.join("etchy-s00001.kicad_sch")).unwrap();
+        let main = copied(&seen)["COPY00001.kicad_sch"].clone();
         assert!(
-            main.contains(r#""Sheetfile" "etchy-s00002.kicad_sch""#),
+            main.contains(r#""Sheetfile" "COPY00002.kicad_sch""#),
             "{name}: {main}"
         );
         assert!(!main.contains(name.as_str()), "{main}");
-        let project = fs::read_to_string(seen.join("etchy-s00001.kicad_pro")).unwrap();
+        let project = copied(&seen)["COPY00001.kicad_pro"].clone();
         let project: serde_json::Value = serde_json::from_str(&project).unwrap();
         let tops = &project["schematic"]["top_level_sheets"];
         assert_eq!(
             *tops,
-            serde_json::json!([{ "filename": "etchy-s00001.kicad_sch" }])
+            serde_json::json!([{ "filename": "COPY00001.kicad_sch" }])
         );
-        assert!(seen.join("etchy-s00002.kicad_sch").is_file());
+        assert!(copied(&seen).contains_key("COPY00002.kicad_sch"));
     }
 }
 
@@ -701,8 +712,11 @@ fn the_copy_has_no_links() {
     )
     .unwrap();
     assert_eq!(fs::read_to_string(b.path("seen.links")).unwrap(), "");
-    let copy = fs::read(seen.join("etchy-s00002.kicad_sch")).unwrap();
-    assert_eq!(copy, fs::read(b.path("real/other.kicad_sch")).unwrap());
+    let copy = copied(&seen)["COPY00002.kicad_sch"].clone();
+    assert_eq!(
+        copy,
+        fs::read_to_string(b.path("real/other.kicad_sch")).unwrap()
+    );
 }
 
 /// Names that a system or KiCad could take for something else. None of them gets into
@@ -733,42 +747,144 @@ fn no_name_of_the_design_is_used_for_the_copy() {
             &[("R1", "/"), ("R2", "/"), ("R3", "/sub/")],
             &["/", "/sub/"],
         )
-        .replacen(
-            "1k",
-            "etchy-s00002.kicad_sch in FOLDER/etchy-s00002.kicad_sch",
-            1,
-        );
+        .replacen("1k", "COPY00002.kicad_sch in FOLDER/COPY00002.kicad_sch", 1);
         b.write("netlist.xml", &text);
         let seen = b.path("seen");
         fs::remove_dir_all(&seen).ok();
         let plan = format!(
-            "save-folder {}\ncomplain odd etchy-s00002.kicad_sch\ncopy-filled NETLIST",
+            "save-folder {}\ncomplain odd COPY00002.kicad_sch\ncopy-filled NETLIST",
             seen.display()
         );
         let s = b.load_with("10.0.5", &plan).unwrap();
-        let mut copies: Vec<String> = fs::read_dir(&seen)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        copies.sort();
+        let copies: Vec<String> = copied(&seen).into_keys().collect();
         let expected = [
-            "etchy-s00001.kicad_pro",
-            "etchy-s00001.kicad_sch",
-            "etchy-s00002.kicad_sch",
+            "COPY00001.kicad_pro",
+            "COPY00001.kicad_sch",
+            "COPY00002.kicad_sch",
         ];
         assert_eq!(copies, expected, "{name}");
-        let main = fs::read_to_string(seen.join("etchy-s00001.kicad_sch")).unwrap();
+        let main = copied(&seen)["COPY00001.kicad_sch"].clone();
         assert!(
             !main.contains(&format!(r#""Sheetfile" "{written}""#)),
             "{main}"
         );
-        if name != "etchy-s00001" {
-            assert_eq!(
-                s.circuit.parts()["R1"].fields["value"],
-                format!("{file} in {file}")
-            );
-            assert_eq!(s.warnings[0].text, format!("KiCad: odd {file}"));
-        }
+        assert_eq!(
+            s.circuit.parts()["R1"].fields["value"],
+            format!("{file} in {file}")
+        );
+        assert_eq!(s.warnings[0].text, format!("KiCad: odd {file}"));
         fs::remove_file(b.path("design").join(&file)).unwrap();
     }
+}
+
+/// Text of the design that looks like a name in the copy is the design's own.
+#[test]
+fn text_like_a_name_in_the_copy_is_not_touched() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let good = fs::read_to_string(b.path("netlist.xml")).unwrap();
+    for text in [
+        "etchy-s00001",
+        "etchy-s00002.kicad_sch",
+        "etchy-0123456789abcdef-00001",
+    ] {
+        b.write("netlist.xml", &good.replacen("1k", text, 1));
+        let s = b.load().unwrap();
+        assert_eq!(s.circuit.parts()["R1"].fields["value"], text);
+    }
+}
+
+/// Each name is put in once. What it contains is not looked at again.
+#[test]
+fn names_put_in_are_not_read_again() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let good = fs::read_to_string(b.path("netlist.xml")).unwrap();
+    // The name of each file has that of the next one in it, twice.
+    let names: Vec<String> = (2..16)
+        .map(|n| format!("{n:02} etchy-s{0:05} etchy-s{0:05}.kicad_sch", n + 1))
+        .collect();
+    let mut subs = String::new();
+    let mut sheets = String::new();
+    for (n, name) in names.iter().enumerate() {
+        b.write(
+            &format!("design/{name}"),
+            r#"(kicad_sch (version 20250114) (uuid "y"))"#,
+        );
+        subs += &format!(
+            r#"(sheet (uuid "n{n}") (property "Sheetname" "{n}") (property "Sheetfile" "{name}"))"#
+        );
+        sheets += &format!(r#"<sheet name="s" tstamps="/n{n}/"/>"#);
+    }
+    b.sheet("main", &["R1", "R2", "R3"], &subs);
+    let text = netlist(&[("R1", "/"), ("R2", "/"), ("R3", "/")], &["/"]);
+    let text = text.replacen("1k", "COPY00002.kicad_sch", 1);
+    b.write(
+        "netlist.xml",
+        &text.replacen("<sheet ", &format!("{sheets}<sheet "), 1),
+    );
+    let s = b.load_with("10.0.5", "copy-filled NETLIST").unwrap();
+    assert_eq!(s.circuit.parts()["R1"].fields["value"], names[0]);
+    b.write("netlist.xml", &good);
+}
+
+/// Nothing that differs from run to run is in the result, a warning or an error.
+#[test]
+fn two_runs_give_the_same() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let text = fs::read_to_string(b.path("netlist.xml")).unwrap();
+    b.write(
+        "netlist.xml",
+        &text.replacen("1k", "INPUT COPY00001 FOLDER COPY00002.kicad_sch", 1),
+    );
+    let long = "x".repeat(480);
+    let plans = [
+        "complain a INPUT b FOLDER c COPY00002 d\ncomplain COPY00001\ncopy-filled NETLIST"
+            .to_string(),
+        "complain a INPUT b FOLDER c COPY00002 d\nexit 1".into(),
+        // A long message is cut, but not within one of etchy's names.
+        format!("complain {long} FOLDER/COPY00002.kicad_sch\nexit 1"),
+        format!("complain {long} FOLDER/COPY00002.kicad_sch"),
+    ];
+    for plan in plans {
+        let load = || match b.load_with("10.0.5", &plan) {
+            Ok(s) => format!("{:?} {:?}", s.circuit, s.warnings),
+            Err(e) => e.to_string(),
+        };
+        let first = load();
+        assert_eq!(first, load());
+        assert!(!first.contains("etchy-"), "{first}");
+        assert!(
+            first.contains("main") || first.contains(&long[..400]),
+            "{first}"
+        );
+    }
+}
+
+/// Many properties in a large file take seconds and not hours.
+#[test]
+fn many_sheet_properties_are_written_in_one_go() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let more: String = (0..200_000)
+        .map(|n| format!(r#"(property "P{n}" "{n}") "#))
+        .collect();
+    b.sheet(
+        "main",
+        &["R1", "R2"],
+        &format!(
+            r#"(sheet (uuid "sub") (property "Sheetname" "psu") {more}
+            (property "Sheetfile" "sheets/psu.kicad_sch")) {}"#,
+            format!(r#"(text "{}")"#, "x".repeat(20_000)).repeat(1000)
+        ),
+    );
+    let seen = b.path("seen");
+    let started = std::time::Instant::now();
+    let plan = format!("save-folder {}\ncopy NETLIST", seen.display());
+    b.load_with("10.0.5", &plan).unwrap();
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    let main = &copied(&seen)["COPY00001.kicad_sch"];
+    assert_eq!(main.matches("(property \"P").count(), 200_000);
+    assert!(main.contains(r#"(property "P199999" "199999" (at 0 0 0))"#));
 }
