@@ -323,6 +323,8 @@ any fab pack, so every tool works on them.
   the same file in the folders beside this one, then other boards in the same folder.
 - **Warnings chip:** its first line has KiCad's version and the layers left out. What KiCad
   said and what etchy can't compare come after it.
+- **Copper out of date:** if a saved fill no longer fits its board, the top bar says so in
+  red beside the number of changed layers, and it is first in the warnings chip.
 - **Zones without copper:** the load stops with an error that names them and an "Open
   anyway" button. It goes for that load only: a reload or the next load asks again.
 - **Refused:** a KiCad board against a fab pack, and two boards that were read with

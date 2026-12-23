@@ -204,8 +204,10 @@ What backs it:
   filled area and straight line of the file, at its place and on each of its layers, and
   counts every hole by size and by the layers it goes through. One that is missing is an
   error. So is an empty, unfinished or unexpected file, and one that says it is of another
-  layer. All 19 boards of KiCad's demos pass on KiCad 10, and those that KiCad 9 can read
-  pass there.
+  layer. Of the 19 boards in KiCad 10's demos, 18 can be compared from the command line.
+  The other, RoyalBlue54L-Feather, has 183 vias with a drill of 0.00001 mm, which KiCad
+  writes as 0; etchy names them and stops. Of KiCad's 19 board templates, 18 open. The
+  other has a zone that was never filled, and opens with `--allow-unfilled-zones`.
 - **The plots were checked against a second plot.** A test draws the pads, tracks, vias,
   filled areas and holes of both Mad_RP2040 boards straight from the file, with nothing of
   KiCad. On the inner layers the two are the same. On the outer ones KiCad draws the round
@@ -215,7 +217,27 @@ What backs it:
   pad, a filled area, text, the outline, and the mask and paste settings, on real KiCad 9
   and 10 in CI.
 - **etchy's copy plots the same as the design.** A test has KiCad plot the design itself as
-  well, and the files are the same but for the date. That holds for all of KiCad's demos.
+  well, and the files are the same but for the date. That holds for all of KiCad's demos
+  and templates that can be opened.
+- **Copper that is out of date is said, not hidden.** KiCad saves a board with whatever
+  copper its zones had, and plots that. So a track moved into a zone and not filled again
+  makes no difference in the plots. etchy says that the fill may be out of date, first of
+  all warnings and beside the result in every output, when:
+  - copper of another net, a hole, the board's edge or a keepout is in a zone's copper, or
+    closer to it than the zone's clearance;
+  - a zone's copper is outside of its outline;
+  - a zone's net, outline, priority or fill settings changed, or the clearances in the design
+    rules or net classes did, and its copper is the same as before;
+  - the board's edge changed at a zone, or something that copper went around is gone, and the
+    copper is the same, or a pad of the zone's own net is new or changed and its copper is not.
+
+  The exit code does not change for this, as for any warning. On KiCad's demos it speaks up
+  for 2 of 18 boards, and filling those again in KiCad does change that copper. It was also
+  measured with 250 random edits of Mad_RP2040, each filled again by KiCad 10 to see what is
+  true: 193 of the 200 that made the copper out of date were reported. In the other 7 a track
+  or via was deleted, which is listed as a change itself, and up to 0.65 mm² of copper that
+  would grow into its place was not mentioned. There was no warning without a cause: in 5 more
+  a zone's clearance had changed, and filling it again gave the same copper.
 
 As with schematics, both designs are read before any program is run, no program is run from
 their folders, and KiCad gets only a copy with etchy's own file names:
@@ -239,8 +261,15 @@ What is not compared:
 - **Copper that makes no difference.** The result is about the board that is made, not
   about objects. A track under a filled area of its own net can be moved or removed with
   nothing listed, because the copper is the same.
-- **Zones as drawn.** A zone's saved copper is compared. If its outline or settings changed
-  and it was not filled again, nothing is listed until it is. etchy never fills zones.
+- **Zones as drawn.** A zone's saved copper is compared. etchy never fills zones, and says
+  when the copper may be out of date, as above. It can't tell every case: rules that ask for
+  more than the zone's own clearance are not looked at, and neither are custom pads, and pads
+  and vias whose rings are left out where nothing connects. With clearances in the design
+  rules, only copper that touches is found.
+- **The plot settings saved in the board.** Every board is plotted the same way. If a board
+  has settings that would give the maker other files, such as silkscreen cut away at the
+  mask, layers drawn on all others, or another origin, etchy lists them, and lists where the
+  two boards differ.
 - User, courtyard, fabrication, adhesive, margin, drawing and comment layers. The report
   names those with something on them.
 - Pictures on the board, which KiCad does not plot. etchy warns if one is on a plotted
@@ -255,7 +284,12 @@ What is not compared:
 - **Text in a font you don't have.** KiCad takes another one and etchy shows its message.
   Both sides are drawn the same way, but not as on a computer with the font.
 
-Files from before KiCad 6 are refused, and so are formats newer than KiCad 10.
+A zone that was filled and has no copper on a layer, as where another zone covers it, is a
+warning. One that was never filled is an error. An item on a layer that is switched off is
+an error only if it would have been plotted.
+
+Files from before KiCad 6 are refused, and so are formats newer than KiCad 10. A large board
+takes much memory: KiCad's largest demo, of 85 MB, 2.4 GB when it is compared with itself.
 
 ## Found a silent miss?
 

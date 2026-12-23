@@ -81,7 +81,8 @@ scripts/test-real-kicad.sh
 With a KiCad on your computer, `ETCHY_TEST_KICAD=1 cargo test -p etchy-convert --test
 real_kicad --test real_kicad_boards` uses that one, and fails if it finds none. `ETCHY_KICAD_CLI` picks the
 program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every schematic
-and board in it too. The cases are described in
+and board in it too. `ETCHY_KICAD_TEMPLATES` names its templates if they are not in
+`/usr/share/kicad/template`. The cases are described in
 [`corpus/native/kicad/schematics/README.md`](corpus/native/kicad/schematics/README.md).
 
 `committed_corpus_matches_ground_truth` skips unless the gitignored golden
