@@ -1,5 +1,5 @@
 VARIANTS (2)
-~ Lite       U5: value LM1 -> LM2, value (unit A) (as the part) -> LM1
+~ Lite       U5: value (unit B) (as the part) -> LM2
 ~ Solo       U5: fitted (as in the base design) -> no, fitted (unit A) (as the part) -> yes
 
 0 net changes, 0 renames, 0 part changes, 2 variant changes.

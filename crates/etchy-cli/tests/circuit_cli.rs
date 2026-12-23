@@ -24,13 +24,16 @@ impl Bench {
                 r#"(kicad_sch (version 20250114) (generator_version "9.0") (uuid "x")
                 (symbol (lib_id "L:R") (unit 1) (uuid "id") (property "Reference" "R1")))"#,
             );
-            bench.write(&format!("{side}/main.kicad_pro"), "{}");
+            // The project file travels to KiCad with the design, so it says which
+            // netlist the stand-in is to give.
+            let netlist = bench.path(&format!("{side}.xml")).display().to_string();
+            let project = serde_json::json!({ "test_netlist": netlist });
+            bench.write(&format!("{side}/main.kicad_pro"), &project.to_string());
             bench.netlist(side, "1k", "A");
         }
         let kicad = bench.kicad();
         fs::copy(env!("CARGO_BIN_EXE_fake-kicad-cli"), &kicad).unwrap();
-        // The netlist travels with the design under a name that etchy copies.
-        let plan = "version 10.0.5\ncopy-beside netlist.kicad_sym\n";
+        let plan = "version 10.0.5\ncopy-named\n";
         fs::write(kicad.with_extension("plan"), plan).unwrap();
         bench
     }
@@ -61,7 +64,7 @@ impl Bench {
             </components><nets><net name="{net}"><node ref="R1" pin="1"/><node ref="R1" pin="2"/>
             </net></nets></export>"#
         );
-        self.write(&format!("{side}/netlist.kicad_sym"), &text);
+        self.write(&format!("{side}.xml"), &text);
     }
 
     fn etchy(&self, args: &[&str]) -> Ran {
@@ -274,15 +277,24 @@ fn altium_files_say_not_yet() {
     }
 }
 
-/// Ctrl+C goes to etchy alone, so etchy has to stop KiCad and clean up.
+/// Ctrl+C goes to etchy alone, so etchy has to stop KiCad and clean up, whatever it
+/// is doing. `folders` is how many temporary folders there are at that moment.
 #[cfg(target_os = "linux")]
-#[test]
-fn ctrl_c_stops_kicad_and_cleans_up() {
+fn stops_on_ctrl_c(plan: &str, expected: usize) {
     use std::time::Duration;
     let _one = one_at_a_time();
     let b = Bench::new();
-    let plan = "version 10.0.5\nsleep 100\n";
-    fs::write(b.kicad().with_extension("plan"), plan).unwrap();
+    // A script that starts the real program, which must not be left running.
+    let real = b.path("real").join("kicad-cli");
+    fs::create_dir_all(b.path("real")).unwrap();
+    fs::copy(b.kicad(), &real).unwrap();
+    fs::write(real.with_extension("plan"), plan).unwrap();
+    fs::remove_file(b.kicad()).unwrap();
+    let script = format!("#!/bin/sh\n\"{}\" \"$@\"\nexit $?\n", real.display());
+    fs::write(b.kicad(), script).unwrap();
+    let runs = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+    fs::set_permissions(b.kicad(), runs).unwrap();
+
     fs::create_dir(b.path("tmp")).unwrap();
     let folders = || fs::read_dir(b.path("tmp")).unwrap().count();
     let mut child = Command::new(env!("CARGO_BIN_EXE_etchy"))
@@ -290,6 +302,7 @@ fn ctrl_c_stops_kicad_and_cleans_up() {
         .args(PAIR)
         .env("ETCHY_KICAD_CLI", b.kicad())
         .env("TMPDIR", b.path("tmp"))
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -299,16 +312,43 @@ fn ctrl_c_stops_kicad_and_cleans_up() {
             until()
         })
     };
-    // Each side has a folder for its copy and one for KiCad to run in.
-    assert!(wait(&|| folders() == 4));
+    // Linux refuses to write to a program that is running.
+    let stopped = || fs::OpenOptions::new().write(true).open(&real).is_ok();
+    assert!(wait(&|| folders() == expected && !stopped()));
     let pid = child.id().to_string();
     let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
     assert!(sent.success());
     assert_eq!(child.wait().unwrap().code(), Some(2));
     assert_eq!(folders(), 0);
-    // Linux refuses to write to a program that is still running.
-    let kicad = || fs::OpenOptions::new().write(true).open(b.kicad()).is_ok();
-    assert!(wait(&kicad));
+    assert!(wait(&stopped));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_stops_kicad_and_cleans_up() {
+    // Each side has a folder for its copy and one for KiCad to run in.
+    stops_on_ctrl_c("version 10.0.5\nsleep 100\n", 4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_during_the_version_check_cleans_up_too() {
+    stops_on_ctrl_c("slow-version 100\n", 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_after_kicad_has_finished_gives_no_result() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let plan = "version 10.0.5\ncopy-named\ninterrupt\n";
+    fs::write(b.kicad().with_extension("plan"), plan).unwrap();
+    let ran = b.etchy(&PAIR);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(
+        ran.stdout.is_empty() && ran.stderr.contains("cancelled"),
+        "{ran:?}"
+    );
 }
 
 /// The design is opened through a link, and `PATH` leads to a program that came
@@ -338,4 +378,76 @@ fn a_kicad_behind_a_linked_design_is_not_run() {
         assert_eq!(ran.code, 2, "{design} {ran:?}");
         assert!(ran.stderr.contains("design folder"), "{design} {ran:?}");
     }
+}
+
+/// No program is run, not even for its version, until both designs are known: the
+/// program could be in a folder that only the unreadable part would have named.
+#[test]
+fn nothing_runs_while_a_design_can_not_be_read() {
+    let _one = one_at_a_time();
+    let sub = r#"(kicad_sch (version 20250114) (uuid "y") (sheet (uuid "s1")
+        (property "Sheetname" "s") (property "Sheetfile" "../shared/x.kicad_sch"))
+        (sheet (uuid "s2") (property "Sheetname" "t") (property "Sheetfile" "gone.kicad_sch")))"#;
+    for (bad, good) in [("old", "new"), ("new", "old")] {
+        let b = Bench::new();
+        b.write(
+            "shared/x.kicad_sch",
+            r#"(kicad_sch (version 20250114) (uuid "z"))"#,
+        );
+        b.write(&format!("{bad}/main.kicad_sch"), sub);
+        let kicad = b.path("shared").join(b.kicad().file_name().unwrap());
+        fs::copy(b.kicad(), &kicad).unwrap();
+        let mark = b.path("mark");
+        let plan = format!("version 10.0.5\nmark {}\n", mark.display());
+        fs::write(kicad.with_extension("plan"), plan).unwrap();
+        let ran = b.run_with(Some(&kicad), &PAIR);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        // The message is about the design and the side it is on.
+        assert!(ran.stderr.contains("gone.kicad_sch is missing"), "{ran:?}");
+        assert!(ran.stderr.contains(&format!("{bad} revision")), "{ran:?}");
+        assert!(!ran.stderr.contains(&format!("{good} revision")), "{ran:?}");
+        assert!(!ran.stderr.to_lowercase().contains("kicad-cli"), "{ran:?}");
+        assert!(!mark.exists(), "the program was run");
+    }
+}
+
+/// Four small files that stand for over a million symbols.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_design_that_expands_without_end_is_refused_in_little_memory() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let symbols: String = (0..1000)
+        .map(|n| format!(r#"(symbol (lib_id "L:R") (uuid "r{n}") (property "Reference" "R{n}"))"#))
+        .collect();
+    for (name, next) in [("main", "1"), ("1", "2"), ("2", "3"), ("3", "")] {
+        let subs: String = (0..10)
+            .filter(|_| !next.is_empty())
+            .map(|n| {
+                format!(
+                    r#"(sheet (uuid "s{n}") (property "Sheetname" "s{n}")
+                    (property "Sheetfile" "{next}.kicad_sch"))"#
+                )
+            })
+            .collect();
+        let text = format!(r#"(kicad_sch (version 20250114) (uuid "{name}") {symbols} {subs})"#);
+        b.write(&format!("old/{name}.kicad_sch"), &text);
+    }
+    // 300 MB of address space for everything, threads included.
+    let started = std::time::Instant::now();
+    let out = Command::new("sh")
+        .current_dir(b.0.path())
+        .env("ETCHY_KICAD_CLI", b.kicad())
+        .args([
+            "-c",
+            "ulimit -v 300000; exec \"$0\" \"$@\"",
+            env!("CARGO_BIN_EXE_etchy"),
+        ])
+        .args(PAIR)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("over 200000 symbols"), "{error}");
+    assert!(started.elapsed().as_secs() < 10);
 }

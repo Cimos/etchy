@@ -70,6 +70,8 @@ pub(crate) struct Job {
     pub text: String,
     started: std::time::Instant,
     rx: Receiver<anyhow::Result<Done>>,
+    /// The schematics it reads.
+    designs: Vec<std::path::PathBuf>,
     cancel: etchy_convert::Cancel,
 }
 
@@ -116,6 +118,14 @@ fn fetch(origin: SourceOrigin, side: RevSide, how: &ReadHow) -> anyhow::Result<F
     })
 }
 
+/// The path of a schematic, if that is what `origin` is.
+fn schematic_path(origin: &SourceOrigin) -> Option<&std::path::Path> {
+    match origin {
+        SourceOrigin::Path(p) if etchy_convert::is_schematic(p) => Some(p),
+        _ => None,
+    }
+}
+
 /// Do what `req` asks. Runs on a job's thread; the tests call it directly.
 pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
     if req.reload {
@@ -134,11 +144,20 @@ pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
         };
     }
     let mut how = req.how;
-    let folders = how
-        .designs
-        .iter()
-        .flat_map(|d| etchy_convert::design_folders(d));
-    how.find.forbidden.extend(folders);
+    // Every design is read before any program is run, even to ask its version: it
+    // could have come with one of them. Old first, as below.
+    for (origin, side) in [(&req.old, RevSide::Old), (&req.new, RevSide::New)] {
+        if let Some(design) = origin.as_ref().and_then(schematic_path) {
+            let folders = etchy_convert::design_folders(design)
+                .with_context(|| format!("loading the {} revision", side.word()))?;
+            how.find.forbidden.extend(folders);
+        }
+    }
+    for design in &how.other_designs {
+        how.find
+            .forbidden
+            .extend(etchy_convert::design_folders(design)?);
+    }
     let how = &how;
     // Both sides at once. Old is checked first, so when both fail the same
     // error shows every time.
@@ -201,6 +220,8 @@ impl ViewApp {
         self.load_error = None;
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = req.how.cancel.clone();
+        let designs = [&req.old, &req.new].into_iter().flatten();
+        let designs = designs.filter_map(schematic_path).map(Into::into).collect();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             // Nobody listening means the job was cancelled.
@@ -214,6 +235,7 @@ impl ViewApp {
             text,
             started: std::time::Instant::now(),
             rx,
+            designs,
             cancel,
         });
     }
@@ -335,21 +357,25 @@ impl ViewApp {
         new: Option<SourceOrigin>,
         show: Option<Show>,
     ) -> Request {
-        // Neither design may bring its own kicad-cli, whichever side is loading.
-        let origins = [&old, &new, &self.origin_old, &self.origin_new];
-        let designs = origins.into_iter().flatten().filter_map(|o| match o {
-            SourceOrigin::Path(p) if etchy_convert::is_schematic(p) => Some(p.clone()),
-            _ => None,
+        // Neither design may bring its own kicad-cli, whichever side is loading. The
+        // folders of a loaded one are known, whatever is on disk by now.
+        let loaded = [&self.src_old, &self.src_new].into_iter().flatten();
+        let forbidden = loaded.flat_map(|src| match src {
+            LoadedSource::Schematic(s) => s.schematic.folders.clone(),
+            _ => vec![],
         });
+        let loading = self.jobs.iter().flat_map(|j| j.designs.iter().cloned());
         let kicad = self.kicad_path.trim();
+        let cancel = etchy_convert::Cancel::default();
         let how = ReadHow {
             find: etchy_convert::FindOptions {
                 explicit: (!kicad.is_empty()).then(|| kicad.into()),
-                // Filled in on the job's thread, because it reads the sheets.
-                forbidden: vec![],
+                // The job adds those of the designs it reads.
+                forbidden: forbidden.collect(),
+                cancel: cancel.clone(),
             },
-            designs: designs.collect(),
-            cancel: etchy_convert::Cancel::default(),
+            other_designs: loading.collect(),
+            cancel,
         };
         Request {
             old,
@@ -856,14 +882,29 @@ mod tests {
         let gone = SourceOrigin::Path("/no/such/etchy/main.kicad_sch".into());
         app.load_side(RevSide::New, gone, &ctx);
         settle(&mut app);
+        // The design's own problem, and not that KiCad is missing as well.
+        let error = app.load_error.clone().unwrap();
+        assert!(
+            error.contains("new revision") && error.contains("main.kicad_sch"),
+            "{error}"
+        );
+        assert!(!error.contains("kicad-cli"), "{error}");
+        assert!(app.circuit_shown());
+        assert_eq!(app.new_label, "rev2/main.kicad_sch");
+        assert!(app.src_new.as_ref().unwrap().label() == "rev2/main.kicad_sch");
+
+        // A design that can be read needs KiCad.
+        let p = Packs::new("needs-kicad", &["rev3"]);
+        let design = p.0.join("rev3/main.kicad_sch");
+        std::fs::write(&design, r#"(kicad_sch (version 20250114) (uuid "x"))"#).unwrap();
+        app.load_side(RevSide::New, SourceOrigin::Path(design), &ctx);
+        settle(&mut app);
         let error = app.load_error.clone().unwrap();
         assert!(
             error.contains("settings") && error.contains("kicad-cli"),
             "{error}"
         );
         assert!(app.circuit_shown());
-        assert_eq!(app.new_label, "rev2/main.kicad_sch");
-        assert!(app.src_new.as_ref().unwrap().label() == "rev2/main.kicad_sch");
 
         // The same when a file on disk changed.
         app.origin_new = Some(SourceOrigin::Path("/no/such/etchy/main.kicad_sch".into()));
@@ -943,13 +984,28 @@ mod tests {
 
     #[test]
     fn a_kicad_inside_either_design_is_refused() {
+        let ctx = egui::Context::default();
+        // A design that is loaded, and one that another job is still reading.
+        let (old, _) = testing::pair();
+        let mut old = std::sync::Arc::into_inner(old).unwrap();
+        old.folders = vec!["/b/old".into(), "/b/shared".into()];
         let mut app = app();
-        app.origin_old = Some(SourceOrigin::Path("/b/old/main.kicad_sch".into()));
-        let new = Some(SourceOrigin::Path("/b/new/main.kicad_sch".into()));
+        app.src_old = Some(schematic("a", &std::sync::Arc::new(old)));
         app.kicad_path = " /opt/kicad-cli ".into();
-        let how = app.load_request(None, new).how;
+        app.load_side(
+            RevSide::New,
+            SourceOrigin::Path("/b/new/main.kicad_sch".into()),
+            &ctx,
+        );
+        let how = app.load_request(None, None).how;
         assert_eq!(how.find.explicit, Some("/opt/kicad-cli".into()));
-        let designs = ["/b/new/main.kicad_sch", "/b/old/main.kicad_sch"];
-        assert_eq!(how.designs, designs.map(std::path::PathBuf::from));
+        assert_eq!(
+            how.find.forbidden,
+            ["/b/old", "/b/shared"].map(std::path::PathBuf::from)
+        );
+        assert_eq!(
+            how.other_designs,
+            [std::path::PathBuf::from("/b/new/main.kicad_sch")]
+        );
     }
 }

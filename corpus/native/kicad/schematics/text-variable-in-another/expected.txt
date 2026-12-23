@@ -1,0 +1,7 @@
+PARTS (1)
+~ R1         Note ${Whole} [RV=a, Whole=x/${RV}] -> ${Whole} [RV=b, Whole=x/${RV}]
+
+0 net changes, 0 renames, 1 part change.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.
+Warning, old revision: R1 has text variables that etchy can't fill in for certain, in Note; the text is compared as written, with what it uses
+Warning, new revision: R1 has text variables that etchy can't fill in for certain, in Note; the text is compared as written, with what it uses

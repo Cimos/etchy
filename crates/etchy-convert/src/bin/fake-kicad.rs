@@ -2,12 +2,17 @@
 //! `<its own name>.plan` beside it, one `key value` on each line:
 //!
 //! - `version 10.0.5`: what `version` prints
+//! - `mark FILE`: writes FILE as soon as it is run, also for `version`
+//! - `save-folder FOLDER`: copies the folder of the input to FOLDER, and writes the
+//!   name of every link in it to `FOLDER.links`
+//! - `slow-version SECONDS`: waits before it answers `version`
+//! - `interrupt`: sends Ctrl+C to the program that started this one (Unix)
 //! - `print TEXT`, `complain TEXT`: written to output and to error output
 //! - `flood N`: writes N bytes to both
 //! - `start PROGRAM`: runs another program and waits for it, as a script would
 //! - `sleep SECONDS`, `exit CODE`
 //! - `copy FILE`: writes FILE's content to the path after `--output`
-//! - `copy-beside NAME`: the same, for the file NAME beside the input
+//! - `copy-named`: the same, for the file that `test_netlist` in the project names
 //! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
 //!   INPUT and its folder in place of FOLDER
 //! - `record FILE`: writes the arguments and the current folder to FILE
@@ -27,7 +32,13 @@ fn main() {
         .collect();
     let args: Vec<String> = env::args().skip(1).collect();
 
+    for (_, file) in steps.iter().filter(|(key, _)| *key == "mark") {
+        fs::write(file, "run").expect("mark");
+    }
     if args.first().map(String::as_str) == Some("version") {
+        for (_, seconds) in steps.iter().filter(|(key, _)| *key == "slow-version") {
+            thread::sleep(Duration::from_secs(seconds.parse().expect("seconds")));
+        }
         let version = steps.iter().find(|(key, _)| *key == "version");
         println!("{}", version.map_or("10.0.5", |(_, v)| v));
         return;
@@ -47,13 +58,18 @@ fn main() {
                 status.expect("start the program");
             }
             "exit" => process::exit(value.parse().expect("a code")),
-            "copy" | "copy-beside" => {
+            "copy" | "copy-named" => {
                 let at = args.iter().position(|a| a == "--output");
                 let to = &args[at.expect("--output is given") + 1];
                 let input = Path::new(args.last().expect("an input"));
                 let from = match key {
-                    "copy" => value.into(),
-                    _ => input.with_file_name(value),
+                    "copy" => value.to_string(),
+                    _ => {
+                        let project = fs::read(input.with_extension("kicad_pro"));
+                        let project: serde_json::Value =
+                            serde_json::from_slice(&project.expect("a project")).expect("JSON");
+                        project["test_netlist"].as_str().expect("a name").into()
+                    }
                 };
                 fs::copy(from, to).expect("copy the output");
             }
@@ -66,6 +82,16 @@ fn main() {
                 let text = text.replace("INPUT", &input.display().to_string());
                 fs::write(to, text.replace("FOLDER", &folder)).expect("write the output");
             }
+            "save-folder" => {
+                let input = Path::new(args.last().expect("an input"));
+                let mut links = String::new();
+                save(
+                    input.parent().expect("a folder"),
+                    Path::new(value),
+                    &mut links,
+                );
+                fs::write(format!("{value}.links"), links).expect("the links");
+            }
             "record" => {
                 let folder = env::current_dir().expect("current folder");
                 let text = format!("{}\n{}\n", args.join("\n"), folder.display());
@@ -75,8 +101,32 @@ fn main() {
                 let input = Path::new(args.last().expect("an input"));
                 fs::write(input.with_file_name(value), "x").expect("litter");
             }
-            "version" => {}
+            #[cfg(unix)]
+            "interrupt" => {
+                let parent = std::os::unix::process::parent_id().to_string();
+                let sent = process::Command::new("kill")
+                    .args(["-INT", &parent])
+                    .status();
+                sent.expect("send Ctrl+C");
+            }
+            "version" | "mark" | "slow-version" => {}
             other => panic!("unknown step {other}"),
+        }
+    }
+}
+
+fn save(from: &Path, to: &Path, links: &mut String) {
+    fs::create_dir(to).expect("the folder");
+    for entry in fs::read_dir(from).expect("the files") {
+        let entry = entry.expect("a file");
+        let (path, copy) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().expect("its type");
+        if kind.is_symlink() {
+            links.push_str(&format!("{}\n", path.display()));
+        } else if kind.is_dir() {
+            save(&path, &copy, links);
+        } else {
+            fs::copy(&path, copy).expect("copy a file");
         }
     }
 }

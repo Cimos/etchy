@@ -19,6 +19,10 @@ pub enum WarningKind {
     UnconnectedNetWithPins,
     /// The units of one part have different fields or settings.
     UnitsDisagree,
+    /// A symbol has several fields with one name.
+    RepeatedField,
+    /// Text whose variables could not be filled in for certain.
+    TextVariables,
     /// Something is in the design that is not in the comparison.
     NotCompared,
     /// The file is a sheet of a larger schematic.
@@ -67,6 +71,13 @@ pub fn grouped(warnings: &[Warning]) -> Vec<String> {
             WarningKind::UnitsDisagree => {
                 "parts have units that do not agree on their fields or settings, \
                  and each unit is compared"
+            }
+            WarningKind::RepeatedField => {
+                "parts have several fields with one name, and each is compared"
+            }
+            WarningKind::TextVariables => {
+                "parts have text variables that could not be filled in for certain, so the text \
+                 is compared as written, with what it uses"
             }
             WarningKind::NotCompared => "parts or units are not fully compared",
             WarningKind::PartOfLargerSchematic => "files belong to a larger schematic",

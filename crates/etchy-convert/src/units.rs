@@ -5,10 +5,10 @@
 //! rest. It also leaves out "exclude from simulation", private fields and some of
 //! what a variant changes. All of that is in the files, so it is taken from there.
 //!
-//! The rule for a part with several units: the plain field is what KiCad says, and
-//! every unit that has something else gets a field of its own, such as
-//! `value (unit B)`. A unit that is not named has what KiCad says, so no unit can
-//! change without the part changing.
+//! The rule for a part with several units: the plain field has one answer, and every
+//! unit that says something else gets a field of its own, such as `value (unit B)`. A
+//! unit that is not named has the plain answer, so no unit can change without the
+//! part changing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +18,7 @@ use etchy_circuit::{
 
 use crate::netlist::{field_name, is_unit_field, unit_field, Netlist};
 use crate::sheets::{unit_letters, Settings, SheetTree, Unit, UnitVariant};
+use crate::variables::{Filled, Variables};
 use crate::ConvertError;
 
 type Fields = BTreeMap<String, String>;
@@ -45,14 +46,38 @@ fn usual(name: &str) -> &'static str {
 }
 
 /// Everything one symbol says, under etchy's names.
-fn said_by(unit: &Unit) -> Fields {
-    let fields = unit.fields.iter();
-    let mut said: Fields = fields
-        .map(|(n, text)| (field_name(n), text.clone()))
-        .collect();
-    said.extend(switch_fields(&unit.settings));
-    said.insert(FIELD_SYMBOL.into(), unit.symbol.clone());
-    said
+#[derive(Clone, Default)]
+struct Said {
+    fields: Fields,
+    /// Fields with text variables that could not be filled in for certain.
+    open: BTreeSet<String>,
+}
+
+impl Said {
+    fn add(&mut self, name: String, filled: Filled) {
+        if filled.certain {
+            self.open.remove(&name);
+        } else {
+            self.open.insert(name.clone());
+        }
+        self.fields.insert(name, filled.text);
+    }
+}
+
+fn said_by(unit: &Unit, variables: &Variables) -> Result<Said, ConvertError> {
+    let fill = |text: &str| variables.fill(text, &unit.fields, &unit.sheet_texts);
+    let mut said = Said::default();
+    for (name, text) in &unit.fields {
+        said.add(field_name(name), fill(text)?);
+    }
+    for (name, texts) in &unit.repeated {
+        for (n, text) in (1..).zip(texts) {
+            said.add(format!("{} (copy {n})", field_name(name)), fill(text)?);
+        }
+    }
+    said.fields.extend(switch_fields(&unit.settings));
+    said.fields.insert(FIELD_SYMBOL.into(), unit.symbol.clone());
+    Ok(said)
 }
 
 fn switch_fields(settings: &Settings) -> impl Iterator<Item = (String, String)> {
@@ -63,13 +88,23 @@ fn switch_fields(settings: &Settings) -> impl Iterator<Item = (String, String)> 
 }
 
 /// The same for one variant: what the variant says, then what the design says.
-fn said_in_variant(base: &Fields, variant: &UnitVariant) -> Fields {
+fn said_in_variant(
+    unit: &Unit,
+    base: &Said,
+    variant: &UnitVariant,
+    variables: &Variables,
+) -> Result<Said, ConvertError> {
+    let mut own = unit.fields.clone();
+    own.extend(variant.fields.clone());
     let mut said = base.clone();
     for (name, text) in &variant.fields {
-        said.insert(field_name(name), text.clone());
+        said.add(
+            field_name(name),
+            variables.fill(text, &own, &unit.sheet_texts)?,
+        );
     }
-    said.extend(switch_fields(&variant.settings));
-    said
+    said.fields.extend(switch_fields(&variant.settings));
+    Ok(said)
 }
 
 fn get<'a>(fields: &'a Fields, name: &str) -> &'a str {
@@ -109,12 +144,43 @@ pub(crate) fn complete(
         variants.entry(name.clone()).or_default();
     }
 
+    let variables = Variables::new(&tree.variables);
     for (designator, units) in &tree.units {
         let Some(part) = parts.get_mut(designator) else {
             continue;
         };
-        let said: BTreeMap<u64, Fields> = units.iter().map(|(n, u)| (*n, said_by(u))).collect();
-        let mut disagree: Vec<String> = complete_part(part, &said).into_iter().collect();
+        let mut said: BTreeMap<u64, Said> = BTreeMap::new();
+        for (n, unit) in units {
+            said.insert(*n, said_by(unit, &variables)?);
+        }
+        let done = complete_part(part, &said);
+        let mut disagree: Vec<String> = done.disagree.into_iter().collect();
+        let mut open = done.open;
+        // Adding a unit whose pins are not connected changes nothing else.
+        let letters: Vec<String> = units.keys().map(|n| unit_letters(*n)).collect();
+        part.fields.insert("units".into(), letters.join(", "));
+        let repeated: BTreeSet<&str> = units
+            .values()
+            .flat_map(|u| u.repeated.iter().map(|(name, _)| name.as_str()))
+            .collect();
+        if !repeated.is_empty() {
+            // KiCad 9 gives the last of them and KiCad 10 the first.
+            for name in &repeated {
+                let field = field_name(name);
+                let mut firsts = said
+                    .values()
+                    .map(|s| s.fields.get(&format!("{field} (copy 1)")));
+                if let Some(Some(first)) = firsts.find(Option::is_some) {
+                    part.fields.insert(field, first.clone());
+                }
+            }
+            let names: Vec<&str> = repeated.into_iter().collect();
+            let text = format!(
+                "{designator} has more than one field named {}; each is compared",
+                names.join(", ")
+            );
+            warnings.push(Warning::new(WarningKind::RepeatedField, designator, text));
+        }
         let listed_on = netlist.parts_per_sheet.iter();
         let listed_on = listed_on
             .filter(|(_, parts)| parts.contains(designator))
@@ -136,12 +202,33 @@ pub(crate) fn complete(
         for name in names {
             let variant: &mut Variant = variants.entry(name.clone()).or_default();
             let given = variant.remove(designator).unwrap_or_default();
-            let given = complete_variant(part, units, &said, name, given);
+            let mut in_variant = BTreeMap::new();
+            for (n, unit) in units {
+                let says = match unit.variants.get(name) {
+                    Some(variant) => said_in_variant(unit, &said[n], variant, &variables)?,
+                    None => said[n].clone(),
+                };
+                in_variant.insert(*n, says);
+            }
+            let (given, more) = complete_variant(part, &said, &in_variant, given);
+            open.extend(
+                more.into_iter()
+                    .map(|field| format!("{field} in variant {name}")),
+            );
             let new = |field: &String| is_unit_field(field) && !part.fields.contains_key(field);
             if given.keys().any(new) {
                 disagree.push(format!("variant {name}"));
             }
             variant.insert(designator.clone(), given);
+        }
+        if !open.is_empty() {
+            let names: Vec<&str> = open.iter().map(String::as_str).collect();
+            let text = format!(
+                "{designator} has text variables that etchy can't fill in for certain, in {}; the \
+                 text is compared as written, with what it uses",
+                names.join(", ")
+            );
+            warnings.push(Warning::new(WarningKind::TextVariables, designator, text));
         }
         if !disagree.is_empty() {
             let text = format!(
@@ -167,18 +254,44 @@ pub(crate) fn complete(
     Ok((circuit, warnings))
 }
 
-/// Returns the names that the units do not agree on.
-fn complete_part(part: &mut Part, said: &BTreeMap<u64, Fields>) -> BTreeSet<String> {
-    let mut disagree = BTreeSet::new();
-    let names: BTreeSet<&String> = said.values().flat_map(BTreeMap::keys).collect();
+#[derive(Default)]
+struct Done {
+    /// Names that the units do not agree on.
+    disagree: BTreeSet<String>,
+    /// Names where text that could not be filled in is now part of the result.
+    open: BTreeSet<String>,
+}
+
+/// The text that the plain field gets where units differ. KiCad's own answer comes
+/// from any of them, and from another one after a change, which would look like
+/// several changes. So it is that of the first unit, if there is no doubt that
+/// KiCad's answer is one of theirs. A switch can also come from a rule area, so
+/// there KiCad's answer stays.
+fn plain_answer(name: &str, said: &BTreeMap<u64, Said>, kicad: &str) -> String {
+    let certain = said.values().all(|s| !s.open.contains(name));
+    let known = said.values().any(|s| same(get(&s.fields, name), kicad));
+    match said.values().next() {
+        Some(first) if usual(name).is_empty() && certain && known => {
+            get(&first.fields, name).to_string()
+        }
+        _ => kicad.to_string(),
+    }
+}
+
+fn complete_part(part: &mut Part, said: &BTreeMap<u64, Said>) -> Done {
+    let mut done = Done::default();
+    let names: BTreeSet<&String> = said.values().flat_map(|s| s.fields.keys()).collect();
     for name in names {
-        let Some(first) = said.values().next().map(|s| get(s, name)) else {
+        let Some(first) = said.values().next().map(|s| get(&s.fields, name)) else {
             continue;
         };
-        if all_same(said.values().map(|s| get(s, name))) {
+        if all_same(said.values().map(|s| get(&s.fields, name))) {
             let is_switch = !usual(name).is_empty();
             match part.fields.get(name) {
                 None if !is_switch || first != usual(name) => {
+                    if said.values().any(|s| s.open.contains(name)) {
+                        done.open.insert(name.clone());
+                    }
                     part.fields.insert(name.clone(), first.into());
                 }
                 // Only a switch that is set where KiCad says it is not. The other
@@ -194,67 +307,75 @@ fn complete_part(part: &mut Part, said: &BTreeMap<u64, Fields>) -> BTreeSet<Stri
             }
             continue;
         }
-        disagree.insert(name.clone());
-        let kicad = get(&part.fields, name).to_string();
+        done.disagree.insert(name.clone());
+        let answer = plain_answer(name, said, get(&part.fields, name));
+        if answer != get(&part.fields, name) {
+            part.fields.insert(name.clone(), answer.clone());
+        }
         // Only if no unit has KiCad's exact text has KiCad changed it.
-        let exact = said.values().any(|s| get(s, name) == kicad);
+        let exact = said.values().any(|s| get(&s.fields, name) == answer);
         for (unit, says) in said {
-            let text = get(says, name);
-            if text != kicad && (exact || !same(text, &kicad)) {
+            let text = get(&says.fields, name);
+            if text != answer && (exact || !same(text, &answer)) {
                 let field = unit_field(name, &unit_letters(*unit));
+                if says.open.contains(name) {
+                    done.open.insert(field.clone());
+                }
                 part.fields.insert(field, text.into());
             }
         }
     }
-    disagree
+    done
 }
 
-/// `given` is what KiCad's netlist lists for this variant of the part.
+/// `given` is what KiCad's netlist lists for this variant of the part. Returns it
+/// complete, with the names whose text could not be filled in.
 fn complete_variant(
     part: &Part,
-    units: &BTreeMap<u64, Unit>,
-    said: &BTreeMap<u64, Fields>,
-    name: &str,
+    said: &BTreeMap<u64, Said>,
+    in_variant: &BTreeMap<u64, Said>,
     mut given: Fields,
-) -> Fields {
-    let in_variant: BTreeMap<u64, Fields> = units
-        .iter()
-        .map(|(n, unit)| {
-            let says = match unit.variants.get(name) {
-                Some(variant) => said_in_variant(&said[n], variant),
-                None => said[n].clone(),
-            };
-            (*n, says)
-        })
-        .collect();
-    let names: BTreeSet<&String> = in_variant.values().flat_map(BTreeMap::keys).collect();
+) -> (Fields, BTreeSet<String>) {
+    let mut open = BTreeSet::new();
+    let names: BTreeSet<&String> = in_variant.values().flat_map(|s| s.fields.keys()).collect();
     for field in names {
-        let changed = |n: &u64| get(&in_variant[n], field) != get(&said[n], field);
-        if !units.keys().any(changed) {
+        let differs = |(n, says): (&u64, &Said)| {
+            said.get(n).map(|s| get(&s.fields, field)) != Some(get(&says.fields, field))
+        };
+        if !in_variant.iter().any(differs) {
             continue;
         }
-        if units.len() == 1 {
-            let text = get(&in_variant[units.keys().next().unwrap_or(&1)], field);
-            given.entry(field.clone()).or_insert_with(|| text.into());
+        if let (1, Some(says)) = (in_variant.len(), in_variant.values().next()) {
+            if !given.contains_key(field) {
+                given.insert(field.clone(), get(&says.fields, field).into());
+                open.extend(says.open.get(field).cloned());
+            }
             continue;
         }
         let kicad = match given.get(field) {
             Some(text) => text.clone(),
             None => get(&part.fields, field).to_string(),
         };
-        let exact = in_variant.values().any(|s| get(s, field) == kicad);
-        for (unit, says) in &in_variant {
+        let answer = plain_answer(field, in_variant, &kicad);
+        if given.contains_key(field) || answer != kicad {
+            given.insert(field.clone(), answer.clone());
+        }
+        let exact = in_variant.values().any(|s| get(&s.fields, field) == answer);
+        for (unit, says) in in_variant {
             let key = unit_field(field, &unit_letters(*unit));
-            let text = get(says, field);
+            let text = get(&says.fields, field);
             // A unit with an entry in the base design needs one here too, or it
             // would seem to keep that one.
-            let differs = text != kicad && (exact || !same(text, &kicad));
+            let differs = text != answer && (exact || !same(text, &answer));
             if part.fields.contains_key(&key) || differs {
+                if says.open.contains(field) {
+                    open.insert(key.clone());
+                }
                 given.insert(key, text.into());
             }
         }
     }
-    given
+    (given, open)
 }
 
 #[cfg(test)]
@@ -301,7 +422,17 @@ mod tests {
                 .collect()
         };
         let units: BTreeMap<u64, Unit> = (1..).zip(units.iter().cloned()).collect();
-        let said = units.iter().map(|(n, u)| (*n, said_by(u))).collect();
+        let project = text(&[("RV", "filled in")]);
+        let variables = Variables::new(&project);
+        let say = |u: &Unit| said_by(u, &variables).unwrap();
+        let said: BTreeMap<u64, Said> = units.iter().map(|(n, u)| (*n, say(u))).collect();
+        let in_variant = units
+            .iter()
+            .map(|(n, u)| match u.variants.get("V") {
+                Some(v) => (*n, said_in_variant(u, &said[n], v, &variables).unwrap()),
+                None => (*n, said[n].clone()),
+            })
+            .collect();
         let mut part = Part {
             designator: "U1".into(),
             fields: text(&[
@@ -314,7 +445,7 @@ mod tests {
         part.fields.extend(text(kicad));
         let before = part.fields.clone();
         complete_part(&mut part, &said);
-        let variant = complete_variant(&part, &units, &said, "V", text(variant));
+        let variant = complete_variant(&part, &said, &in_variant, text(variant)).0;
         part.fields
             .retain(|name, text| before.get(name) != Some(text));
         (part.fields, variant)
@@ -339,11 +470,15 @@ mod tests {
             got,
             fields(&[("value (unit B)", "Y"), ("MPN (unit B)", "Z")])
         );
+        // The plain field is the first unit's either way.
         let got = completed(&[(FIELD_VALUE, "Y"), ("MPN", "Z")], &[], &units).0;
-        assert_eq!(
-            got,
-            fields(&[("value (unit A)", "X"), ("MPN (unit A)", "")])
-        );
+        let expected = [
+            ("value", "X"),
+            ("value (unit B)", "Y"),
+            ("MPN", ""),
+            ("MPN (unit B)", "Z"),
+        ];
+        assert_eq!(got, fields(&expected));
         // Units that say the same add nothing, even where KiCad fills in a variable.
         let same = [unit(&[("Value", "${X}")]), unit(&[("Value", "${X}")])];
         assert!(completed(&[(FIELD_VALUE, "filled in")], &[], &same)
@@ -390,6 +525,46 @@ mod tests {
         let one = [unit(&[("Private", "p"), ("Value", "1k ")])];
         let got = completed(&[(FIELD_VALUE, "1k")], &[], &one).0;
         assert_eq!(got, fields(&[("Private", "p"), (FIELD_VALUE, "1k ")]));
+    }
+
+    #[test]
+    fn text_variables_are_filled_in() {
+        // A private field, which KiCad leaves out.
+        let one = [unit(&[("Note", "${RV}!")])];
+        assert_eq!(
+            completed(&[], &[], &one).0,
+            fields(&[("Note", "filled in!")])
+        );
+        // Two units that say the same in different ways agree until it changes.
+        let kicad = [(FIELD_VALUE, "filled in")];
+        let same = [unit(&[("Value", "filled in")]), unit(&[("Value", "${RV}")])];
+        assert!(completed(&kicad, &[], &same).0.is_empty());
+        let differ = [unit(&[("Value", "was")]), unit(&[("Value", "${RV}")])];
+        let got = completed(&[(FIELD_VALUE, "was")], &[], &differ).0;
+        assert_eq!(got, fields(&[("value (unit B)", "filled in")]));
+        let units = [
+            unit(&[]),
+            with_variant(unit(&[]), true, &[("MPN", "${RV}")]),
+        ];
+        assert_eq!(
+            completed(&[], &[], &units).1,
+            fields(&[("MPN (unit B)", "filled in")])
+        );
+        // What can't be filled in for certain is written out with what it uses.
+        let own = [unit(&[("Note", "${MPN} ${RV}"), ("MPN", "Z")])];
+        let got = completed(&[("MPN", "Z")], &[], &own).0;
+        assert_eq!(
+            got,
+            fields(&[("Note", "${MPN} ${RV} [MPN=Z, RV=filled in]")])
+        );
+    }
+
+    #[test]
+    fn repeated_fields_are_all_kept() {
+        let mut twice = unit(&[("MPN", "2")]);
+        twice.repeated = vec![("MPN".into(), vec!["1".into(), "2".into()])];
+        let got = completed(&[("MPN", "2")], &[], &[twice]).0;
+        assert_eq!(got, fields(&[("MPN (copy 1)", "1"), ("MPN (copy 2)", "2")]));
     }
 
     #[test]

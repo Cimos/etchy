@@ -40,6 +40,8 @@ pub struct FindOptions {
     /// The folders of the designs being compared. A program in one of them, or
     /// below it, came with the design and is never run.
     pub forbidden: Vec<PathBuf>,
+    /// Stops the program that is asked for its version.
+    pub cancel: Cancel,
 }
 
 /// Where to look for a tool. Separate from [`FindOptions`] so that tests do not
@@ -111,7 +113,7 @@ pub fn find_kicad_in(options: &FindOptions, places: &Places) -> Result<Tool, Con
         if in_design(&path) {
             return refuse("that is inside the design folder, so etchy will not run it");
         }
-        return kicad_at(path);
+        return kicad_at(path, &options.cancel);
     }
 
     let name = format!("kicad-cli{}", env::consts::EXE_SUFFIX);
@@ -127,7 +129,7 @@ pub fn find_kicad_in(options: &FindOptions, places: &Places) -> Result<Tool, Con
         let shown = folder.display().to_string();
         if is_program(&path) {
             if !in_design(&path) {
-                return kicad_at(path);
+                return kicad_at(path, &options.cancel);
             }
             looked.push(format!("{shown} (skipped, it is in the design folder)"));
         } else if !looked.contains(&shown) {
@@ -197,14 +199,14 @@ fn is_program(path: &Path) -> bool {
 }
 
 /// Asks the program for its version, which also shows that it runs.
-fn kicad_at(path: PathBuf) -> Result<Tool, ConvertError> {
+fn kicad_at(path: PathBuf, cancel: &Cancel) -> Result<Tool, ConvertError> {
     let mut tool = Tool {
         path,
         name: "KiCad".into(),
         version: String::new(),
     };
     let args = [OsStr::new("version")];
-    let out = run(&tool, &args, VERSION_LIMIT, &Cancel::default())?;
+    let out = run(&tool, &args, VERSION_LIMIT, cancel)?;
     let version = out.stdout.split_whitespace().next().unwrap_or_default();
     if !out.ok || !version.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(ConvertError::Tool(format!(

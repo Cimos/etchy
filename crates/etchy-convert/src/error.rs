@@ -6,10 +6,10 @@ use etchy_circuit::{CircuitError, CompareError};
 /// names the file or part to look at.
 #[derive(Debug, thiserror::Error)]
 pub enum ConvertError {
-    #[error("{path} can't be read: {source}")]
+    #[error("{path} can't be read: {reason}")]
     File {
         path: String,
-        source: std::io::Error,
+        reason: std::io::Error,
     },
     /// Something in the design's own files.
     #[error("{0}")]
@@ -34,10 +34,10 @@ pub enum ConvertError {
 }
 
 impl ConvertError {
-    pub(crate) fn file(path: &Path, source: std::io::Error) -> Self {
+    pub(crate) fn file(path: &Path, reason: std::io::Error) -> Self {
         Self::File {
             path: path.display().to_string(),
-            source,
+            reason,
         }
     }
 }

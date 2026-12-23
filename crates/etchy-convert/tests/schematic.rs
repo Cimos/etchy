@@ -306,6 +306,48 @@ fn design_folder_is_untouched() {
     assert!(!args[7].starts_with(b.path("design").to_str().unwrap()));
 }
 
+#[test]
+fn folders_of_a_design_that_can_not_be_read_are_an_error() {
+    use etchy_convert::design_folders;
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    assert!(design_folders(&b.path("design/main.kicad_sch")).is_ok());
+    fs::remove_file(b.path("design/sheets/psu.kicad_sch")).unwrap();
+    let e = design_folders(&b.path("design/main.kicad_sch")).unwrap_err();
+    assert!(e.to_string().contains("psu.kicad_sch"), "{e}");
+}
+
+/// KiCad 10 opens the paths in a library table, and a project file names some too.
+#[test]
+fn kicad_gets_no_paths_to_other_files() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write(
+        "design/main.kicad_pro",
+        r#"{"schematic": {"page_layout_descr_file": "//evil/a/b", "legacy_lib_dir": "//evil/a",
+        "variants": [{"name": "Lite"}]}, "pcbnew": {"page_layout_descr_file": "//evil/c"},
+        "text_variables": {"legacy_lib_dir": "kept"}}"#,
+    );
+    let seen = b.path("seen");
+    b.load_with(
+        "10.0.5",
+        &format!("save-folder {}\ncopy NETLIST", seen.display()),
+    )
+    .unwrap();
+    let mut names: Vec<String> = fs::read_dir(&seen)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["main.kicad_pro", "main.kicad_sch", "sheets"]);
+    let project = fs::read_to_string(seen.join("main.kicad_pro")).unwrap();
+    assert!(!project.contains("evil"), "{project}");
+    assert!(
+        project.contains("Lite") && project.contains("kept"),
+        "{project}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn read_only_folder_works() {
@@ -570,11 +612,13 @@ fn a_program_behind_a_link_into_the_design_is_not_run() {
     .unwrap();
     symlink(b.path("design/main.kicad_sch"), b.path("opened.kicad_sch")).unwrap();
     let real = |p: &str| b.path(p);
-    let folders = design_folders(&b.path("design/main.kicad_sch"));
+    let folders = design_folders(&b.path("design/main.kicad_sch")).unwrap();
     for folder in ["design", "design/sheets", "real"] {
         assert!(folders.contains(&real(folder)), "{folder} in {folders:?}");
     }
-    assert!(design_folders(&b.path("opened.kicad_sch")).contains(&real("design")));
+    // KiCad looks for sheets beside the link and not beside the file it leads to, so
+    // this design is not complete, and then nothing may be run.
+    assert!(design_folders(&b.path("opened.kicad_sch")).is_err());
     // Even a caller that did not ask for the folders can't run one from there.
     let good = b.tool("10.0.5", PRINT_NETLIST);
     let inside = b.path("real/tools/kicad-cli");
@@ -588,4 +632,70 @@ fn a_program_behind_a_link_into_the_design_is_not_run() {
         .unwrap_err()
         .to_string()
         .contains("inside the design folder"));
+}
+
+/// Whatever a sheet's file is called in the design, KiCad finds etchy's copy of it.
+#[test]
+fn kicad_opens_only_copies_of_what_etchy_read() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let sheet = b.path("design/sheets/psu.kicad_sch").display().to_string();
+    // A whole path, and one with more `..` than there are folders above.
+    let up = "../".repeat(40);
+    let from_top = sheet.trim_start_matches('/');
+    let mut names = vec![sheet.replace('\\', "/")];
+    if cfg!(unix) {
+        names.push(format!("{up}{from_top}"));
+        names.push(format!("sheets/../{up}{from_top}"));
+    }
+    for (n, name) in names.iter().enumerate() {
+        let text = format!(
+            r#"(sheet (uuid "sub") (property "Sheetname" "psu") (property "Sheetfile" "{name}"))"#
+        );
+        b.sheet("main", &["R1", "R2"], &text);
+        let project = serde_json::json!({ "schematic": { "top_level_sheets": [
+            { "filename": b.path("design/main.kicad_sch") }, { "filename": 7 }
+        ] } });
+        b.write("design/main.kicad_pro", &project.to_string());
+        let seen = b.path(&format!("seen{n}"));
+        b.load_with(
+            "10.0.5",
+            &format!("save-folder {}\ncopy NETLIST", seen.display()),
+        )
+        .unwrap();
+        let main = fs::read_to_string(seen.join("main.kicad_sch")).unwrap();
+        assert!(
+            main.contains(r#""Sheetfile" "sheets/psu.kicad_sch""#),
+            "{name}: {main}"
+        );
+        assert!(!main.contains(name.as_str()), "{main}");
+        let project = fs::read_to_string(seen.join("main.kicad_pro")).unwrap();
+        let project: serde_json::Value = serde_json::from_str(&project).unwrap();
+        let tops = &project["schematic"]["top_level_sheets"];
+        assert_eq!(*tops, serde_json::json!([{ "filename": "main.kicad_sch" }]));
+        assert!(seen.join("sheets/psu.kicad_sch").is_file());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_has_no_links() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    fs::rename(b.path("design/sheets"), b.path("real")).unwrap();
+    fs::rename(b.path("real/psu.kicad_sch"), b.path("real/other.kicad_sch")).unwrap();
+    std::os::unix::fs::symlink("other.kicad_sch", b.path("real/psu.kicad_sch")).unwrap();
+    std::os::unix::fs::symlink("../real", b.path("design/sheets")).unwrap();
+    let seen = b.path("seen");
+    b.load_with(
+        "10.0.5",
+        &format!("save-folder {}\ncopy NETLIST", seen.display()),
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(b.path("seen.links")).unwrap(), "");
+    // Only the sheet, where the design has it, and not what lies beside it.
+    let sheets: Vec<_> = fs::read_dir(seen.join("sheets")).unwrap().collect();
+    assert_eq!(sheets.len(), 1);
+    let copy = fs::read(seen.join("sheets/psu.kicad_sch")).unwrap();
+    assert_eq!(copy, fs::read(b.path("real/other.kicad_sch")).unwrap());
 }
