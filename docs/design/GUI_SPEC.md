@@ -311,3 +311,22 @@ shown as a list of circuit changes in place of the canvas.
   list stays with the error above it.
 - **Web:** a dropped schematic says that it needs the desktop viewer or the
   command line.
+
+## KiCad boards (native, 0.5.0)
+
+Two `.kicad_pcb` files are plotted by the user's own KiCad and shown on the canvas like
+any fab pack, so every tool works on them.
+
+- **Opening:** Browse, drops, recent pairs, Swap and "View this set alone" work as for a
+  fab pack. A picked board opens itself and not its folder. If there are Gerbers in the
+  folder too, the slot offers "Use the Gerbers in this folder". The neighbours offered are
+  the same file in the folders beside this one, then other boards in the same folder.
+- **Warnings chip:** its first line has KiCad's version and the layers left out. What KiCad
+  said and what etchy can't compare come after it.
+- **Zones without copper:** the load stops with an error that names them and an "Open
+  anyway" button. It goes for that load only: a reload or the next load asks again.
+- **Refused:** a KiCad board against a fab pack, and two boards that were read with
+  different KiCad versions.
+- **Reload:** the board, its project and its design rules are watched, also if one of them
+  is not there yet. KiCad runs in the background, and Cancel stops it.
+- **Web:** a dropped board says that it needs the desktop viewer or the command line.

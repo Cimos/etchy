@@ -223,8 +223,6 @@ pub fn not_supported_yet(path: &Path) -> Option<String> {
         .any(|e| has_extension(path, e))
     {
         "Altium files"
-    } else if has_extension(path, "kicad_pcb") {
-        "KiCad boards"
     } else {
         return None;
     };

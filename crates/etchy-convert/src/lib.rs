@@ -19,7 +19,8 @@ mod units;
 mod variables;
 
 pub use board::{
-    board_files, board_folders, is_board, load_board, match_drills, BoardOptions, NativeBoard,
+    board_and_settings, board_files, board_folders, how_read, is_board, load_board, match_drills,
+    missing_drills, BoardOptions, NativeBoard,
 };
 pub use board_plan::{plan_board, BoardPlan, UnfilledZone};
 pub use error::ConvertError;

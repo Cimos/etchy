@@ -19,7 +19,7 @@ pub(crate) struct Request {
     pub new: Option<SourceOrigin>,
     /// Put the result on screen; without it the sides are only held.
     pub show: Option<Show>,
-    /// How to run KiCad, for a schematic.
+    /// How to run KiCad, for a KiCad design.
     pub how: ReadHow,
     /// The files changed on disk (#423): keep the user's place, and say so.
     pub reload: bool,
@@ -60,6 +60,20 @@ pub(crate) struct Done {
     siblings: Option<(RevSide, Vec<std::path::PathBuf>)>,
 }
 
+/// The sides that are read, and whether they are then compared.
+#[derive(Clone)]
+struct Sides {
+    old: Option<SourceOrigin>,
+    new: Option<SourceOrigin>,
+    show: bool,
+}
+
+/// A load that stopped at a zone without copper, offered again under its error.
+pub(crate) struct OpenAnyway {
+    sides: Sides,
+    error: String,
+}
+
 /// A job on its thread.
 pub(crate) struct Job {
     old: bool,
@@ -70,8 +84,10 @@ pub(crate) struct Job {
     pub text: String,
     started: std::time::Instant,
     rx: Receiver<anyhow::Result<Done>>,
-    /// The schematics it reads.
+    /// The KiCad designs it reads.
     designs: Vec<std::path::PathBuf>,
+    /// What it reads, to do it again.
+    sides: Sides,
     cancel: etchy_convert::Cancel,
 }
 
@@ -118,10 +134,10 @@ fn fetch(origin: SourceOrigin, side: RevSide, how: &ReadHow) -> anyhow::Result<F
     })
 }
 
-/// The path of a schematic, if that is what `origin` is.
-fn schematic_path(origin: &SourceOrigin) -> Option<&std::path::Path> {
+/// The path of a KiCad design, if that is what `origin` is.
+fn design_path(origin: &SourceOrigin) -> Option<&std::path::Path> {
     match origin {
-        SourceOrigin::Path(p) if etchy_convert::is_schematic(p) => Some(p),
+        SourceOrigin::Path(p) if is_design(p) => Some(p),
         _ => None,
     }
 }
@@ -147,16 +163,14 @@ pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
     // Every design is read before any program is run, even to ask its version: it
     // could have come with one of them. Old first, as below.
     for (origin, side) in [(&req.old, RevSide::Old), (&req.new, RevSide::New)] {
-        if let Some(design) = origin.as_ref().and_then(schematic_path) {
-            let folders = etchy_convert::design_folders(design)
+        if let Some(design) = origin.as_ref().and_then(design_path) {
+            let folders = design_folders(design)
                 .with_context(|| format!("loading the {} revision", side.word()))?;
             how.find.forbidden.extend(folders);
         }
     }
     for design in &how.other_designs {
-        how.find
-            .forbidden
-            .extend(etchy_convert::design_folders(design)?);
+        how.find.forbidden.extend(design_folders(design)?);
     }
     let how = &how;
     // Both sides at once. Old is checked first, so when both fail the same
@@ -218,10 +232,23 @@ impl ViewApp {
         self.jobs
             .retain(|j| !show && !(old && j.old) && !(new && j.new));
         self.load_error = None;
+        self.open_anyway = None;
+        let sides = Sides {
+            old: req.old.clone(),
+            new: req.new.clone(),
+            show,
+        };
+        let beside = |side, origin: &Option<SourceOrigin>| {
+            Some((side, opening::gerbers_beside(origin.as_ref()?)?))
+        };
+        let found = beside(RevSide::Old, &sides.old).or_else(|| beside(RevSide::New, &sides.new));
+        let is_read = |side: RevSide| if side == RevSide::Old { old } else { new };
+        let kept = self.picker.gerbers.take().filter(|(s, _)| !is_read(*s));
+        self.picker.gerbers = found.or(kept);
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = req.how.cancel.clone();
         let designs = [&req.old, &req.new].into_iter().flatten();
-        let designs = designs.filter_map(schematic_path).map(Into::into).collect();
+        let designs = designs.filter_map(design_path).map(Into::into).collect();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             // Nobody listening means the job was cancelled.
@@ -236,6 +263,7 @@ impl ViewApp {
             started: std::time::Instant::now(),
             rx,
             designs,
+            sides,
             cancel,
         });
     }
@@ -254,8 +282,44 @@ impl ViewApp {
                     Err(anyhow::anyhow!("the load stopped unexpectedly"))
                 }
             };
-            self.jobs.remove(i);
-            self.finish(result);
+            let job = self.jobs.remove(i);
+            self.finish_load(result, job.sides.clone());
+        }
+    }
+
+    /// [`Self::finish`], and an offer to go on if only a zone without copper is in the
+    /// way.
+    fn finish_load(&mut self, result: anyhow::Result<Done>, sides: Sides) {
+        use etchy_convert::ConvertError::UnfilledZones;
+        let unfilled = result.as_ref().err().is_some_and(|e| {
+            let zones = |e: &etchy_convert::ConvertError| matches!(e, UnfilledZones(_));
+            e.downcast_ref().is_some_and(zones)
+        });
+        self.finish(result);
+        let error = self.load_error.clone().filter(|_| unfilled);
+        self.open_anyway = error.map(|error| OpenAnyway { sides, error });
+    }
+
+    /// The error on screen is the one that can be passed over.
+    pub(crate) fn can_open_anyway(&self) -> bool {
+        let offered = self.open_anyway.as_ref().map(|again| &again.error);
+        offered.is_some() && offered == self.load_error.as_ref() && !self.showing()
+    }
+
+    /// The same load again, without the copper that is missing. Only this once.
+    fn anyway_request(&mut self) -> Option<Request> {
+        let Sides { old, new, show } = self.open_anyway.take()?.sides;
+        let show = show.then(|| self.show_kept(&old, &new));
+        let mut req = self.request(old, new, show);
+        req.how.allow_unfilled_zones = true;
+        Some(req)
+    }
+
+    pub(crate) fn load_anyway(&mut self, ctx: &egui::Context) {
+        if let Some(req) = self.anyway_request() {
+            let sides = [&req.old, &req.new].into_iter().flatten();
+            let names: Vec<String> = sides.map(SourceOrigin::label).collect();
+            self.start(req, format!("Loading {}", names.join(" and ")), ctx);
         }
     }
 
@@ -362,6 +426,10 @@ impl ViewApp {
         let loaded = [&self.src_old, &self.src_new].into_iter().flatten();
         let forbidden = loaded.flat_map(|src| match src {
             LoadedSource::Schematic(s) => s.schematic.folders.clone(),
+            LoadedSource::Board(b) => match &b.native {
+                Some(native) => native.folders.clone(),
+                None => vec![],
+            },
             _ => vec![],
         });
         let loading = self.jobs.iter().flat_map(|j| j.designs.iter().cloned());
@@ -375,6 +443,7 @@ impl ViewApp {
                 cancel: cancel.clone(),
             },
             other_designs: loading.collect(),
+            allow_unfilled_zones: false,
             cancel,
         };
         Request {
@@ -554,8 +623,13 @@ fn pair_text(old: &SourceOrigin, new: &SourceOrigin) -> String {
 impl ViewApp {
     pub(crate) fn run_now(&mut self, req: Request) {
         self.load_error = None;
+        let sides = Sides {
+            old: req.old.clone(),
+            new: req.new.clone(),
+            show: req.show.is_some(),
+        };
         let result = run(req);
-        self.finish(result);
+        self.finish_load(result, sides);
     }
 
     /// Load one side from a path; in the picker, compare once both are there.
@@ -805,6 +879,163 @@ mod tests {
         assert_eq!(pair("rev10", "rev9"), (p.origin("rev9"), p.origin("rev10")));
         assert_eq!(pair("new", "old"), (p.origin("old"), p.origin("new")));
         assert!(Path::new(&p.0).exists());
+    }
+
+    /// A KiCad board as it is after loading, with this one layer.
+    fn native(label: &str, read_with: &str, layers: &[(&str, &[u8])]) -> LoadedSource {
+        let files = layers.iter().map(|(n, b)| (n.to_string(), b.to_vec()));
+        let (board, fmt, warnings) = etchy_core::board_from_bytes(files).unwrap();
+        LoadedSource::Board(LoadedBoard {
+            label: label.into(),
+            board,
+            fmt,
+            warnings,
+            native: Some(std::sync::Arc::new(NativeInfo {
+                read_with: read_with.into(),
+                left_out: vec!["F.Fab".into()],
+                folders: vec![std::path::PathBuf::from("/b").join(label)],
+            })),
+        })
+    }
+
+    const TOP: (&str, &[u8]) = ("board-F_Cu.gtl", GERBER);
+
+    #[test]
+    fn native_against_gerbers_is_refused() {
+        let p = Packs::new("native-mixed", &["rev1"]);
+        let mut app = app();
+        app.load_side_path(RevSide::New, &p.0.join("rev1"));
+        app.src_old = Some(native("rev1/main.kicad_pcb", "KiCad 10.0.9", &[TOP]));
+        app.run_now(app.compare_request());
+        let error = app.load_error.clone().unwrap();
+        assert!(
+            error.contains("another KiCad board") && error.contains("main.kicad_pcb is one"),
+            "{error}"
+        );
+        assert!(app.picking());
+        // And two that were read with different versions.
+        app.src_new = Some(native("rev2/main.kicad_pcb", "KiCad 9.0.9", &[TOP]));
+        app.run_now(app.compare_request());
+        assert!(app.load_error.clone().unwrap().contains("9.0.9"));
+        // No design may bring its own KiCad.
+        assert_eq!(app.load_request(None, None).how.find.forbidden.len(), 2);
+    }
+
+    #[test]
+    fn native_boards_say_how_they_were_read() {
+        let drill =
+            |name| -> (&str, &[u8]) { (name, b"M48\nMETRIC\nT1C0.3\n%\nT1\nX1.0Y1.0\nM30\n") };
+        let mut app = app();
+        app.src_old = Some(native(
+            "a",
+            "KiCad 10.0.9",
+            &[TOP, drill("board-PTH-front-in1.drl")],
+        ));
+        app.src_new = Some(native(
+            "b",
+            "KiCad 10.0.9",
+            &[TOP, drill("board-PTH-in1-in2.drl")],
+        ));
+        app.run_now(app.compare_request());
+        assert!(app.load_error.is_none(), "{:?}", app.load_error);
+        let report = &app.diff.report;
+        assert_eq!(
+            report.warnings[0],
+            "Read with KiCad 10.0.9. Layers left out: F.Fab."
+        );
+        // The same hole between other layers is a change on both.
+        assert_eq!(report.layers.len(), 3);
+        assert_eq!(report.totals.layers_changed, 2);
+        draw(&mut app);
+    }
+
+    #[test]
+    fn reload_watches_board_and_project() {
+        let p = Packs::new("board-files", &["design"]);
+        let board = p.0.join("design/main.kicad_pcb");
+        std::fs::write(&board, "x").unwrap();
+        let mut app = app();
+        app.src_old = Some(native("a", "KiCad 10.0.9", &[TOP]));
+        app.origin_old = Some(SourceOrigin::Path(board.clone()));
+        app.sync_watchers(&egui::Context::default());
+        // Also when there is no project yet.
+        let files = ["kicad_pcb", "kicad_pro", "kicad_dru"].map(|e| board.with_extension(e));
+        assert_eq!(app.watch_old.as_ref().unwrap().roots(), files);
+    }
+
+    #[test]
+    fn dropped_boards_are_ordered_by_folder() {
+        let paths = ["/b/new/m.kicad_pcb".into(), "/b/old/m.kicad_pcb".into()];
+        match drop_origins(&paths) {
+            DroppedOrigins::Pair { old, new } => {
+                assert_eq!(old.label(), "old/m.kicad_pcb");
+                assert_eq!(new.label(), "new/m.kicad_pcb");
+            }
+            DroppedOrigins::One(_) => panic!("two boards are a pair"),
+        }
+        let one = drop_origins(&paths[..1]);
+        assert!(matches!(one, DroppedOrigins::One(SourceOrigin::Path(_))));
+    }
+
+    /// With a script as KiCad, which writes files that etchy's check accepts.
+    #[cfg(unix)]
+    #[test]
+    fn open_anyway_applies_to_one_load() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = Packs::new("anyway", &["design", "bin"]);
+        let board = p.0.join("design/main.kicad_pcb");
+        let zone =
+            r#"(zone (net "GND") (layer "F.Cu") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"#;
+        let text = r#"(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))"#;
+        std::fs::write(&board, format!("{text} {zone})")).unwrap();
+        let script = r#"#!/bin/sh
+[ "$1" = version ] && echo 10.0.9 && exit
+kind=$3
+while [ "$1" != --output ]; do shift; done
+plot() {
+  printf '%%TF.FileFunction,%s*%%\n%%FSLAX46Y46*%%\n%%MOMM*%%\n' "$2" > "$1"
+  printf '%%ADD10C,1.0*%%\nD10*\nX0Y0D03*\nM02*\n' >> "$1"
+}
+if [ "$kind" = gerbers ]; then
+  plot "$2/board-F_Cu.gtl" Copper,L1,Top
+  plot "$2/board-B_Cu.gbl" Copper,L2,Bot
+else
+  for n in PTH NPTH; do printf 'M48\nMETRIC\n%%\nM30\n' > "$2/board-$n.drl"; done
+fi
+"#;
+        let kicad = p.0.join("bin/kicad-cli");
+        std::fs::write(&kicad, script).unwrap();
+        std::fs::set_permissions(&kicad, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.kicad_path = kicad.display().to_string();
+        let origin = SourceOrigin::Path(board);
+        app.load_side(RevSide::Old, origin.clone(), &ctx);
+        settle(&mut app);
+        let error = app.load_error.clone().unwrap();
+        assert!(error.contains("GND on F.Cu"), "{error}");
+        assert!(app.can_open_anyway() && app.src_old.is_none());
+        draw(&mut app);
+
+        app.load_anyway(&ctx);
+        settle(&mut app);
+        assert!(app.load_error.is_none(), "{:?}", app.load_error);
+        assert!(!app.can_open_anyway());
+        match &app.src_old {
+            Some(LoadedSource::Board(b)) => {
+                assert!(b.warnings[0].contains("GND on F.Cu"), "{:?}", b.warnings);
+                assert_eq!(b.board.layers.len(), 4);
+            }
+            _ => panic!("a board is loaded"),
+        }
+        // The next load of the same board asks again.
+        app.load_side(RevSide::New, origin, &ctx);
+        settle(&mut app);
+        assert!(app.can_open_anyway() && app.src_new.is_none());
+        // Another error takes the offer away.
+        app.load_error = Some("something else".into());
+        assert!(!app.can_open_anyway());
     }
 
     use crate::circuitview::testing;

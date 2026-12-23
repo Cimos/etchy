@@ -168,12 +168,12 @@ pub fn load_board(
         let zones = unfilled_zones(&plan);
         if !options.allow_unfilled_zones {
             return Err(ConvertError::UnfilledZones(format!(
-                "{shown} has zones with no saved copper: {zones}. KiCad would leave them out \
+                "{shown} has zones that are not filled: {zones}. KiCad would leave them out \
                  without a word. Open the board, fill all zones (B) and save it"
             )));
         }
         warnings.push(format!(
-            "these zones have no saved copper, so nothing of them is compared: {zones}"
+            "these zones are not filled, so nothing of them is compared: {zones}"
         ));
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -620,13 +620,38 @@ const NO_HOLES: &[u8] = b"M48\nFMAT,2\nMETRIC\n%\nG90\nG05\nM30\n";
 /// other one has. Without it the holes from F.Cu to In1.Cu of one could be compared with
 /// those from In1.Cu to In2.Cu of the other, and look the same.
 pub fn match_drills(old: &mut NativeBoard, new: &mut NativeBoard) {
-    let add = |to: &mut NativeBoard, from: &NativeBoard| {
-        for (name, _) in &from.files {
-            if name.ends_with(".drl") && !to.files.iter().any(|(n, _)| n == name) {
-                to.files.push((name.clone(), NO_HOLES.to_vec()));
-            }
-        }
+    let names = |b: &NativeBoard| b.files.iter().map(|(name, _)| name.clone()).collect();
+    let (of_old, of_new): (Vec<String>, Vec<String>) = (names(old), names(new));
+    old.files.extend(missing_drills(&of_old, &of_new));
+    new.files.extend(missing_drills(&of_new, &of_old));
+}
+
+/// The empty drill files for a board with the files `own`, compared with one that has
+/// `others`. See [`match_drills`].
+pub fn missing_drills(own: &[String], others: &[String]) -> Vec<(String, Vec<u8>)> {
+    let missing = others
+        .iter()
+        .filter(|n| n.ends_with(".drl") && !own.contains(n));
+    missing.map(|n| (n.clone(), NO_HOLES.to_vec())).collect()
+}
+
+/// How two boards were read, on one line: the KiCad, and what it was not asked for.
+pub fn how_read(read_with: &str, old_left_out: &[String], new_left_out: &[String]) -> String {
+    let list = |layers: &[String]| match layers {
+        [] => "none".to_string(),
+        layers => layers.join(", "),
     };
-    add(new, old);
-    add(old, new);
+    let left_out = if old_left_out == new_left_out {
+        list(old_left_out)
+    } else {
+        format!("old {}; new {}", list(old_left_out), list(new_left_out))
+    };
+    format!("Read with {read_with}. Layers left out: {left_out}.")
+}
+
+/// The files that decide what a board looks like, whether they are there or not: the
+/// board, its project and its design rules.
+pub fn board_and_settings(path: &Path) -> Vec<PathBuf> {
+    let beside = ["kicad_pro", "kicad_dru"].map(|e| path.with_extension(e));
+    [path.to_path_buf()].into_iter().chain(beside).collect()
 }

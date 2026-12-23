@@ -309,12 +309,16 @@ fn demo_seed() -> (LoadedBoard, LoadedBoard, BoardDiff) {
         board: ob,
         fmt: of,
         warnings: ow,
+        #[cfg(not(target_arch = "wasm32"))]
+        native: None,
     };
     let new = LoadedBoard {
         label: derive_label(std::path::Path::new("Mad_RP2040/v0.0.1")),
         board: nb,
         fmt: nf,
         warnings: nw,
+        #[cfg(not(target_arch = "wasm32"))]
+        native: None,
     };
     let diff = diff_from_sources(&old, &new).expect("demo diff");
     (old, new, diff)
@@ -1278,6 +1282,19 @@ struct LoadedBoard {
     /// Load notices for this revision (an assumed drill format, a skipped demo
     /// layer), shown in the warnings chip with the diff warnings (#449).
     warnings: Vec<String>,
+    /// Set for a KiCad board that was opened directly.
+    #[cfg(not(target_arch = "wasm32"))]
+    native: Option<std::sync::Arc<NativeInfo>>,
+}
+
+/// How the user's KiCad read a board.
+#[cfg(not(target_arch = "wasm32"))]
+struct NativeInfo {
+    read_with: String,
+    /// Layers with something on them that are not shown.
+    left_out: Vec<String>,
+    /// The folders of the design. No program in them is to be run.
+    folders: Vec<std::path::PathBuf>,
 }
 
 /// One loaded schematic PDF revision (#63): the raw bytes, rasterized when both
@@ -1445,6 +1462,8 @@ fn compute_diff(
 ) -> anyhow::Result<ComputedDiff> {
     match (old, new) {
         (LoadedSource::Board(o), LoadedSource::Board(n)) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            check_same_kind(o, n)?;
             Ok(ComputedDiff::Board(diff_from_sources(o, n)?))
         }
         (LoadedSource::Pdf(o), LoadedSource::Pdf(n)) => Ok(ComputedDiff::Pdf(
@@ -1469,6 +1488,31 @@ fn compute_diff(
              or two board revisions"
         ),
     }
+}
+
+/// Two boards have to be plotted by the same KiCad, or both be Gerbers that were
+/// exported before. Otherwise they differ everywhere.
+#[cfg(not(target_arch = "wasm32"))]
+fn check_same_kind(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<()> {
+    let (native, other) = match (&old.native, &new.native) {
+        (None, None) => return Ok(()),
+        (Some(o), Some(n)) if o.read_with == n.read_with => return Ok(()),
+        (Some(o), Some(n)) => anyhow::bail!(
+            "{} was read with {} and {} with {}; open both again to read them with the same one",
+            old.label,
+            o.read_with,
+            new.label,
+            n.read_with
+        ),
+        (Some(_), None) => (old, new),
+        (None, Some(_)) => (new, old),
+    };
+    anyhow::bail!(
+        "a KiCad board can only be compared with another KiCad board, but {} is one and {} is \
+         not. Gerbers that were exported before differ from what etchy has KiCad plot",
+        native.label,
+        other.label
+    )
 }
 
 /// Which revision a load targets: the old (A) or new (B) side. (Distinct from
@@ -1685,6 +1729,9 @@ struct ViewApp {
     src_new: Option<LoadedSource>,
     /// The last load/diff error, surfaced in the UI (fail-loud, never silent).
     load_error: Option<String>,
+    /// What to load again if the user goes on in spite of unfilled zones.
+    #[cfg(not(target_arch = "wasm32"))]
+    open_anyway: Option<jobs::OpenAnyway>,
     /// The opening window's own state (#389); its slots are `src_old`/`src_new`.
     picker: opening::Picker,
     /// Pairs compared before, newest first (#389). Persisted; filled on native
@@ -1878,6 +1925,8 @@ impl ViewApp {
             src_old: None,
             src_new: None,
             load_error: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            open_anyway: None,
             picker: opening::Picker::default(),
             recent: Vec::new(),
             pending_drop: None,
@@ -3323,6 +3372,9 @@ impl ViewApp {
             match (on, loaded) {
                 // Every sheet that was read, in whatever folder it is.
                 (true, Some(LoadedSource::Schematic(s))) => Some(s.schematic.files.clone()),
+                (true, Some(LoadedSource::Board(b))) if b.native.is_some() => {
+                    origin.as_ref().map(SourceOrigin::files)
+                }
                 (true, Some(_)) => origin.as_ref().map(SourceOrigin::roots),
                 _ => None,
             }
@@ -3367,10 +3419,11 @@ impl ViewApp {
         if old || new {
             // KiCad takes a second or more, so this one can't run here.
             let slow = [&self.src_old, &self.src_new];
-            if slow
-                .iter()
-                .any(|s| matches!(s, Some(LoadedSource::Schematic(_))))
-            {
+            if slow.iter().any(|s| match s {
+                Some(LoadedSource::Schematic(_)) => true,
+                Some(LoadedSource::Board(b)) => b.native.is_some(),
+                _ => false,
+            }) {
                 self.reload_in_background(old, new, ctx);
             } else {
                 self.reload_sides(old, new, now);
@@ -3646,6 +3699,8 @@ fn layer_new_areas(diff: &BoardDiff) -> Vec<f64> {
 /// Build a `BoardDiff` from two loaded source boards, carrying the coordinate
 /// mismatch warning if the formats disagree (same as the CLI startup path).
 fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<BoardDiff> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (old, new) = &with_matching_drills(old, new)?;
     let mut d = etchy_core::compare_detailed(&old.board, &new.board)?;
     // Load notices first, old then new, prefixed like the CLI does (#449).
     let loaded = old.warnings.iter().map(|w| format!("old {w}"));
@@ -3656,7 +3711,35 @@ fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<Boa
             d.report.warnings.push(w);
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let (Some(o), Some(n)) = (&old.native, &new.native) {
+        let line = etchy_convert::how_read(&o.read_with, &o.left_out, &n.left_out);
+        d.report.warnings.insert(0, line);
+    }
     Ok(d)
+}
+
+/// Two KiCad boards with the same drill files, some of them empty, so that holes are only
+/// compared with holes through the same layers.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_matching_drills(
+    old: &LoadedBoard,
+    new: &LoadedBoard,
+) -> anyhow::Result<(LoadedBoard, LoadedBoard)> {
+    let (mut old, mut new) = (old.clone(), new.clone());
+    if old.native.is_some() && new.native.is_some() {
+        let names = |b: &LoadedBoard| -> Vec<String> {
+            b.board.layers.iter().map(|l| l.label.clone()).collect()
+        };
+        let (of_old, of_new) = (names(&old), names(&new));
+        for (side, own, others) in [(&mut old, &of_old, &of_new), (&mut new, &of_new, &of_old)] {
+            let files = etchy_convert::missing_drills(own, others);
+            side.board
+                .layers
+                .extend(etchy_core::board_from_bytes(files)?.0.layers);
+        }
+    }
+    Ok((old, new))
 }
 
 /// The single-set view of one loaded source (#466): every layer unchanged,
@@ -3668,6 +3751,12 @@ fn single_from_source(src: &LoadedSource) -> anyhow::Result<BoardDiff> {
         LoadedSource::Board(b) => {
             let mut d = etchy_core::view_single(&b.board)?;
             d.report.warnings.splice(0..0, b.warnings.iter().cloned());
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(native) = &b.native {
+                let left_out = &native.left_out;
+                let line = etchy_convert::how_read(&native.read_with, left_out, left_out);
+                d.report.warnings.insert(0, line);
+            }
             Ok(d)
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -3698,7 +3787,7 @@ enum CliArgs {
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const CLI_USAGE: &str = "usage: etchy-gui [<dir|zip> | <old> <new>]\n\
-       <old> and <new> are Gerber folders, .zip packs, PDFs or KiCad schematics";
+       <old> and <new> are Gerber folders, .zip packs, PDFs, KiCad boards or schematics";
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn parse_cli_args(args: &[String]) -> CliArgs {
@@ -3830,6 +3919,15 @@ fn basename(name: &str) -> String {
 /// drop and web file-pick paths and native loose-file drops; pure over bytes,
 /// so it's unit-tested on native too.
 fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<DroppedSources> {
+    if let Some((name, _)) = files.iter().find(|(name, _)| is_board_name(name)) {
+        // Beside Gerbers it is only one more file of the folder.
+        if files.len() == 1 {
+            anyhow::bail!(
+                "{name} is a KiCad board, which needs KiCad to read it; use the desktop viewer or \
+                 the command line"
+            );
+        }
+    }
     let schematic = |name: &str| {
         let name = name.to_ascii_lowercase();
         name.ends_with(".kicad_sch") || name.ends_with(".kicad_pro")
@@ -3883,6 +3981,8 @@ fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<DroppedSour
             board,
             fmt,
             warnings,
+            #[cfg(not(target_arch = "wasm32"))]
+            native: None,
         })
     };
     match (zips.len(), byte_files.is_empty()) {
@@ -3915,6 +4015,10 @@ fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<DroppedSour
             byte_files.len()
         ),
     }
+}
+
+fn is_board_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".kicad_pcb")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3970,18 +4074,41 @@ fn read_pdf_bytes(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
 #[derive(Clone, Default)]
 struct ReadHow {
     find: etchy_convert::FindOptions,
-    /// Schematics that other jobs are reading for the same comparison. A program
-    /// in one of their folders is refused too.
+    /// Designs that other jobs are reading for the same comparison. A program in one
+    /// of their folders is refused too.
     other_designs: Vec<std::path::PathBuf>,
+    /// Read boards although a zone has no saved copper.
+    allow_unfilled_zones: bool,
     /// Set when the load is cancelled, which stops KiCad.
     cancel: etchy_convert::Cancel,
 }
 
-/// The name shown for a path: its folder and file for a schematic, since both
+/// Whether a path is a KiCad board. A folder with such a name is a folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_board(path: &std::path::Path) -> bool {
+    etchy_convert::is_board(path) && !path.is_dir()
+}
+
+/// Whether KiCad is needed to read a path.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_design(path: &std::path::Path) -> bool {
+    etchy_convert::is_schematic(path) || is_board(path)
+}
+
+/// The folders of a design, after reading all of it.
+#[cfg(not(target_arch = "wasm32"))]
+fn design_folders(path: &std::path::Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+    Ok(match is_board(path) {
+        true => etchy_convert::board_folders(path)?,
+        false => etchy_convert::design_folders(path)?,
+    })
+}
+
+/// The name shown for a path: its folder and file for a KiCad design, since both
 /// revisions usually have the same file name; [`derive_label`] for the rest.
 #[cfg(not(target_arch = "wasm32"))]
 fn input_label(path: &std::path::Path) -> String {
-    if !etchy_convert::is_schematic(path) {
+    if !is_design(path) {
         return derive_label(path);
     }
     let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
@@ -4008,6 +4135,26 @@ fn load_source_any(
             schematic: std::sync::Arc::new(schematic),
         }));
     }
+    if is_board(path) {
+        let kicad = etchy_convert::find_kicad(&how.find)?;
+        let options = etchy_convert::BoardOptions {
+            allow_unfilled_zones: how.allow_unfilled_zones,
+        };
+        let plotted = etchy_convert::load_board(path, &kicad, &options, &how.cancel)?;
+        let (board, fmt, more) = etchy_core::board_from_bytes(plotted.files)?;
+        let warnings = plotted.warnings.into_iter().chain(more).collect();
+        return Ok(LoadedSource::Board(LoadedBoard {
+            label,
+            board,
+            fmt,
+            warnings,
+            native: Some(std::sync::Arc::new(NativeInfo {
+                read_with: plotted.read_with,
+                left_out: plotted.left_out,
+                folders: plotted.folders,
+            })),
+        }));
+    }
     if let Some(why) = etchy_convert::not_supported_yet(path).filter(|_| !path.is_dir()) {
         anyhow::bail!(why);
     }
@@ -4021,6 +4168,7 @@ fn load_source_any(
         board,
         fmt,
         warnings,
+        native: None,
     }))
 }
 
@@ -4099,13 +4247,14 @@ enum DropShape<'a> {
 fn drop_shape(paths: &[std::path::PathBuf]) -> DropShape<'_> {
     if paths.len() == 1 {
         let p = &paths[0];
-        let design =
-            etchy_convert::is_schematic(p) || etchy_convert::not_supported_yet(p).is_some();
+        let design = is_design(p) || etchy_convert::not_supported_yet(p).is_some();
         if design || is_fab_pack(p) || is_pdf_input(p) {
             return DropShape::Single(p);
         }
     }
-    if paths.len() == 2 && paths.iter().all(|p| etchy_convert::is_schematic(p)) {
+    let two_of =
+        |kind: fn(&std::path::Path) -> bool| paths.len() == 2 && paths.iter().all(|p| kind(p));
+    if two_of(etchy_convert::is_schematic) || two_of(is_board) {
         let [a, b] = [&paths[0], &paths[1]];
         // A project file and its own schematic are one side.
         if a.with_extension("") == b.with_extension("") {
@@ -4133,7 +4282,7 @@ fn drop_shape(paths: &[std::path::PathBuf]) -> DropShape<'_> {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SourceOrigin {
-    /// A folder, `.zip` fab pack, schematic `.pdf` or KiCad schematic.
+    /// A folder, `.zip` fab pack, schematic `.pdf`, KiCad board or schematic.
     Path(std::path::PathBuf),
     /// Loose layer files dropped together as one set.
     Files(Vec<std::path::PathBuf>),
@@ -4161,12 +4310,14 @@ impl SourceOrigin {
     }
 
     /// The files to be read, as far as is known before reading them. For a
-    /// schematic that is every sheet.
+    /// schematic that is every sheet, and for a board the settings beside it, also
+    /// those that are not there yet.
     fn files(&self) -> Vec<std::path::PathBuf> {
         match self {
             SourceOrigin::Path(p) if etchy_convert::is_schematic(p) => {
                 etchy_convert::design_files(p).unwrap_or_else(|_| self.roots())
             }
+            SourceOrigin::Path(p) if is_board(p) => etchy_convert::board_and_settings(p),
             _ => self.roots(),
         }
     }
@@ -4852,6 +5003,12 @@ impl eframe::App for ViewApp {
         if let Some(err) = self.load_error.clone() {
             egui::Panel::top("load_error").show_inside(ui, |ui| {
                 ui.colored_label(C_REMOVED, format!("[!] load failed — {err}"));
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let mut act = opening::PickerAction::None;
+                    self.after_error_buttons(ui, &mut act);
+                    self.picker_act(act, ui.ctx());
+                }
             });
         }
         // A reload after a file change says so, briefly (#423).
@@ -5522,7 +5679,7 @@ impl ViewApp {
     /// Settings → KiCad: which `kicad-cli` reads schematics.
     #[cfg(not(target_arch = "wasm32"))]
     fn settings_kicad(&mut self, ui: &mut egui::Ui) {
-        ui.label("kicad-cli program, used to read schematics");
+        ui.label("kicad-cli program, used to read KiCad designs");
         ui.add(
             egui::TextEdit::singleline(&mut self.kicad_path)
                 .hint_text("found automatically")
@@ -5531,7 +5688,7 @@ impl ViewApp {
         .on_hover_text(
             "The full path of KiCad's kicad-cli. Leave it empty and etchy looks in \
              ETCHY_KICAD_CLI, on PATH and in the usual install folders. It is used the next \
-             time a schematic is opened.",
+             time a KiCad design is opened.",
         );
         ui.horizontal(|ui| {
             if ui.button("Browse...").clicked() {
@@ -8652,6 +8809,7 @@ mod tests {
                 board,
                 fmt,
                 warnings: vec![w.to_string()],
+                native: None,
             }
         };
         let d = diff_from_sources(&side("a.drl: one"), &side("b.drl: two")).unwrap();
@@ -8671,6 +8829,7 @@ mod tests {
             board,
             fmt,
             warnings,
+            native: None,
         });
         let pdf = LoadedSource::Pdf(LoadedPdf {
             label: "b.pdf".into(),
@@ -8704,6 +8863,7 @@ mod tests {
                 board,
                 fmt,
                 warnings,
+                native: None,
             })
         };
         let mut app = ViewApp::new(empty_diff(), "x".into(), "y".into());
@@ -8969,6 +9129,7 @@ mod tests {
             board,
             fmt,
             warnings,
+            native: None,
         })
     }
 

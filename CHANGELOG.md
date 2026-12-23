@@ -24,6 +24,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 - The desktop viewer shows the same schematic comparison as a list with search,
   folding, and a net's pins on both sides. It reloads when any sheet changes.
   Settings has a field for the `kicad-cli` to use.
+- The desktop viewer opens KiCad boards directly, with every tool working on them. If
+  there are Gerbers in the board's folder, it offers those too. Picking a `.kicad_pcb` in
+  Browse used to open its folder.
 
 ### Changed
 - Altium files given as input now say that etchy can't open them yet, instead of

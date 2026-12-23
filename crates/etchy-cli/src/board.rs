@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use etchy_convert::{
-    board_folders, load_board, match_drills, BoardOptions, ConvertError, NativeBoard,
+    board_folders, how_read, load_board, match_drills, BoardOptions, ConvertError, NativeBoard,
 };
 use etchy_core::{Board, GerberFormat};
 use serde::Serialize;
@@ -35,16 +35,7 @@ struct Side {
 impl Native {
     /// One line for the summary and the reports.
     pub(crate) fn line(&self) -> String {
-        let list = |side: &Side| match &side.left_out[..] {
-            [] => "none".to_string(),
-            layers => layers.join(", "),
-        };
-        let left_out = if self.old.left_out == self.new.left_out {
-            list(&self.old)
-        } else {
-            format!("old {}; new {}", list(&self.old), list(&self.new))
-        };
-        format!("Read with {}. Layers left out: {left_out}.", self.read_with)
+        how_read(&self.read_with, &self.old.left_out, &self.new.left_out)
     }
 
     /// The same line in an HTML report, under its head.
