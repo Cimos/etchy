@@ -269,7 +269,9 @@ here too, and:
   package does.
 - Reading stops at 5,000 sheets, 100,000 parts or 60 MB of records, with every sheet
   counted each time it is used. altium_monkey can take a few gigabytes of memory near that
-  limit. It is stopped after two minutes, or later for a large project, up to 15 minutes.
+  limit. It is stopped after two minutes, or later for a large project, up to 15 minutes. Work that a few
+  lines could multiply, such as every wire against every compile mask, has a limit too, and
+  ends with an error and never with a part of the result.
 
 These give an error, because altium_monkey 2026.11.26 gets them wrong or can't say, and a
 change could be missed:

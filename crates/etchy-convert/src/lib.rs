@@ -7,6 +7,7 @@
 compile_error!("etchy-convert runs other programs, so it can't be built for the web");
 
 mod altium;
+mod altium_fields;
 mod altium_load;
 mod altium_project;
 mod altium_sheet;
@@ -26,6 +27,7 @@ pub mod testing;
 mod tool;
 mod units;
 mod variables;
+mod work;
 
 pub use altium::{read_altium_json, AltiumNetlist, SheetUse, UnitUse};
 pub use altium_load::load_altium;

@@ -6,10 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use crate::altium::Joined;
 use crate::altium_project::{open_project, read_sections, AltiumProject, Section};
 use crate::altium_sheet::{read_sheet, Sheet, SubSheet};
 use crate::opening::{tidy, Opener};
+use crate::work::Work;
 use crate::ConvertError;
 
 /// altium_monkey needs far more time and memory than KiCad does, so these are lower.
@@ -149,12 +149,13 @@ fn letters(mut number: usize) -> String {
 }
 
 /// Reads a project and all its sheets. Nothing is run.
-pub(crate) fn read_tree(path: &Path) -> Result<(Tree, NewIds), ConvertError> {
+pub(crate) fn read_tree(path: &Path, work: &Work<'_>) -> Result<(Tree, NewIds), ConvertError> {
     let root = tidy(path)?;
     let mut opener = Opener::new(&root);
     let project = open_project(&root, &mut opener)?;
     let mut sheets = Vec::new();
     for file in &project.sheets {
+        work.steps(&[1])?;
         let sheet = read_sheet(&opener.read(file)?).map_err(|why| {
             ConvertError::Design(format!("{} can't be read: {why}", file.display()))
         })?;
@@ -165,7 +166,7 @@ pub(crate) fn read_tree(path: &Path) -> Result<(Tree, NewIds), ConvertError> {
                 file.display()
             ));
         }
-        if let Some(what) = sheet.bus_in_harness() {
+        if let Some(what) = sheet.bus_in_harness(work)? {
             return bad(format!(
                 "{} has {what}. altium_monkey does not connect the nets of a bus through a \
                  harness, so changes to them could be missed. etchy can't compare this design",
@@ -185,7 +186,7 @@ pub(crate) fn read_tree(path: &Path) -> Result<(Tree, NewIds), ConvertError> {
         false => None,
     };
 
-    let links = find_links(&project, &sheets)?;
+    let links = find_links(&project, &sheets, work)?;
     let ids = NewIds::new(&sheets);
     let mut tree = Tree {
         project,
@@ -194,13 +195,17 @@ pub(crate) fn read_tree(path: &Path) -> Result<(Tree, NewIds), ConvertError> {
         uses: Vec::new(),
         annotation,
     };
-    tree.build(&ids)?;
+    tree.build(&ids, work)?;
     Ok((tree, ids))
 }
 
 /// Finds the sheet that each sheet symbol stands for: the one at its place, or the only
 /// one of that name.
-fn find_links(project: &AltiumProject, sheets: &[Sheet]) -> Result<Vec<Vec<usize>>, ConvertError> {
+fn find_links(
+    project: &AltiumProject,
+    sheets: &[Sheet],
+    work: &Work<'_>,
+) -> Result<Vec<Vec<usize>>, ConvertError> {
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     let last = |path: &Path| {
         let name = path.file_name().unwrap_or_default();
@@ -226,6 +231,8 @@ fn find_links(project: &AltiumProject, sheets: &[Sheet]) -> Result<Vec<Vec<usize
             )),
             [one] => Ok(*one),
             several => {
+                // Paths are longer to compare than numbers.
+                work.steps(&[several.len(), 100])?;
                 // Only as text: the project's own sheets are the only files there are.
                 let places =
                     [from, project.root.as_path()].map(|p| tidy(&p.with_file_name("").join(&file)));
@@ -329,7 +336,7 @@ impl Tree {
         Ok(size)
     }
 
-    fn build(&mut self, ids: &NewIds) -> Result<(), ConvertError> {
+    fn build(&mut self, ids: &NewIds, work: &Work<'_>) -> Result<(), ConvertError> {
         let shown = self.project.root.display().to_string();
         let mut done = BTreeMap::new();
         // Also those that are only below each other, so that a circle is found.
@@ -354,7 +361,6 @@ impl Tree {
             }
         }
 
-        let mut joined = Joined::new();
         let mut queue: Vec<Use> = tops
             .into_iter()
             .rev()
@@ -374,9 +380,7 @@ impl Tree {
                     // Altium writes the number of a channel before the id.
                     let channel = channels.map(|_| channel.to_string()).unwrap_or_default();
                     let id = &self.sheets[sheet].subs[sub].id;
-                    joined
-                        .add(2 * at.path.len() + id.len() + 30)
-                        .map_err(ConvertError::Design)?;
+                    work.text(&[2 * at.path.len() + id.len() + 30])?;
                     queue.push(Use {
                         sheet: *child,
                         above: Some((number, sub)),
@@ -405,6 +409,7 @@ impl Tree {
 mod tests {
     use super::*;
     use crate::testing::Drawing;
+    use crate::Cancel;
     use std::fs;
 
     struct Folder(tempfile::TempDir);
@@ -432,7 +437,7 @@ mod tests {
             }
             let path = self.0.path().join("p.PrjPcb");
             fs::write(&path, text).unwrap();
-            read_tree(&path).map(|(tree, _)| tree)
+            read_tree(&path, &Work::new(&Cancel::default())).map(|(tree, _)| tree)
         }
 
         fn error(&self, sheets: &[&str]) -> String {

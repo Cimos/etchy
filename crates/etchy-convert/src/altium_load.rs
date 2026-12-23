@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 use std::{env, fs};
 
@@ -15,9 +16,9 @@ use etchy_circuit::{
 };
 
 use crate::altium::{
-    drop_repeated_ids, parameter_field, read_with_names, unknown_in_variant, variation_fields,
-    AltiumNetlist, Joined,
+    drop_repeated_ids, read_with_names, unknown_in_variant, variation_fields, AltiumNetlist,
 };
+use crate::altium_fields::{copy_field, parameter_field, Made};
 use crate::altium_project::{breaks_line, sections_of, Section};
 use crate::altium_sheet::{could_be_a_file, CopyNames, Symbol, GRAPHICAL, KIND};
 use crate::altium_text::{is_formula, Filler, Texts};
@@ -29,6 +30,7 @@ use crate::python::{read_with_python, TESTED};
 use crate::sheets::unit_letters;
 use crate::tool::is_inside;
 use crate::units::{complete_part, complete_variant, Said};
+use crate::work::Work;
 use crate::{Cancel, ConvertError, Tool};
 
 /// How long altium_monkey may take: two minutes, and more for a large project. It needs a
@@ -56,7 +58,8 @@ pub fn load_altium(
     forbidden: &[PathBuf],
     cancel: &Cancel,
 ) -> Result<Schematic, ConvertError> {
-    let (tree, ids) = read_tree(path)?;
+    let work = &Work::new(cancel);
+    let (tree, ids) = read_tree(path, work)?;
     let shown = path.display().to_string();
     if tree
         .uses
@@ -95,8 +98,8 @@ pub fn load_altium(
         .rand_bytes(0)
         .tempdir()
         .map_err(|e| ConvertError::file(&env::temp_dir(), e))?;
-    let paths = Paths::new(&tree, &ids)?;
-    let copy = write_copy(&tree, &ids, &paths, &key, temp.path())?;
+    let paths = Paths::new(&tree, &ids, work)?;
+    let copy = write_copy(&tree, &ids, &paths, &key, temp.path(), work)?;
     let output = temp.path().join("answer.json");
     let out = read_with_python(
         tool,
@@ -137,19 +140,21 @@ pub fn load_altium(
             warnings.push(Warning::new(WarningKind::ToolMessage, &line, text));
         }
     }
-    let failed = |e| ConvertError::Tool(format!("{name} {version} {e}"));
-    let found = check(&netlist, &tree, &ids, &copy.sheets, &mut warnings).map_err(failed)?;
+    let failed = |e| match e {
+        Problem::Says(what) => ConvertError::Tool(format!("{name} {version} {what}")),
+        Problem::Stop(e) => e,
+    };
+    let found = check(&netlist, &tree, &ids, &copy.sheets, &mut warnings, work).map_err(failed)?;
     warnings.append(&mut netlist.warnings);
     warnings.extend(paths.warnings.iter().cloned());
-    let circuit = complete(
-        &netlist,
-        &tree,
-        &ids,
-        &paths,
-        &found,
-        &copy.entries,
-        &mut warnings,
-    )?;
+    let files_say = Files {
+        tree: &tree,
+        ids: &ids,
+        paths: &paths,
+        entries: &copy.entries,
+        work,
+    };
+    let circuit = complete(&netlist, &files_say, &found, &mut warnings)?;
     // Both the answer and the files can give the same one.
     let mut seen = BTreeSet::new();
     warnings.retain(|w| seen.insert((w.kind, w.text.clone())));
@@ -165,7 +170,8 @@ pub fn load_altium(
 
 /// Every file that [`load_altium`] would read, without running anything.
 pub(crate) fn altium_files(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
-    Ok(read_tree(path)?.0.files())
+    let cancel = Cancel::default();
+    Ok(read_tree(path, &Work::new(&cancel))?.0.files())
 }
 
 fn all_sections(tree: &Tree) -> impl Iterator<Item = &Section> {
@@ -198,9 +204,15 @@ struct Paths {
     /// The same without the numbers of channels.
     loose: HashMap<String, Vec<usize>>,
     /// The symbols by their own id.
-    last: HashMap<String, Vec<usize>>,
+    last: HashMap<String, Alike>,
+    /// The symbols by the number on the sheet.
+    numbered: HashMap<String, Alike>,
     warnings: Vec<Warning>,
 }
+
+/// Symbols that something could be for. Many entries can have the same ones, so they share
+/// the list.
+type Alike = Rc<[Placed]>;
 
 struct Known {
     /// Its path in the copy.
@@ -232,36 +244,40 @@ fn without_channels(path: &str) -> String {
 }
 
 impl Paths {
-    fn new(tree: &Tree, ids: &NewIds) -> Result<Self, ConvertError> {
-        let mut joined = Joined::new();
+    fn new(tree: &Tree, ids: &NewIds, work: &Work<'_>) -> Result<Self, ConvertError> {
+        let mut last: HashMap<String, Vec<Placed>> = HashMap::new();
+        let mut numbered: HashMap<String, Vec<Placed>> = HashMap::new();
         let mut out = Self {
             known: Vec::new(),
             exact: HashMap::new(),
             loose: HashMap::new(),
             last: HashMap::new(),
+            numbered: HashMap::new(),
             warnings: Vec::new(),
         };
         for (n, at) in tree.uses.iter().enumerate() {
-            joined
-                .add(3 * at.path.len() + at.new_path.len())
-                .map_err(ConvertError::Design)?;
+            work.text(&[3 * at.path.len() + at.new_path.len()])?;
             out.add(&at.path, at.new_path.clone(), None);
             for (s, symbol) in tree.sheets[at.sheet].symbols.iter().enumerate() {
+                let own = numbered.entry(symbol.designator.clone()).or_default();
+                own.push((n, s));
                 if symbol.id.is_empty() {
                     continue;
                 }
-                joined
-                    .add(4 * (at.path.len() + symbol.id.len()) + at.new_path.len() + 30)
-                    .map_err(ConvertError::Design)?;
+                work.text(&[4 * (at.path.len() + symbol.id.len()) + at.new_path.len() + 30])?;
                 let old = format!("{}\\{}", at.path, symbol.id);
                 let new = format!("{}\\{}", at.new_path, ids.symbol(at.sheet, s));
-                out.last
-                    .entry(symbol.id.to_uppercase())
-                    .or_default()
-                    .push(out.known.len());
+                let own = last.entry(symbol.id.to_uppercase()).or_default();
+                own.push((n, s));
                 out.add(&old, new, Some((n, s)));
             }
         }
+        let shared = |map: HashMap<String, Vec<Placed>>| {
+            let lists = map.into_iter();
+            lists.map(|(key, list)| (key, Alike::from(list))).collect()
+        };
+        out.last = shared(last);
+        out.numbered = shared(numbered);
         let has_nets = |(_, sections): &(PathBuf, Vec<Section>)| {
             let mut nets = sections
                 .iter()
@@ -307,10 +323,9 @@ impl Paths {
     }
 
     /// The symbols with the id at the end of a path, whatever is before it.
-    fn with_last_id(&self, path: &str) -> &[usize] {
+    fn with_last_id(&self, path: &str) -> Option<&Alike> {
         let path = plain_path(path);
-        let last = path.rsplit('\\').next().unwrap_or_default();
-        self.last.get(last).map_or(&[], Vec::as_slice)
+        self.last.get(path.rsplit('\\').next().unwrap_or_default())
     }
 }
 
@@ -321,7 +336,7 @@ struct Entry {
     /// The number that it gives.
     physical: String,
     /// The symbols that it is for, or could be for.
-    symbols: Vec<Placed>,
+    symbols: Alike,
     /// It was found by its whole path, so it can be checked.
     certain: bool,
 }
@@ -344,6 +359,7 @@ fn write_copy(
     paths: &Paths,
     key: &str,
     temp: &Path,
+    work: &Work<'_>,
 ) -> Result<Copy, ConvertError> {
     let failed = |e| ConvertError::file(&env::temp_dir(), e);
     let to = temp.join(FOLDER);
@@ -353,6 +369,7 @@ fn write_copy(
         .map(|n| format!("{}.SchDoc", Names::stem(key, n)))
         .collect();
     for (n, sheet) in tree.sheets.iter().enumerate() {
+        work.steps(&[1])?;
         let bytes = sheet
             .copy(&CopyNames {
                 symbol: &|s| ids.symbol(n, s).into(),
@@ -373,7 +390,7 @@ fn write_copy(
     let mut entries = Vec::new();
     if let Some((from, given)) = &tree.annotation {
         let sections;
-        (sections, entries) = annotation_sections(given, paths, tree, &sheets);
+        (sections, entries) = annotation_sections(given, paths, tree, &sheets, ids);
         let file = to.join(format!("{project}.Annotation"));
         let text = write_sections(&sections).map_err(|why| bad_copy(from, &why))?;
         fs::write(file, text).map_err(failed)?;
@@ -483,6 +500,7 @@ fn annotation_sections(
     paths: &Paths,
     tree: &Tree,
     sheets: &[String],
+    ids: &NewIds,
 ) -> (Vec<Section>, Vec<Entry>) {
     let base = |name: &str| {
         let name = name.replace('\\', "/");
@@ -495,15 +513,11 @@ fn annotation_sections(
         .map(|file| base(&file.to_string_lossy()))
         .zip(sheets)
         .collect();
-    let mut by_number: HashMap<&str, Vec<Placed>> = HashMap::new();
-    for (n, at) in tree.uses.iter().enumerate() {
-        for (s, symbol) in tree.sheets[at.sheet].symbols.iter().enumerate() {
-            by_number
-                .entry(&symbol.designator)
-                .or_default()
-                .push((n, s));
-        }
-    }
+    let new_path = |(at, symbol): Placed| {
+        let at = &tree.uses[at];
+        format!("{}\\{}", at.new_path, ids.symbol(at.sheet, symbol))
+    };
+    let nothing = Alike::from([]);
     let mut out = Vec::new();
     let mut found = Vec::new();
     for section in sections {
@@ -526,23 +540,21 @@ fn annotation_sections(
             };
             let path = get("UniqueID");
             let known = paths.find(path);
-            let mut new = known.map(|k| k.new.as_str());
+            let mut new = known.map(|k| k.new.clone());
             if is("DesignatorManager") && !number.is_empty() {
-                let symbols = |list: &[usize]| -> Vec<Placed> {
-                    list.iter().filter_map(|n| paths.known[*n].symbol).collect()
-                };
                 let certain = known.and_then(|k| k.symbol);
-                let alike = symbols(paths.with_last_id(path));
+                let alike = paths.with_last_id(path);
                 // Above that symbol there was another sheet symbol once. There is only one
                 // it can be for.
-                if let ([one], None) = (paths.with_last_id(path), new) {
-                    new = Some(&paths.known[*one].new);
+                if let (Some([one]), None) = (alike.map(|a| &a[..]), &new) {
+                    new = Some(new_path(*one));
                 }
-                let numbered = by_number.get(get("LogicalDesignator"));
                 let symbols = match certain {
-                    Some(one) => vec![one],
-                    None if !alike.is_empty() => alike,
-                    None => numbered.cloned().unwrap_or_default(),
+                    Some(one) => Alike::from([one]),
+                    None => {
+                        let numbered = paths.numbered.get(get("LogicalDesignator"));
+                        alike.or(numbered).unwrap_or(&nothing).clone()
+                    }
                 };
                 let text: Vec<String> = row.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 found.push(Entry {
@@ -558,7 +570,7 @@ fn annotation_sections(
             }
             for (name, value) in &row {
                 let value = match name.to_lowercase().as_str() {
-                    "uniqueid" => new.unwrap_or_default().to_string(),
+                    "uniqueid" => new.clone().unwrap_or_default(),
                     "documentname" => match by_name.get(&base(value)) {
                         Some(sheet) => (*sheet).clone(),
                         None => continue,
@@ -591,11 +603,13 @@ fn unused_entries(
     entries: &[Entry],
     found: &Found,
     warnings: &mut Vec<Warning>,
+    work: &Work<'_>,
 ) -> Result<BTreeMap<String, String>, ConvertError> {
     let part_of = found.part_of();
-    let mut joined = Joined::new();
     let mut out: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     for entry in entries {
+        // Every entry can have the same thousands of parts. Each takes a few steps.
+        work.steps(&[entry.symbols.len(), 10])?;
         let parts: BTreeSet<&String> = entry
             .symbols
             .iter()
@@ -607,6 +621,7 @@ fn unused_entries(
             continue;
         }
         let names = list(parts.iter().copied());
+        work.text(&[2 * names.len() + entry.text.len() + 200])?;
         let text = format!(
             "the project's .Annotation file has an entry for {names} that {}, so the number on \
              the board can be another one; etchy compares it as it is written: {}",
@@ -618,9 +633,7 @@ fn unused_entries(
         );
         warnings.push(Warning::new(WarningKind::NotCompared, names, text));
         for part in parts {
-            joined
-                .add(entry.text.len() + 3)
-                .map_err(ConvertError::Design)?;
+            work.text(&[entry.text.len() + 3])?;
             out.entry(part.clone()).or_default().insert(&entry.text);
         }
     }
@@ -656,45 +669,82 @@ impl Found {
     }
 }
 
+/// Why a check ends: something about altium_monkey's answer, or anything else.
+enum Problem {
+    /// The message continues "altium_monkey 2026.11.26 ...".
+    Says(String),
+    Stop(ConvertError),
+}
+
+impl From<ConvertError> for Problem {
+    fn from(e: ConvertError) -> Self {
+        Self::Stop(e)
+    }
+}
+
+fn says<T>(what: String) -> Result<T, Problem> {
+    Err(Problem::Says(what))
+}
+
+/// The names of the sheet entries and ports that have nothing on the other side, somewhere
+/// in the files.
+struct Open {
+    entries: BTreeSet<String>,
+    ports: BTreeSet<String>,
+}
+
+/// Names are the same in any case, and without blanks at the ends.
+fn plain_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+impl Open {
+    fn new(tree: &Tree, work: &Work<'_>) -> Result<Self, ConvertError> {
+        let mut out = Self {
+            entries: BTreeSet::new(),
+            ports: BTreeSet::new(),
+        };
+        let ports: Vec<BTreeSet<String>> = tree
+            .sheets
+            .iter()
+            .map(|sheet| sheet.ports.iter().map(|p| plain_name(p)).collect())
+            .collect();
+        for (sheet, links) in tree.links.iter().enumerate() {
+            for (sub, child) in tree.sheets[sheet].subs.iter().zip(links) {
+                // The ports of one sheet are looked at for every symbol of it.
+                let ports = &ports[*child];
+                work.steps(&[sub.entries.len() + ports.len(), 20])?;
+                let entries: BTreeSet<String> = sub.entries.iter().map(|e| plain_name(e)).collect();
+                out.entries.extend(entries.difference(ports).cloned());
+                out.ports.extend(ports.difference(&entries).cloned());
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// An entry of a sheet symbol, or a port, that altium_monkey says leads nowhere. That is
 /// how an unfinished design is. `None` for any other message, and an error if the files
 /// have what it did not find.
-fn leads_nowhere(message: &str, tree: &Tree) -> Result<Option<Warning>, String> {
+fn leads_nowhere(message: &str, open: &Open) -> Result<Option<Warning>, Problem> {
     let named = |code: &str, what: &str| {
         let rest = message.strip_prefix(code)?.strip_prefix(what)?;
-        Some(rest.rsplit_once(" not matched to ")?.0.to_string())
+        Some(rest.rsplit_once(" not matched to ")?.0)
     };
     let entry = named("sheet_entry_not_linked_to_port: ", "Sheet-Entry ");
     let port = named("port_not_linked_to_sheet_symbol: ", "Port ");
-    // Each pair of a sheet symbol and the sheet it stands for.
-    let links = tree.links.iter().enumerate().flat_map(|(sheet, links)| {
-        let subs = tree.sheets[sheet].subs.iter();
-        subs.zip(links)
-            .map(|(sub, child)| (sub, &tree.sheets[*child]))
-    });
-    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-    let mut pairs = links.map(|(sub, child)| {
-        let has_entry = |name: &str| sub.entries.iter().any(|n| same(n, name));
-        let has_port = |name: &str| child.ports.iter().any(|n| same(n, name));
-        match (&entry, &port) {
-            // Whether this pair is without the other side.
-            (Some(name), _) => has_entry(name) && !has_port(name),
-            (None, Some(name)) => has_port(name) && !has_entry(name),
-            (None, None) => false,
-        }
-    });
-    let (name, text) = match (&entry, &port) {
-        (Some(name), _) => (name, format!("the sheet entry {name} has no port to go to")),
-        (None, Some(name)) => (name, format!("the port {name} has no sheet entry to go to")),
+    let (name, text, open) = match (entry, port) {
+        (Some(name), _) => (name, "sheet entry {} has no port", &open.entries),
+        (None, Some(name)) => (name, "port {} has no sheet entry", &open.ports),
         (None, None) => return Ok(None),
     };
-    if !pairs.any(|open| open) {
-        return Err(format!(
+    if !open.contains(&plain_name(name)) {
+        return says(format!(
             "did not connect {name}, though it is on both sides of every sheet symbol"
         ));
     }
     let place = message.rsplit_once(" at ").map_or("", |(_, place)| place);
-    let text = format!("{text} (at {place})");
+    let text = format!("the {} to go to (at {place})", text.replace("{}", name));
     Ok(Some(Warning::new(WarningKind::LeadsNowhere, name, text)))
 }
 
@@ -706,21 +756,28 @@ fn check(
     ids: &NewIds,
     copies: &[String],
     warnings: &mut Vec<Warning>,
-) -> Result<Found, String> {
+    work: &Work<'_>,
+) -> Result<Found, Problem> {
     let mut errors = Vec::new();
+    let open = Open::new(tree, work)?;
     for message in &netlist.errors {
-        match leads_nowhere(message, tree)? {
+        match leads_nowhere(message, &open)? {
             Some(warning) => warnings.push(warning),
             None => errors.push(message),
         }
     }
     if !errors.is_empty() {
-        return Err(format!("found errors in the design: {}", list(errors)));
+        return says(format!("found errors in the design: {}", list(errors)));
     }
     if tree.annotation.is_some() && !netlist.details.annotation {
-        return Err("did not read the project's .Annotation file".into());
+        return says("did not read the project's .Annotation file".into());
     }
     let shown = |sheet: usize| tree.file(sheet).display().to_string();
+    // The file is named again for every part or label on it.
+    let note = |about: &str, text: String| {
+        work.text(&[about.len() + text.len()])?;
+        Ok::<_, ConvertError>(Warning::new(WarningKind::NotCompared, about, text))
+    };
 
     // Every use of every sheet.
     let mut expected: HashMap<(&str, &str), usize> = HashMap::new();
@@ -732,7 +789,7 @@ fn check(
         match expected.remove(&(sheet.path.as_str(), sheet.file.as_str())) {
             Some(n) => uses.push(n),
             None => {
-                return Err(format!(
+                return says(format!(
                     "listed the sheet {}, which is not in the files",
                     sheet.name
                 ))
@@ -745,6 +802,9 @@ fn check(
     for n in left_out {
         let sheet = tree.uses[n].sheet;
         let above = |at: &usize| tree.uses[*at].above.map(|(above, _)| above);
+        for at in std::iter::successors(Some(n), above) {
+            work.steps(&[tree.sheets[tree.uses[at].sheet].masks.len() + 1])?;
+        }
         let masked = std::iter::successors(Some(n), above).any(|at| {
             tree.uses[at].above.is_some_and(|(above, sub)| {
                 let parent = &tree.sheets[tree.uses[above].sheet];
@@ -757,12 +817,12 @@ fn check(
                 "the sheet {name} is under a compile mask where its sheet symbol is, so nothing \
                  on it is compared there"
             );
-            warnings.push(Warning::new(WarningKind::NotCompared, name, text));
+            warnings.push(note(&name, text)?);
             hidden.insert(n);
             continue;
         }
         if !tree.sheets[sheet].symbols.is_empty() {
-            return Err(format!(
+            return says(format!(
                 "left out the sheet {}. In a project with sheet symbols it reads one top sheet \
                  and those below it",
                 shown(sheet)
@@ -770,7 +830,7 @@ fn check(
         }
         let name = shown(sheet);
         let text = format!("altium_monkey left out the sheet {name}, which has no parts");
-        warnings.push(Warning::new(WarningKind::NotCompared, name, text));
+        warnings.push(note(&name, text)?);
     }
 
     // Every symbol on them.
@@ -786,24 +846,24 @@ fn check(
             let symbol = match by_id.get(unit.id.as_str()) {
                 Some((sheet, symbol)) if *sheet == tree.uses[at].sheet => *symbol,
                 _ => {
-                    return Err(format!(
+                    return says(format!(
                         "listed a part of {designator} that is not in the files"
                     ))
                 }
             };
             let own = &tree.sheets[tree.uses[at].sheet].symbols[symbol];
             if own.unit != unit.unit {
-                return Err(format!(
+                return says(format!(
                     "takes unit {} of {designator} for unit {}",
                     own.unit, unit.unit
                 ));
             }
             if part_of.insert((at, symbol), designator).is_some() {
-                return Err(format!("listed a symbol of {designator} twice"));
+                return says(format!("listed a symbol of {designator} twice"));
             }
             let units = parts.entry(designator.clone()).or_default();
             if units.insert(own.unit, (at, symbol)).is_some() {
-                return Err(format!(
+                return says(format!(
                     "found two parts, or two of the same unit, that are both numbered {designator}"
                 ));
             }
@@ -819,6 +879,7 @@ fn check(
             if part_of.contains_key(&(n, s)) {
                 continue;
             }
+            work.steps(&[sheet.masks.len() + 1])?;
             let why = if symbol.fields[KIND] == GRAPHICAL {
                 "is only graphical for Altium"
             } else if sheet.is_masked(symbol.location) {
@@ -832,10 +893,10 @@ fn check(
                 "{name} on {} {why}, so it is in no netlist and not compared",
                 shown(at.sheet)
             );
-            warnings.push(Warning::new(WarningKind::NotCompared, name, text));
+            warnings.push(note(name, text)?);
         }
         if !missing.is_empty() {
-            return Err(format!(
+            return says(format!(
                 "left out parts on the sheet {}: {}",
                 shown(at.sheet),
                 list(&missing)
@@ -848,7 +909,7 @@ fn check(
         .keys()
         .find(|d| !parts.contains_key(*d))
     {
-        return Err(format!(
+        return says(format!(
             "listed the part {empty} without saying where it is"
         ));
     }
@@ -857,6 +918,7 @@ fn check(
     let mut net_of: HashMap<(usize, usize, usize), usize> = HashMap::new();
     let mut pins = 0;
     for (designator, units) in &parts {
+        work.steps(&[units.len()])?;
         let mut nets: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
         let mut merged = Vec::new();
         for at in units.values() {
@@ -872,10 +934,10 @@ fn check(
                     }
                     Some([(got, net)]) if got.trim() == number || !number.is_ascii() => *net,
                     Some([(got, _)]) => {
-                        return Err(format!("takes the pin {designator}.{number} for {got}"))
+                        return says(format!("takes the pin {designator}.{number} for {got}"))
                     }
                     Some(_) => {
-                        return Err(format!("has the pin {designator}.{number} on several nets"))
+                        return says(format!("has the pin {designator}.{number} on several nets"))
                     }
                 };
                 pins += 1;
@@ -890,7 +952,7 @@ fn check(
             let nets = nets.get(pin.number.as_str());
             let mut nets = nets.into_iter().flatten();
             let (Some(net), None) = (nets.next(), nets.next()) else {
-                return Err(format!("left out the pin {designator}.{}", pin.number));
+                return says(format!("left out the pin {designator}.{}", pin.number));
             };
             net_of.insert(place, *net);
             check_hidden(netlist, designator, pin, *net, warnings)?;
@@ -898,11 +960,12 @@ fn check(
     }
     let listed: usize = netlist.details.pins.values().map(Vec::len).sum();
     if listed != pins {
-        return Err(format!("listed {listed} pins, and the files have {pins}"));
+        return says(format!("listed {listed} pins, and the files have {pins}"));
     }
 
     // What touches on a sheet has to be one net.
-    let touching: Vec<_> = tree.sheets.iter().map(|sheet| sheet.touching()).collect();
+    let touching = tree.sheets.iter().map(|sheet| sheet.touching(work));
+    let touching = touching.collect::<Result<Vec<_>, _>>()?;
     for (n, at) in tree.uses.iter().enumerate() {
         for group in &touching[at.sheet] {
             let known = group.iter().filter_map(|(s, p)| {
@@ -912,7 +975,7 @@ fn check(
             });
             let known: Vec<(usize, String)> = known.collect();
             if let Some(other) = known.iter().find(|(net, _)| *net != known[0].0) {
-                return Err(format!(
+                return says(format!(
                     "lost a connection: {} and {} are joined on the sheet {}, and it has them \
                      on different nets",
                     known[0].1,
@@ -935,7 +998,7 @@ fn check(
                  touch a wire",
                 shown(n)
             );
-            warnings.push(Warning::new(WarningKind::NotCompared, label, text));
+            warnings.push(note(label, text)?);
         }
     }
     warnings.sort_by(|a, b| (a.kind, &a.text).cmp(&(b.kind, &b.text)));
@@ -950,11 +1013,11 @@ fn check_hidden(
     pin: &crate::altium_sheet::SymbolPin,
     net: usize,
     warnings: &mut Vec<Warning>,
-) -> Result<(), String> {
+) -> Result<(), Problem> {
     let net = &netlist.details.nets[net];
     let name = format!("{designator}.{}", pin.number);
     match &pin.hidden_net {
-        Some(to) if pin.hidden && !net.names.contains(to) => Err(format!(
+        Some(to) if pin.hidden && !net.names.contains(to) => says(format!(
             "does not know that the hidden pin {name} is on the net {to}; show the pin in Altium \
              and connect it with a wire"
         )),
@@ -973,7 +1036,7 @@ fn check_hidden(
 /// Fills in the texts of the design's parts.
 struct Texter<'a> {
     tree: &'a Tree,
-    filler: Filler,
+    filler: Filler<'a>,
 }
 
 /// What one symbol says, and which parameter is left out because the value is the same
@@ -1011,7 +1074,8 @@ impl Texter<'_> {
         let mut said = self.with(placed, &symbol.parameters, project)?;
         if let Some(name) = &same_as_value {
             said.fields.remove(&parameter_field(name));
-            said.fields.insert(FOLLOWS.into(), name.clone());
+            said.fields
+                .insert(Made::ValueFollows.name().into(), name.clone());
         }
         Ok(Says {
             said,
@@ -1032,7 +1096,7 @@ impl Texter<'_> {
             said.fields.insert(name.to_string(), text.clone());
         }
         for (pin, pads) in &self.symbol(placed).pads {
-            said.fields.insert(format!("pin {pin} pad"), pads.clone());
+            said.fields.insert(Made::PinPad.of(pin), pads.clone());
         }
         said.fields.insert(FIELD_FITTED.into(), "yes".into());
         said.fields.entry(FIELD_VALUE.into()).or_default();
@@ -1042,7 +1106,7 @@ impl Texter<'_> {
             *count += 1;
             let field = match *count {
                 1 => parameter_field(name),
-                n => format!("{} (copy {n})", parameter_field(name)),
+                n => copy_field(name, n),
             };
             let filled = self.filler.fill(text, parameters, &above)?;
             if !filled.certain {
@@ -1062,7 +1126,12 @@ impl Texter<'_> {
         project: &Texts,
     ) -> Result<Said, ConvertError> {
         let mut own = self.symbol(placed).parameters.clone();
+        let work = self.filler.work;
+        // Once more for every variant, with everything that the part has.
+        let size: usize = own.iter().map(|(n, t)| n.len() + t.len() + 30).sum();
+        work.steps(&[size])?;
         for (name, value) in changes {
+            work.steps(&[own.len()])?;
             let same = |(n, _): &&mut (String, String)| n.eq_ignore_ascii_case(name);
             match own.iter_mut().find(same) {
                 Some((_, text)) => text.clone_from(value),
@@ -1071,7 +1140,8 @@ impl Texter<'_> {
         }
         let mut said = self.with(placed, &own, project)?;
         if let Some(name) = &base.same_as_value {
-            said.fields.insert(FOLLOWS.into(), name.clone());
+            said.fields
+                .insert(Made::ValueFollows.name().into(), name.clone());
             // The base design does not list it, so it is only listed here if it says
             // something of its own.
             let field = parameter_field(name);
@@ -1083,10 +1153,6 @@ impl Texter<'_> {
         Ok(said)
     }
 }
-
-/// The field that has the name of the parameter which the value follows. That parameter
-/// has no field of its own, so this is what shows that it is there.
-const FOLLOWS: &str = "value follows";
 
 /// The parameter that the value follows, as with `=Value`. Its text is then the value of
 /// the part, and listing both would give every change twice.
@@ -1125,39 +1191,49 @@ fn project_parameters(sections: &[Section]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What etchy has read itself.
+struct Files<'a> {
+    tree: &'a Tree,
+    ids: &'a NewIds,
+    paths: &'a Paths,
+    entries: &'a [Entry],
+    work: &'a Work<'a>,
+}
+
 /// Makes the circuit: the nets of altium_monkey, and the parts as the files have them.
 fn complete(
     netlist: &AltiumNetlist,
-    tree: &Tree,
-    ids: &NewIds,
-    paths: &Paths,
+    files: &Files<'_>,
     found: &Found,
-    entries: &[Entry],
     warnings: &mut Vec<Warning>,
 ) -> Result<Circuit, ConvertError> {
+    let Files {
+        tree,
+        ids,
+        paths,
+        entries,
+        work,
+    } = *files;
     let texter = Texter {
         tree,
-        filler: Filler::new(),
+        filler: Filler { work },
     };
     let project = project_parameters(&tree.project.sections);
 
-    let mut joined = Joined::new();
     let mut part_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (designator, units) in &found.parts {
         let own = part_ids.entry(designator.clone()).or_default();
         for at in units.values() {
             let (path, id) = (&tree.uses[at.0].path, &texter.symbol(*at).id);
             if !id.is_empty() {
-                joined
-                    .add(path.len() + id.len())
-                    .map_err(ConvertError::Design)?;
+                work.text(&[path.len() + id.len()])?;
                 own.push(format!("{path}\\{id}"));
             }
         }
     }
     drop_repeated_ids(&mut part_ids, warnings);
 
-    let mut entries = unused_entries(entries, found, warnings)?;
+    let mut entries = unused_entries(entries, found, warnings, work)?;
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     let mut says: BTreeMap<&String, BTreeMap<u64, Says>> = BTreeMap::new();
     for (designator, units) in &found.parts {
@@ -1166,6 +1242,7 @@ fn complete(
             own.insert(*unit, texter.says(*at, &project)?);
         }
         let said: BTreeMap<u64, Said> = own.iter().map(|(n, s)| (*n, s.said.clone())).collect();
+        count_units(&said, work)?;
         let first = said.values().next().map(|s| s.fields.clone());
         let mut part = Part {
             designator: designator.clone(),
@@ -1182,12 +1259,14 @@ fn complete(
                 .flat_map(|s| s.open.clone()),
         );
         let letters: Vec<String> = units.keys().map(|n| unit_letters(*n)).collect();
-        part.fields.insert("units".into(), letters.join(", "));
+        part.fields
+            .insert(Made::Units.name().into(), letters.join(", "));
         add_pins(&mut part, units.values().map(|at| texter.symbol(*at)));
         let copies = pin_copies(netlist, &texter, found, units.values());
         part.fields.extend(copies);
         if let Some(text) = entries.remove(designator) {
-            part.fields.insert("annotation entry".into(), text);
+            part.fields
+                .insert(Made::AnnotationEntry.name().into(), text);
         }
         part_warnings(designator, &part, &open, &done.disagree, warnings);
         if let ([symbol], Some(tools)) = (
@@ -1205,7 +1284,7 @@ fn complete(
     }
 
     let variants = variants(
-        netlist, &texter, paths, found, &parts, &says, &project, warnings,
+        netlist, &texter, paths, found, &parts, &says, &project, warnings, work,
     )?;
     // Pins get the number that the file has. altium_monkey can read a letter in it otherwise.
     let mut numbers: HashMap<(&String, &String), &String> = HashMap::new();
@@ -1237,8 +1316,10 @@ fn add_pins<'a>(part: &mut Part, symbols: impl Iterator<Item = &'a Symbol>) {
     let mut pins: BTreeMap<&str, [BTreeSet<&str>; 3]> = BTreeMap::new();
     for pin in symbols.flat_map(|s| &s.pins) {
         if pin.written != pin.number {
-            let field = format!("pin {} is written", pin.number);
-            part.fields.insert(field, format!("\"{}\"", pin.written));
+            part.fields.insert(
+                Made::PinWritten.of(&pin.number),
+                format!("\"{}\"", pin.written),
+            );
         }
         let own = pins.entry(&pin.number).or_default();
         own[0].insert(&pin.name);
@@ -1248,11 +1329,9 @@ fn add_pins<'a>(part: &mut Part, symbols: impl Iterator<Item = &'a Symbol>) {
     let join = |s: &BTreeSet<&str>| s.iter().copied().collect::<Vec<_>>().join(" / ");
     for (number, [names, types, hidden]) in &pins {
         part.pins.insert(number.to_string(), join(names));
-        part.fields
-            .insert(format!("pin {number} type"), join(types));
+        part.fields.insert(Made::PinType.of(number), join(types));
         if hidden.contains("yes") {
-            part.fields
-                .insert(format!("pin {number} hidden"), join(hidden));
+            part.fields.insert(Made::PinHidden.of(number), join(hidden));
         }
     }
 }
@@ -1285,7 +1364,7 @@ fn pin_copies<'a>(
     let field = |(number, mut own): (String, Vec<String>)| {
         own.sort();
         (
-            format!("pin {number} is drawn {} times", own.len()),
+            Made::PinDrawn.of(format!("{number} is drawn {}", own.len())),
             own.join(", "),
         )
     };
@@ -1324,21 +1403,30 @@ fn part_warnings(
     }
 }
 
+/// Where units differ, each gets a field of its own for every name that any of them has.
+fn count_units(said: &BTreeMap<u64, Said>, work: &Work<'_>) -> Result<(), ConvertError> {
+    if said.len() > 1 {
+        let fields = said.values().flat_map(|s| &s.fields);
+        let size: usize = fields.map(|(n, t)| n.len() + t.len() + 20).sum();
+        work.text(&[size, said.len()])?;
+    }
+    Ok(())
+}
+
 /// Compares the texts of a part as etchy and altium_monkey read them. If they differ, one
 /// of them reads the file wrong.
 fn same_texts(symbol: &Symbol, part: &Part, tools: &Part) -> Result<(), String> {
     // altium_monkey leaves out blanks at the ends. etchy compares them, but that is no
     // reason to think that it reads something else.
-    let got = |field: &str| {
-        let mut same = tools
-            .fields
-            .iter()
-            .filter(|(name, _)| name.trim() == field.trim());
-        same.next().map_or("", |(_, text)| text.as_str())
-    };
+    let given = tools.fields.iter();
+    let given: HashMap<&str, &str> = given.map(|(n, t)| (n.trim(), t.as_str())).collect();
+    let got = |field: &str| given.get(field.trim()).copied().unwrap_or_default();
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for (name, _) in &symbol.parameters {
+        *times.entry(plain_name(name)).or_default() += 1;
+    }
     let plain = symbol.parameters.iter().filter(|(name, text)| {
-        let same = |n: &str| n.trim().eq_ignore_ascii_case(name.trim());
-        let once = symbol.parameters.iter().filter(|(n, _)| same(n)).count() == 1;
+        let once = times.get(&plain_name(name)) == Some(&1);
         let in_copy = !could_be_a_file(name) && !could_be_a_file(text);
         let named = !name.trim().is_empty() && name.trim() != "Comment";
         in_copy && named && once && !is_formula(text.trim()) && text.is_ascii() && name.is_ascii()
@@ -1361,6 +1449,31 @@ fn same_texts(symbol: &Symbol, part: &Part, tools: &Part) -> Result<(), String> 
     Ok(())
 }
 
+/// Compares an entry of a variant that could be for several parts as text, on each of them.
+fn for_several(
+    variant: &str,
+    name: &str,
+    parts: &[&String],
+    text: &str,
+    fields: &mut Variant,
+    work: &Work<'_>,
+) -> Result<Warning, ConvertError> {
+    work.text(&[parts.len(), text.len() + name.len() + 20])?;
+    for part in parts {
+        let own = fields.entry(part.to_string()).or_default();
+        let entry = own.entry(Made::EntryFor.of(name)).or_default();
+        *entry += if entry.is_empty() { "" } else { " / " };
+        *entry += text;
+    }
+    let text = format!(
+        "variant {variant} has an entry for {name}, which is the number of several parts on the \
+         board: {}; it is compared as text",
+        list(parts.iter().copied())
+    );
+    work.text(&[text.len()])?;
+    Ok(Warning::new(WarningKind::NotCompared, name, text))
+}
+
 /// What each variant changes, from the project file.
 #[allow(clippy::too_many_arguments)]
 fn variants(
@@ -1372,6 +1485,7 @@ fn variants(
     says: &BTreeMap<&String, BTreeMap<u64, Says>>,
     project: &Texts,
     warnings: &mut Vec<Warning>,
+    work: &Work<'_>,
 ) -> Result<BTreeMap<String, Variant>, ConvertError> {
     let listed = &netlist.details.not_fitted;
     let known = &texter.tree.project.variants;
@@ -1389,33 +1503,15 @@ fn variants(
         own.or_default().insert(designator);
     }
     // The number on the board, or that on the sheet, which parts in channels share.
-    let by_name = |name: &str| -> Vec<&String> {
-        match parts.get_key_value(name) {
-            Some((designator, _)) => vec![designator],
-            None => by_logical
-                .get(name)
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect(),
+    let by_name = |name: &str| -> Result<Vec<&String>, ConvertError> {
+        if let Some((designator, _)) = parts.get_key_value(name) {
+            return Ok(vec![designator]);
         }
+        let same = by_logical.get(name);
+        work.steps(&[same.map_or(0, BTreeSet::len) + 1])?;
+        Ok(same.into_iter().flatten().copied().collect())
     };
-    // An entry that could be for several parts is compared as text on each of them.
-    let several =
-        |variant: &str, name: &str, parts: &[&String], text: &str, fields: &mut Variant| {
-            for part in parts {
-                let own = fields.entry(part.to_string()).or_default();
-                let entry = own.entry(format!("entry for {name}")).or_default();
-                *entry += if entry.is_empty() { "" } else { " / " };
-                *entry += text;
-            }
-            let text = format!(
-            "variant {variant} has an entry for {name}, which is the number of several parts on \
-             the board: {}; it is compared as text",
-            list(parts.iter().copied())
-        );
-            Warning::new(WarningKind::NotCompared, name, text)
-        };
+    let project_size: usize = project.iter().map(|(n, t)| n.len() + t.len() + 50).sum();
     let mut out = BTreeMap::new();
     let sections = &texter.tree.project.sections;
     for section in sections.iter().filter(|s| s.is_numbered("ProjectVariant")) {
@@ -1432,7 +1528,7 @@ fn variants(
             }
             let by_id = paths.find(get("UniqueId")).and_then(|k| k.symbol);
             let by_id = by_id.and_then(|at| part_of.get(&at).copied());
-            let named = by_name(name);
+            let named = by_name(name)?;
             let part = match (by_id, &named[..]) {
                 (Some(part), _) => part,
                 (None, [part]) => *part,
@@ -1441,7 +1537,7 @@ fn variants(
                     continue;
                 }
                 (None, _) => {
-                    warnings.push(several(variant, name, &named, text, &mut fields));
+                    warnings.push(for_several(variant, name, &named, text, &mut fields, work)?);
                     continue;
                 }
             };
@@ -1466,14 +1562,14 @@ fn variants(
         let designators: HashMap<&str, &str> = numbered(section, "ParamDesignator").collect();
         for (number, text) in numbered(section, "ParamVariation") {
             let name = designators.get(number).copied().unwrap_or_default();
-            let part = match by_name(name)[..] {
+            let part = match by_name(name)?[..] {
                 [part] => part,
                 [] => {
                     warnings.push(unknown_in_variant(variant, name));
                     continue;
                 }
                 ref named => {
-                    warnings.push(several(variant, name, named, text, &mut fields));
+                    warnings.push(for_several(variant, name, named, text, &mut fields, work)?);
                     continue;
                 }
             };
@@ -1483,6 +1579,7 @@ fn variants(
             changes.entry(part).or_default().push(change);
         }
         // Parameters that the whole project has in this variant.
+        work.steps(&[project_size, 2])?;
         let mut in_project = project.to_vec();
         for (_, text) in numbered(section, "Parameter") {
             let row = row(text);
@@ -1491,10 +1588,12 @@ fn variants(
                 continue;
             };
             let value = first(["Value", "VariantValue"]).unwrap_or_default();
+            work.steps(&[in_project.len()])?;
             in_project.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
             in_project.push((name, value));
         }
         if in_project != project {
+            work.steps(&[part_of.len(), 20])?;
             for (designator, units) in &found.parts {
                 let mut symbols = units.values().map(|at| texter.symbol(*at));
                 if symbols.any(|s| s.parameters.iter().any(|(_, text)| is_formula(text))) {
@@ -1511,6 +1610,7 @@ fn variants(
             }
             let said: BTreeMap<u64, Said> =
                 base.iter().map(|(n, s)| (*n, s.said.clone())).collect();
+            count_units(&in_variant, work)?;
             let part = &parts[designator];
             // The plain field has the answer of the first unit, as in the base design.
             let first = in_variant.values().next().map(|s| &s.fields);
@@ -1526,4 +1626,69 @@ fn variants(
         out.insert(variant.to_string(), fields);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many entries for the same many parts: each list is short in the file.
+    #[test]
+    fn entries_times_parts_are_limited() {
+        let parts: BTreeMap<String, BTreeMap<u64, Placed>> = (0..2000)
+            .map(|n| (format!("R{n}"), [(1, (n, 0))].into()))
+            .collect();
+        let names: Vec<&String> = parts.keys().collect();
+        let found = Found {
+            parts: parts.clone(),
+            net_of: HashMap::new(),
+        };
+        let alike: Alike = (0..2000).map(|n| (n, 0)).collect();
+        let entries: Vec<Entry> = (0..2000)
+            .map(|n| Entry {
+                text: format!("PhysicalDesignator=X{n}, {}", "x".repeat(100)),
+                physical: format!("X{n}"),
+                symbols: alike.clone(),
+                certain: false,
+            })
+            .collect();
+        let cancel = Cancel::default();
+        let run = |work: &Work<'_>| unused_entries(&entries, &found, &mut Vec::new(), work);
+        for (steps, text) in [(10_000_000, u64::MAX), (u64::MAX, 10_000_000)] {
+            let e = run(&Work::with(&cancel, steps, text)).unwrap_err();
+            assert!(e.to_string().contains("too much"), "{e}");
+        }
+        // The normal limits also stop it, long before the memory does.
+        assert!(run(&Work::new(&cancel)).is_err());
+
+        let work = Work::new(&cancel);
+        let mut fields = Variant::new();
+        let long = "x".repeat(1000);
+        let mut each = (0..2000).map(|_| for_several("V", "R1", &names, &long, &mut fields, &work));
+        assert!(each.any(|got| got.is_err()));
+        let size: usize = fields
+            .values()
+            .flat_map(|f| f.values())
+            .map(String::len)
+            .sum();
+        assert!(size < 210_000_000, "{size}");
+        cancel.cancel();
+        assert!(matches!(
+            run(&Work::new(&cancel)),
+            Err(ConvertError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn units_times_fields_are_limited() {
+        let said: BTreeMap<u64, Said> = (0..2000)
+            .map(|n| {
+                let mut said = Said::default();
+                let own = (0..50).map(|f| (format!("field {f} of {n}"), "x".into()));
+                said.fields.extend(own);
+                (n, said)
+            })
+            .collect();
+        assert!(count_units(&said, &Work::new(&Cancel::default())).is_err());
+    }
 }

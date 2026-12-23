@@ -11,16 +11,13 @@ use etchy_circuit::{
 };
 use serde::Deserialize;
 
+use crate::altium_fields::{parameter_field, Made};
 use crate::names::Names;
-use crate::netlist::{is_unit_field, pins_on_several, Limits, LIMITS};
+use crate::netlist::{pins_on_several, Limits, LIMITS};
 use crate::ConvertError;
 
 /// The form of the JSON that this version reads.
 const FORMAT: u64 = 1;
-
-/// The field that has what a variant fits instead of a part. Only the text is
-/// compared; what the other part is, etchy does not know.
-pub(crate) const FIELD_ALTERNATE: &str = "alternate part (as text)";
 
 /// What altium_monkey says about one project.
 #[derive(Debug)]
@@ -153,14 +150,14 @@ const MAX_PATH: usize = 4_000;
 const SHEETS_IN_NAME: usize = 3;
 
 /// Counts text that is put together, before it is.
-pub(crate) struct Joined(usize);
+struct Joined(usize);
 
 impl Joined {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self(MAX_JOINED)
     }
 
-    pub fn add(&mut self, length: usize) -> Result<(), String> {
+    fn add(&mut self, length: usize) -> Result<(), String> {
         let left = self.0.checked_sub(length);
         self.0 = left.ok_or_else(|| {
             let most = MAX_JOINED / 1_000_000;
@@ -211,49 +208,6 @@ fn read_with_limits(
     answer.finish()
 }
 
-/// For a parameter without a name.
-const NO_NAME: &str = "(no name)";
-
-/// The name for a parameter among etchy's own fields. `Comment` is what Altium shows
-/// as the value of a part. One that has the name of a field of etchy's gets an ending,
-/// as with KiCad.
-pub(crate) fn parameter_field(name: &str) -> String {
-    if name == "Comment" {
-        return FIELD_VALUE.into();
-    }
-    if name.is_empty() {
-        return NO_NAME.into();
-    }
-    let mut base = name;
-    while let Some(shorter) = base.strip_suffix(" (field)") {
-        base = shorter;
-    }
-    const OWN: [&str; 15] = [
-        "units",
-        "value follows",
-        "annotation entry",
-        NO_NAME,
-        FIELD_VALUE,
-        FIELD_FOOTPRINT,
-        FIELD_FITTED,
-        FIELD_SYMBOL,
-        "on board",
-        "description",
-        "design item",
-        "kind",
-        "library",
-        "variation kind",
-        FIELD_ALTERNATE,
-    ];
-    let of_pin = base.starts_with("pin ");
-    let of_copy = base.ends_with(')') && base.contains(" (copy ");
-    if OWN.contains(&base) || of_pin || of_copy || is_unit_field(base) {
-        format!("{name} (field)")
-    } else {
-        name.into()
-    }
-}
-
 /// What one `Variation` line of a variant changes on its part.
 pub(crate) fn variation_fields(row: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let get = |key: &str| row.get(key).map_or("", String::as_str);
@@ -269,10 +223,10 @@ pub(crate) fn variation_fields(row: &BTreeMap<String, String>) -> BTreeMap<Strin
                 .iter()
                 .filter(|(k, v)| !known.contains(&k.as_str()) && !v.is_empty());
             let rest: Vec<String> = rest.map(|(k, v)| format!("{k}={v}")).collect();
-            fields.insert(FIELD_ALTERNATE.into(), rest.join(", "));
+            fields.insert(Made::Alternate.name().into(), rest.join(", "));
         }
         other => {
-            fields.insert("variation kind".into(), other.into());
+            fields.insert(Made::VariationKind.name().into(), other.into());
         }
     }
     fields
@@ -540,7 +494,7 @@ impl RawPart {
         }
         let join = |s: &BTreeSet<&str>| s.iter().copied().collect::<Vec<_>>().join(" / ");
         for (number, (_, types)) in &pins {
-            fields.insert(format!("pin {number} type"), join(types));
+            fields.insert(Made::PinType.of(number), join(types));
         }
         Part {
             designator: self.designator.clone(),
@@ -837,7 +791,10 @@ mod tests {
         assert_eq!(lite["R1"][FIELD_FITTED], "no");
         assert_eq!(lite["R1"][FIELD_VALUE], "2k");
         assert_eq!(lite["R1"]["MPN"], "Y");
-        assert_eq!(lite["R2"][FIELD_ALTERNATE], "AlternatePart=BIG, Item=5");
+        assert_eq!(
+            lite["R2"]["alternate part (as text)"],
+            "AlternatePart=BIG, Item=5"
+        );
         assert_eq!(n.warnings.len(), 1);
         assert!(n.warnings[0].text.contains("R9"));
         a["variants"] = json!([
@@ -845,26 +802,6 @@ mod tests {
             {"name": "A", "not_fitted": [], "changes": [], "parameters": []},
         ]);
         assert!(error(&a).contains("two variants named A"));
-    }
-
-    #[test]
-    fn a_users_parameter_never_replaces_etchys_field() {
-        for name in [
-            "value",
-            "footprint",
-            "kind",
-            "units",
-            "pin 1 type",
-            "value (unit B)",
-            "MPN (copy 2)",
-            "value (field)",
-        ] {
-            assert_eq!(parameter_field(name), format!("{name} (field)"));
-        }
-        for name in ["Value", "MPN", "notes (field)", "Pin count"] {
-            assert_eq!(parameter_field(name), name);
-        }
-        assert_eq!(parameter_field("Comment"), FIELD_VALUE);
     }
 
     #[test]

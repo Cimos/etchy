@@ -16,7 +16,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Read, Write};
 use std::ops::Range;
 
+use crate::altium_fields::Made;
 use crate::altium_project::from_windows;
+use crate::work::Work;
+use crate::ConvertError;
 
 pub(crate) const MAIN: &str = "FileHeader";
 /// Harnesses and other later additions to the format.
@@ -201,7 +204,7 @@ pub(crate) struct SubSheet {
     pub parameters: Vec<(String, String)>,
 }
 
-pub(crate) const KIND: &str = "kind";
+pub(crate) const KIND: &str = Made::Kind.name();
 /// The kind that Altium has no net for, such as a logo.
 pub(crate) const GRAPHICAL: &str = "graphical";
 
@@ -492,7 +495,7 @@ impl Sheet {
                 26 | 27 => {
                     let count = record.number("LOCATIONCOUNT")?;
                     // Every point has a name in the record, or is at 0.
-                    if count < 0 || count as usize > ranges[n].len() {
+                    if count < 0 || count as usize > ranges[n].len() / 4 {
                         return Err(format!("a wire has {count} points"));
                     }
                     let points = (1..=count)
@@ -645,21 +648,25 @@ impl Sheet {
 
     /// A harness entry for a whole bus, or a harness connector with a bus at it.
     /// altium_monkey does not connect those, and says nothing.
-    pub fn bus_in_harness(&self) -> Option<String> {
+    pub fn bus_in_harness(&self, work: &Work<'_>) -> Result<Option<String>, ConvertError> {
+        let points: usize = self.buses.iter().map(Vec::len).sum();
         for harness in &self.harnesses {
+            work.steps(&[points + harness.entries.len()])?;
             if let Some(entry) = harness.entries.iter().find(|e| e.contains(['[', ']'])) {
-                return Some(format!("the harness entry {entry}"));
+                return Ok(Some(format!("the harness entry {entry}")));
             }
             let touches = |bus: &Vec<Point>| {
                 bus.windows(2).any(|w| harness.meets(w[0], w[1]))
                     || bus.iter().any(|p| harness.meets(*p, *p))
             };
             if self.buses.iter().any(touches) {
-                let entries = harness.entries.join(", ");
-                return Some(format!("a bus at the harness connector with {entries}"));
+                let first = harness.entries.first().map_or("", String::as_str);
+                return Ok(Some(format!(
+                    "a bus at the harness connector with the entry \"{first}\""
+                )));
             }
         }
-        None
+        Ok(None)
     }
 
     /// Whether Altium leaves out what is at this place.
@@ -742,7 +749,10 @@ impl Sheet {
     /// Pins that touch for certain: at one point, or through wires that meet at an end.
     /// Each group has the symbol and the pin. The nets themselves are altium_monkey's
     /// to find; this is to see that it has not lost a plain connection.
-    pub fn touching(&self) -> Vec<Vec<(usize, usize)>> {
+    pub fn touching(&self, work: &Work<'_>) -> Result<Vec<Vec<(usize, usize)>>, ConvertError> {
+        let ends: usize = self.wires.iter().map(Vec::len).sum();
+        let pins: usize = self.symbols.iter().map(|s| s.pins.len() + 1).sum();
+        work.steps(&[ends + pins, self.masks.len() + 1])?;
         let mut groups = Groups::default();
         let mut on_line = Lines::default();
         for (n, wire) in self.wires.iter().enumerate() {
@@ -773,9 +783,8 @@ impl Sheet {
             .flat_map(|w| w.first().into_iter().chain(w.last()));
         let mut points: BTreeSet<Point> = ends.copied().collect();
         points.extend(pins.iter().map(|(_, _, at)| *at));
-        let mut left = Lines::MOST;
         for at in points {
-            for wire in on_line.through(at, &mut left) {
+            for wire in on_line.through(at, work)? {
                 groups.join(Node::At(at), Node::Wire(wire));
             }
         }
@@ -783,7 +792,7 @@ impl Sheet {
         for (n, p, at) in pins {
             out.entry(groups.of(Node::At(at))).or_default().push((n, p));
         }
-        out.into_values().filter(|group| group.len() > 1).collect()
+        Ok(out.into_values().filter(|group| group.len() > 1).collect())
     }
 }
 
@@ -916,9 +925,12 @@ impl Symbol {
         let fields = [
             (etchy_circuit::FIELD_SYMBOL, record.text("LIBREFERENCE")),
             (etchy_circuit::FIELD_FOOTPRINT, String::new()),
-            ("description", record.text("COMPONENTDESCRIPTION")),
-            ("design item", record.text("DESIGNITEMID")),
-            ("library", record.text("SOURCELIBRARYNAME")),
+            (
+                Made::Description.name(),
+                record.text("COMPONENTDESCRIPTION"),
+            ),
+            (Made::DesignItem.name(), record.text("DESIGNITEMID")),
+            (Made::Library.name(), record.text("SOURCELIBRARYNAME")),
             (KIND, kind_name(&kind.to_string())),
         ];
         Ok(Self {
@@ -979,9 +991,6 @@ struct Lines {
 }
 
 impl Lines {
-    /// How many pieces may be looked at for one sheet. Real sheets need thousands.
-    const MOST: usize = 50_000_000;
-
     /// A slanted piece only connects at its ends here.
     fn add(&mut self, a: Point, b: Point, wire: usize) {
         if a.1 == b.1 {
@@ -993,20 +1002,16 @@ impl Lines {
         }
     }
 
-    fn through(&self, at: Point, left: &mut usize) -> Vec<usize> {
+    fn through(&self, at: Point, work: &Work<'_>) -> Result<Vec<usize>, ConvertError> {
         let level = self.level.get(&at.1).map(|l| (at.0, l));
         let upright = self.upright.get(&at.0).map(|l| (at.1, l));
         let mut out = Vec::new();
         for (along, list) in level.into_iter().chain(upright) {
-            let Some(rest) = left.checked_sub(list.len()) else {
-                *left = 0;
-                return out;
-            };
-            *left = rest;
+            work.steps(&[list.len()])?;
             let on = list.iter().filter(|(a, b, _)| (*a..=*b).contains(&along));
             out.extend(on.map(|(_, _, wire)| *wire));
         }
-        out
+        Ok(out)
     }
 }
 
@@ -1047,6 +1052,7 @@ impl Groups {
 mod tests {
     use super::*;
     use crate::testing::*;
+    use crate::Cancel;
     use etchy_circuit::{FIELD_FOOTPRINT, FIELD_SYMBOL};
 
     fn read(drawing: &Drawing) -> Sheet {
@@ -1055,6 +1061,60 @@ mod tests {
 
     fn error(bytes: &[u8]) -> String {
         read_sheet(bytes).unwrap_err()
+    }
+
+    fn touching(s: &Sheet) -> Vec<Vec<(usize, usize)>> {
+        s.touching(&Work::new(&Cancel::default())).unwrap()
+    }
+
+    fn bus_in_harness(s: &Sheet) -> Result<Option<String>, ConvertError> {
+        s.bus_in_harness(&Work::new(&Cancel::default()))
+    }
+
+    /// Two short lists in a file can stand for very many pairs.
+    #[test]
+    fn what_a_sheet_multiplies_is_limited() {
+        let cancel = Cancel::default();
+        let limited = |sheet: &Sheet| {
+            let work = Work::with(&cancel, 1_000_000, 0);
+            let (a, b) = (
+                sheet.bus_in_harness(&work).err(),
+                sheet.touching(&work).err(),
+            );
+            let e = a.or(b).expect("a limit").to_string();
+            assert!(e.contains("far too much"), "{e}");
+        };
+        let box_at = |x| Harness {
+            low: (x, 0),
+            high: (x, 0),
+            entries: Vec::new(),
+        };
+        limited(&Sheet {
+            harnesses: (0..2000).map(box_at).collect(),
+            buses: vec![vec![(-5, 9), (-9, 9)]; 2000],
+            ..Sheet::default()
+        });
+        limited(&Sheet {
+            masks: vec![((1, 1), (2, 2)); 2000],
+            wires: vec![vec![(5, 9), (9, 9)]; 2000],
+            ..Sheet::default()
+        });
+        // Wires on one line, with an end each on all the others.
+        limited(&Sheet {
+            wires: (0..2000).map(|n| vec![(n, 0), (9000, 0)]).collect(),
+            ..Sheet::default()
+        });
+        cancel.cancel();
+        let work = Work::new(&cancel);
+        let one = Sheet {
+            harnesses: vec![box_at(1)],
+            ..Sheet::default()
+        };
+        assert!(matches!(
+            one.bus_in_harness(&work),
+            Err(ConvertError::Cancelled)
+        ));
+        assert!(matches!(one.touching(&work), Err(ConvertError::Cancelled)));
     }
 
     #[test]
@@ -1131,7 +1191,7 @@ mod tests {
                     ]),
                 ),
             ]);
-            read_sheet(&bytes).unwrap().bus_in_harness()
+            bus_in_harness(&read_sheet(&bytes).unwrap()).unwrap()
         };
         let bus = |x: i32, y: i32| format!("RECORD=26|LocationCount=2|X1=100|Y1={y}|X2={x}|Y2={y}");
         assert!(with("D[0..1]", "").unwrap().contains("entry D[0..1]"));
@@ -1382,8 +1442,7 @@ mod tests {
         d.wire(&[(80, 90), (80, -10), (140, -10), (140, 0)]);
         let s = read(&d);
         let name = |(n, p): &(usize, usize)| format!("R{}.{}", n + 1, p + 1);
-        let groups: BTreeSet<Vec<String>> = s
-            .touching()
+        let groups: BTreeSet<Vec<String>> = touching(&s)
             .iter()
             .map(|g| g.iter().map(name).collect())
             .collect();
@@ -1392,7 +1451,7 @@ mod tests {
         assert_eq!(groups, expected.into());
         // Under a mask nothing connects.
         d.add("RECORD=211|Location.X=30|Location.Y=-20|Corner.X=130|Corner.Y=60");
-        assert_eq!(read(&d).touching().len(), 1);
+        assert_eq!(touching(&read(&d)).len(), 1);
     }
 
     #[test]

@@ -1073,6 +1073,107 @@ fn how_channels_are_named_is_passed_on() {
     b.try_load(&path).unwrap();
 }
 
+/// A design with every kind of field that etchy makes, and then a parameter named like each
+/// of them. Neither may take the place of the other, also not in a variant.
+#[test]
+fn a_parameter_named_like_etchys_field_is_kept_apart() {
+    let b = Bench::with(
+        "def before(self):\n    pass\n\
+         def tweak(self, p):\n    p['compile']['annotation']['status'] = 'loaded'\n\
+         AltiumDesign.tweak = tweak",
+    );
+    let mut top = Drawing::new();
+    top.sub("Repeat(CH,1,2)", "SUBA", "io.SchDoc");
+    let make = |names: &[String], text: &str| {
+        let mut io = Drawing::new();
+        let at = io.part("R1", "RAAA", "=Value", (0, 0));
+        assert!(io.0[at + 6].starts_with("RECORD=45"));
+        let map = io.add(format!("RECORD=46|OwnerIndex={}", at + 6));
+        io.add(format!("RECORD=47|OwnerIndex={map}|DesIntf=1|DesImp0=2"));
+        io.add(format!("RECORD=41|OwnerIndex={at}|Name=Value|Text=1k"));
+        io.add(format!("RECORD=41|OwnerIndex={at}|Name=|Text=nameless"));
+        let pin = "OwnerPartId=1|PinLength=10|Name=X";
+        io.add(format!(
+            "RECORD=2|OwnerIndex={at}|{pin}|PinConglomerate=4|Location.X=700|Designator=7 "
+        ));
+        for x in [800, 900] {
+            io.add(format!(
+                "RECORD=2|OwnerIndex={at}|{pin}|PinConglomerate=0|Location.X={x}|Designator=8"
+            ));
+        }
+        for name in names {
+            for text in [text, "second"] {
+                io.add(format!("RECORD=41|OwnerIndex={at}|Name={name}|Text={text}"));
+            }
+        }
+        let variant = "[ProjectVariant1]\nDescription=Lite\nParamDesignator1=R1\n\
+            ParamVariation1=ParameterName=MPN|VariantValue=Y\n\
+            Variation1=Designator=R1_1SUBA|UniqueId=\\1SUBA\\RAAA|Kind=2|AlternatePart=Z\n\
+            Variation2=Designator=R1_2SUBA|UniqueId=\\2SUBA\\RAAA|Kind=7\n";
+        let path = b.project(
+            "design",
+            &[("top.SchDoc", &top), ("io.SchDoc", &io)],
+            variant,
+        );
+        let entry = "[DesignatorManager]\nLogicalDesignator0=R1\nUniqueID0=\\RAAA\nPhysicalDesignator0=N7\n";
+        fs::write(path.with_extension("Annotation"), entry).unwrap();
+        b.try_load(&path).unwrap().circuit
+    };
+    let plain = make(&[], "");
+    let mut made = BTreeMap::new();
+    for part in plain.parts().values() {
+        made.extend(part.fields.clone());
+    }
+    for fields in plain.variants()["Lite"].values() {
+        made.extend(fields.clone());
+    }
+    // The pins of units that differ and a second name have endings of their own.
+    made.remove("MPN");
+    for name in [
+        "units",
+        "value",
+        "footprint",
+        "fitted",
+        "symbol",
+        "description",
+        "design item",
+        "library",
+        "kind",
+        "value follows",
+        "annotation entry",
+        "alternate part (as text)",
+        "variation kind",
+        "(no name)",
+        "entry for R1 on the sheet",
+        "pin 1 type",
+        "pin 7 hidden",
+        "pin 7 is written",
+        "pin 1 pad",
+        "pin 8 is drawn 2 times",
+    ] {
+        assert!(
+            made.contains_key(name),
+            "the design has no {name}: {:?}",
+            made.keys()
+        );
+    }
+    // `=Value` means `value` too, so that one has a test of its own.
+    made.remove("value");
+    let names: Vec<String> = made.keys().cloned().collect();
+    let both = make(&names, "the user's");
+    for (designator, part) in plain.parts() {
+        let now = &both.parts()[designator].fields;
+        for (name, text) in &part.fields {
+            assert_eq!(now.get(name), Some(text), "etchy's {name} is another one");
+        }
+        for name in &names {
+            assert_eq!(now[&format!("{name} (field)")], "the user's", "{name}");
+            assert_eq!(now[&format!("{name} (field) (copy 2)")], "second", "{name}");
+        }
+    }
+    assert_eq!(plain.variants()["Lite"], both.variants()["Lite"]);
+}
+
 /// Of several pins with odd numbers, each gets its own back.
 #[test]
 fn numbers_that_are_read_otherwise_stay_the_files_own() {

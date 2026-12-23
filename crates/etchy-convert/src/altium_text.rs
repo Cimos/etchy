@@ -6,17 +6,12 @@
 //! one thing. Otherwise the text is compared as written, followed by everything it uses,
 //! so that any change shows.
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 
+use crate::work::Work;
 use crate::ConvertError;
 
 pub(crate) type Texts = [(String, String)];
-
-/// All filled-in text of one design together.
-const MAX_TEXT: usize = 200_000_000;
-/// How much may be looked through to find names. Real designs need a thousandth.
-const MAX_WORK: usize = 4_000_000_000;
 
 /// Names that Altium fills in itself, some with the time or the computer.
 const BUILT_IN: [&str; 26] = [
@@ -54,33 +49,15 @@ pub(crate) struct Filled {
     pub certain: bool,
 }
 
-pub(crate) struct Filler {
-    text_left: Cell<usize>,
-    work_left: Cell<usize>,
+pub(crate) struct Filler<'a> {
+    pub work: &'a Work<'a>,
 }
 
 pub(crate) fn is_formula(text: &str) -> bool {
     text.starts_with('=')
 }
 
-fn take(left: &Cell<usize>, count: usize) -> Result<(), ConvertError> {
-    let rest = left.get().checked_sub(count);
-    left.set(rest.ok_or_else(|| {
-        ConvertError::Design(
-            "the design has too much text that is made from other text (=Name)".into(),
-        )
-    })?);
-    Ok(())
-}
-
-impl Filler {
-    pub fn new() -> Self {
-        Self {
-            text_left: Cell::new(MAX_TEXT),
-            work_left: Cell::new(MAX_WORK),
-        }
-    }
-
+impl Filler<'_> {
     /// Fills in a parameter of a part that has the parameters `own`. `above` are those
     /// of the sheet, of each sheet symbol and sheet above it, and of the project.
     pub fn fill(&self, text: &str, own: &Texts, above: &[&Texts]) -> Result<Filled, ConvertError> {
@@ -98,7 +75,7 @@ impl Filler {
                 certain: false,
             }
         };
-        take(&self.text_left, filled.text.len())?;
+        self.work.text(&[filled.text.len()])?;
         Ok(filled)
     }
 
@@ -114,7 +91,7 @@ impl Filler {
         let same = |n: &str| n.eq_ignore_ascii_case(name);
         let mut found: Option<&str> = None;
         for texts in [own].iter().chain(above) {
-            take(&self.work_left, texts.len())?;
+            self.work.steps(&[texts.len()])?;
             for (_, text) in texts.iter().filter(|(n, _)| same(n)) {
                 if found.is_some_and(|f| f != text) {
                     return Ok(None);
@@ -140,11 +117,11 @@ impl Filler {
         while let Some(text) = queue.pop() {
             let lower = text.to_lowercase();
             for (name, value) in [own].iter().chain(above).flat_map(|t| t.iter()) {
-                take(&self.work_left, lower.len() + 1)?;
+                self.work.steps(&[lower.len() + 1])?;
                 if !mentions(&lower, &name.to_lowercase()) || !uses.insert((name, value)) {
                     continue;
                 }
-                take(&self.text_left, name.len() + value.len() + 3)?;
+                self.work.text(&[name.len() + value.len() + 3])?;
                 if is_formula(value) {
                     queue.push(value);
                 }
@@ -173,6 +150,7 @@ fn mentions(formula: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Cancel;
 
     fn texts(list: &[(&str, &str)]) -> Vec<(String, String)> {
         let own = |(n, t): &(&str, &str)| (n.to_string(), t.to_string());
@@ -182,7 +160,10 @@ mod tests {
     fn fill(text: &str, own: &[(&str, &str)], above: &[&[(&str, &str)]]) -> (String, bool) {
         let above: Vec<_> = above.iter().map(|t| texts(t)).collect();
         let above: Vec<&Texts> = above.iter().map(Vec::as_slice).collect();
-        let filled = Filler::new().fill(text, &texts(own), &above).unwrap();
+        let cancel = Cancel::default();
+        let work = Work::new(&cancel);
+        let filler = Filler { work: &work };
+        let filled = filler.fill(text, &texts(own), &above).unwrap();
         (filled.text, filled.certain)
     }
 
@@ -244,7 +225,9 @@ mod tests {
     #[test]
     fn repeated_text_has_a_limit() {
         let long = "x".repeat(1_000_000);
-        let filler = Filler::new();
+        let cancel = Cancel::default();
+        let work = Work::new(&cancel);
+        let filler = Filler { work: &work };
         let own = texts(&[("A", &long)]);
         let mut results = (0..300).map(|_| filler.fill("=A", &own, &[]));
         let e = results.find_map(Result::err).unwrap().to_string();
@@ -253,7 +236,8 @@ mod tests {
         let many: Vec<_> = (0..10_000)
             .map(|n| (format!("n{n}"), format!("=n{}+1", n + 1)))
             .collect();
-        let e = Filler::new().fill(&"=n0+1".repeat(20), &many, &[]);
-        assert!(e.is_ok() || e.is_err_and(|e| e.to_string().contains("too much")));
+        let work = Work::with(&cancel, 1_000_000, 1_000_000);
+        let e = Filler { work: &work }.fill("=n0+1", &many, &[]);
+        assert!(e.is_err_and(|e| e.to_string().contains("too much")));
     }
 }
