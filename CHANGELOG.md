@@ -24,7 +24,7 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 - Altium files and KiCad boards given as input now say that etchy can't open them
   yet, instead of "not a directory".
 
-## [0.4.0] - 2026-12-23
+## [0.4.0] - 2026-12-24
 
 ### Added
 - The viewer opens as a small window that asks for the old and new revision:

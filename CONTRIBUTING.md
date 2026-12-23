@@ -105,8 +105,8 @@ it (`v0.1.0-rc1`) publishes as a pre-release. Before pushing the tag:
    unfinished release — this step is what keeps the two from drifting.
 2. Bump `version` under `[workspace.package]` in the root `Cargo.toml` and commit
    the refreshed `Cargo.lock`.
-3. Refresh the README, site install commands, CI recipes and versioned report
-   snapshots in the same release PR, then run `cargo fmt --all --check`,
+3. Refresh the README, CI recipes and versioned report snapshots in the same
+   release PR, but not the site: it deploys on merge, before the files exist. Then run `cargo fmt --all --check`,
    `cargo clippy --workspace --all-targets -- -D warnings`, and
    `cargo test --workspace`.
 4. Review and merge the release PR. Then `git tag vX.Y.Z && git push origin vX.Y.Z`
@@ -114,8 +114,9 @@ it (`v0.1.0-rc1`) publishes as a pre-release. Before pushing the tag:
    `SHA256SUMS`. Download one asset and run
    `gh attestation verify <file> --repo Cimos/etchy`, then
    `gh attestation verify oci://ghcr.io/cimos/etchy:vX.Y.Z --repo Cimos/etchy`.
-5. Update the Homebrew tap and submit the winget manifest PR after the assets
-   are available. Check the site against the published release.
+5. After the assets are published, open a PR with the site's install commands and
+   release notes, update the Homebrew tap and submit the winget manifest PR. If
+   GitHub cancels the macOS job for lack of a machine, rerun the failed jobs.
 
 See [`docs/ROADMAP.md`](docs/ROADMAP.md) for what to build next and
 [`docs/DEVELOPER_GUIDE.md`](docs/DEVELOPER_GUIDE.md) for the architecture and
