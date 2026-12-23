@@ -101,37 +101,44 @@ impl Opener {
         }
     }
 
-    /// Follows the links in a path one by one, reading each before going on.
-    fn leads_away(&self, path: &Path, links: usize) -> Option<PathBuf> {
-        let kind = kind(&path.to_string_lossy());
-        if kind != Kind::Local && kind != self.home {
-            return Some(path.into());
+    /// Follows the links in a path one by one, as the system would, and reads each
+    /// before going on. `..` leaves the folder a link led to and not the one the link
+    /// is in, so what is behind it is always looked at as well.
+    fn leads_away(&self, path: &Path, mut links: usize) -> Option<PathBuf> {
+        let away = |path: &Path| {
+            let kind = kind(&path.to_string_lossy());
+            kind != Kind::Local && kind != self.home
+        };
+        let mut path = path.to_path_buf();
+        'again: loop {
+            if away(&path) {
+                return Some(path);
+            }
+            // Nothing in `at` is a link, so its parent is where `..` really leads.
+            let mut at = PathBuf::new();
+            let mut parts = path.components();
+            while let Some(part) = parts.next() {
+                if part == Component::ParentDir {
+                    at.pop();
+                    continue;
+                }
+                at.push(part);
+                // This looks at the link itself and not at what it leads to.
+                let is_link = fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink());
+                if !is_link {
+                    continue;
+                }
+                let target = match fs::read_link(&at) {
+                    Ok(target) if links > 0 && !away(&target) => target,
+                    _ => return Some(at),
+                };
+                links -= 1;
+                let next = at.parent().unwrap_or(Path::new("")).join(target);
+                path = next.join(parts.as_path());
+                continue 'again;
+            }
+            return None;
         }
-        let mut at = PathBuf::new();
-        for part in path.components() {
-            if part == Component::ParentDir {
-                at.pop();
-                continue;
-            }
-            at.push(part);
-            // This looks at the link itself and not at what it leads to.
-            let is_link = fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink());
-            if !is_link {
-                continue;
-            }
-            let Ok(target) = fs::read_link(&at) else {
-                return Some(at);
-            };
-            if links == 0 {
-                return Some(at);
-            }
-            let next = at.parent().unwrap_or(Path::new("")).join(target);
-            if let Some(there) = self.leads_away(&next, links - 1) {
-                return Some(there);
-            }
-            at = next;
-        }
-        None
     }
 
     pub fn is_file(&self, path: &Path) -> Result<bool, ConvertError> {
@@ -315,6 +322,34 @@ mod tests {
         let parent = at("main.kicad_sch");
         assert!(here.named(&parent, "good").is_ok());
         assert!(here.named(&parent, "behind").is_err());
+    }
+
+    /// `a/..` is not where `a` is, if `a` is a link.
+    #[cfg(unix)]
+    #[test]
+    fn dots_after_a_link_are_followed_as_the_system_does() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name);
+        fs::create_dir_all(at("far/deep")).unwrap();
+        fs::create_dir_all(at("design")).unwrap();
+        // Read as text, `design/in/../bad` is `design/bad`, where nothing is. For the
+        // system it is `far/bad`, which leads away.
+        symlink("../far/deep", at("design/in")).unwrap();
+        symlink("//server/share/x", at("far/bad")).unwrap();
+        symlink("in/../bad", at("design/sheet")).unwrap();
+        symlink("in/../../far/bad", at("design/further")).unwrap();
+        let opener = Opener::new(&at("design/main.kicad_sch"));
+        for name in ["design/sheet", "design/further", "design/in/../bad"] {
+            assert!(opener.check(&at(name)).is_err(), "{name}");
+        }
+        // And the other way round, a good file is found.
+        fs::write(at("far/good"), "x").unwrap();
+        symlink("in/../good", at("design/fine")).unwrap();
+        assert!(opener.is_file(&at("design/fine")).unwrap());
+        // A Windows path in a link is refused here too.
+        symlink(r"\\server\share", at("design/windows")).unwrap();
+        assert!(opener.check(&at("design/windows")).is_err());
     }
 
     #[test]

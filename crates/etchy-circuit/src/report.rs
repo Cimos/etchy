@@ -192,7 +192,7 @@ impl CircuitReport {
             .iter()
             .filter_map(|p| match p {
                 PartChange::Renumbered { old, new } => {
-                    Some(Row::new('=', new, vec![format!("was {}", clean(old))]))
+                    Some(Row::new('=', new, vec![format!("was {}", shown_name(old))]))
                 }
                 _ => None,
             })
@@ -245,7 +245,7 @@ impl CircuitReport {
             };
             total += 1;
             if !sheets.iter().any(|s| is_part_of(s, old, new)) {
-                let row = Row::new('=', old, vec![format!("now {}", clean(new))]);
+                let row = Row::new('=', old, vec![format!("now {}", shown_name(new))]);
                 rows.push(row.with(RowDetail::Net(i)));
             }
         }
@@ -442,7 +442,7 @@ impl Row {
     fn new(mark: char, name: &str, main: Vec<String>) -> Self {
         Self {
             mark,
-            name: clean(name),
+            name: shown_name(name),
             main,
             other: vec![],
             detail: None,
@@ -510,7 +510,7 @@ impl<'a> Facts<'a> {
         match (&change.old, &change.new) {
             (None, _) => items.push("new net".to_string()),
             (_, None) => items.push("removed".to_string()),
-            (Some(old), Some(new)) if old != new => items.push(format!("was {}", clean(old))),
+            (Some(old), Some(new)) if old != new => items.push(format!("was {}", shown_name(old))),
             _ => {}
         }
         for old in &change.joined_from {
@@ -720,9 +720,16 @@ fn shown(text: &Option<String>) -> String {
     match text {
         None => "(none)".into(),
         Some(t) if t.is_empty() => "(empty)".into(),
-        // Without quotes a stray space would look like no change at all.
-        Some(t) if t.trim() != t => format!("\"{}\"", clean(t)),
-        Some(t) => clean(t),
+        Some(t) => shown_name(t),
+    }
+}
+
+/// Without quotes a space at either end would look like no change at all.
+fn shown_name(text: &str) -> String {
+    if text.trim() == text {
+        clean(text)
+    } else {
+        format!("\"{}\"", clean(text))
     }
 }
 
@@ -1054,6 +1061,22 @@ Read with KiCad 10.0.5
             "{text}"
         );
         assert!(text.contains("1 part change."), "{text}");
+    }
+
+    #[test]
+    fn a_space_at_the_end_of_a_name_is_seen() {
+        let old = circuit(vec![part("R1", "a", "X", 1)], &[("A", "R1.1")]);
+        let mut parts = vec![part("R1 ", "a", "X", 1)];
+        parts[0].designator = "R1 ".into();
+        let net = crate::Net {
+            name: "A ".into(),
+            auto_named: false,
+            pins: [Pin::new("R1 ", "1")].into(),
+        };
+        let new = Circuit::new(parts, vec![net]).unwrap();
+        let text = report(&old, &new).summary();
+        assert!(text.contains("= \"R1 \"      was R1\n"), "{text}");
+        assert!(text.contains("= A          now \"A \"\n"), "{text}");
     }
 
     #[test]

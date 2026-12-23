@@ -13,6 +13,7 @@ mod opening;
 mod sheets;
 mod tool;
 mod units;
+mod variables;
 
 pub use error::ConvertError;
 pub use kicad::{

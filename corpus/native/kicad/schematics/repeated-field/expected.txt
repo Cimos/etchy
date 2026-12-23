@@ -1,0 +1,7 @@
+PARTS (1)
+~ R1         MPN 1 -> 3, MPN (copy 1) 1 -> 3
+
+0 net changes, 0 renames, 1 part change.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.
+Warning, old revision: R1 has more than one field named MPN; each is compared
+Warning, new revision: R1 has more than one field named MPN; each is compared

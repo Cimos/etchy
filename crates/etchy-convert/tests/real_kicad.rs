@@ -101,7 +101,7 @@ fn every_fixture_gives_the_expected_list() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
-    assert_eq!(cases, 29);
+    assert_eq!(cases, 35);
     // KiCad writes beside what it opens, so this shows it only saw the copy.
     assert!(contents(&corpus()) == before, "the fixtures were changed");
 }
@@ -216,6 +216,23 @@ fn no_edit_to_a_symbol_goes_unlisted() {
         if kicad_10 && !has_variants(&tool) {
             continue;
         }
+        // Each text variable of the project, changed and taken away.
+        let project = fs::read_to_string(old.join("main.kicad_pro")).unwrap();
+        let project: serde_json::Value = serde_json::from_str(&project).unwrap();
+        for (name, _) in project["text_variables"].as_object().into_iter().flatten() {
+            let mut changed = project.clone();
+            changed["text_variables"][name] = "another text".into();
+            let mut without = project.clone();
+            without["text_variables"]
+                .as_object_mut()
+                .unwrap()
+                .remove(name);
+            for (what, now) in [("changed", changed), ("removed", without)] {
+                let what = format!("variable {name} {what}");
+                let path = PathBuf::from("main.kicad_pro");
+                work.push((old.clone(), path, String::new(), what, now.to_string()));
+            }
+        }
         for sheet in contents(&old).into_keys() {
             if sheet.extension() != Some(OsStr::new("kicad_sch")) {
                 continue;
@@ -289,6 +306,26 @@ fn no_edit_to_a_symbol_goes_unlisted() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A sheet given by its whole path, as KiCad writes for one on another drive. KiCad
+/// gets the way to etchy's copy instead and reads the same.
+#[test]
+fn a_whole_path_to_a_sheet_works() {
+    let Some(tool) = kicad() else { return };
+    let load = |file: &Path| load_schematic(file, &tool, &Cancel::default()).unwrap();
+    let folder = copy_of(&corpus().join("sub-sheet/old"));
+    let main = folder.path().join("main.kicad_sch");
+    let before = load(&main);
+    let text = fs::read_to_string(&main).unwrap();
+    let whole = folder.path().join("psu.kicad_sch").display().to_string();
+    let now = text.replace(
+        "\"psu.kicad_sch\"",
+        &format!("\"{}\"", whole.replace('\\', "/")),
+    );
+    assert_ne!(text, now);
+    fs::write(&main, now).unwrap();
+    assert_eq!(load(&main).circuit, before.circuit);
 }
 
 /// The exceptions, which docs/TRUST.md lists. Each of these really does not change

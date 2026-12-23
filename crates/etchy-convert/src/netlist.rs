@@ -491,7 +491,8 @@ fn flag_name(flag: &str) -> String {
 }
 
 /// The names etchy uses itself.
-const OWN_FIELDS: [&str; 8] = [
+const OWN_FIELDS: [&str; 9] = [
+    "units",
     FIELD_VALUE,
     FIELD_FOOTPRINT,
     FIELD_FITTED,
@@ -517,7 +518,9 @@ pub(crate) fn field_name(kicad: &str) -> String {
     }
     // `pin 3 type` and `value (unit B)` are etchy's as well.
     let of_pin = base.starts_with("pin ") && base.ends_with(" type");
-    if OWN_FIELDS.contains(&base) || of_pin || is_unit_field(base) {
+    // And `MPN (copy 2)`.
+    let of_copy = base.ends_with(')') && base.contains(" (copy ");
+    if OWN_FIELDS.contains(&base) || of_pin || of_copy || is_unit_field(base) {
         format!("{kicad} (field)")
     } else {
         kicad.into()

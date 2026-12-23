@@ -3,7 +3,10 @@
 //!
 //! - `version 10.0.5`: what `version` prints
 //! - `mark FILE`: writes FILE as soon as it is run, also for `version`
-//! - `save-folder FOLDER`: copies the files beside the input to FOLDER
+//! - `save-folder FOLDER`: copies the folder of the input to FOLDER, and writes the
+//!   name of every link in it to `FOLDER.links`
+//! - `slow-version SECONDS`: waits before it answers `version`
+//! - `interrupt`: sends Ctrl+C to the program that started this one (Unix)
 //! - `print TEXT`, `complain TEXT`: written to output and to error output
 //! - `flood N`: writes N bytes to both
 //! - `start PROGRAM`: runs another program and waits for it, as a script would
@@ -33,6 +36,9 @@ fn main() {
         fs::write(file, "run").expect("mark");
     }
     if args.first().map(String::as_str) == Some("version") {
+        for (_, seconds) in steps.iter().filter(|(key, _)| *key == "slow-version") {
+            thread::sleep(Duration::from_secs(seconds.parse().expect("seconds")));
+        }
         let version = steps.iter().find(|(key, _)| *key == "version");
         println!("{}", version.map_or("10.0.5", |(_, v)| v));
         return;
@@ -78,14 +84,13 @@ fn main() {
             }
             "save-folder" => {
                 let input = Path::new(args.last().expect("an input"));
-                fs::create_dir(value).expect("the folder");
-                let folder = input.parent().expect("a folder");
-                for entry in fs::read_dir(folder).expect("the files") {
-                    let path = entry.expect("a file").path();
-                    if let (true, Some(name)) = (path.is_file(), path.file_name()) {
-                        fs::copy(&path, Path::new(value).join(name)).expect("copy a file");
-                    }
-                }
+                let mut links = String::new();
+                save(
+                    input.parent().expect("a folder"),
+                    Path::new(value),
+                    &mut links,
+                );
+                fs::write(format!("{value}.links"), links).expect("the links");
             }
             "record" => {
                 let folder = env::current_dir().expect("current folder");
@@ -96,8 +101,32 @@ fn main() {
                 let input = Path::new(args.last().expect("an input"));
                 fs::write(input.with_file_name(value), "x").expect("litter");
             }
-            "version" | "mark" => {}
+            #[cfg(unix)]
+            "interrupt" => {
+                let parent = std::os::unix::process::parent_id().to_string();
+                let sent = process::Command::new("kill")
+                    .args(["-INT", &parent])
+                    .status();
+                sent.expect("send Ctrl+C");
+            }
+            "version" | "mark" | "slow-version" => {}
             other => panic!("unknown step {other}"),
+        }
+    }
+}
+
+fn save(from: &Path, to: &Path, links: &mut String) {
+    fs::create_dir(to).expect("the folder");
+    for entry in fs::read_dir(from).expect("the files") {
+        let entry = entry.expect("a file");
+        let (path, copy) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().expect("its type");
+        if kind.is_symlink() {
+            links.push_str(&format!("{}\n", path.display()));
+        } else if kind.is_dir() {
+            save(&path, &copy, links);
+        } else {
+            fs::copy(&path, copy).expect("copy a file");
         }
     }
 }

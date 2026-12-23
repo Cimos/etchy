@@ -277,15 +277,24 @@ fn altium_files_say_not_yet() {
     }
 }
 
-/// Ctrl+C goes to etchy alone, so etchy has to stop KiCad and clean up.
+/// Ctrl+C goes to etchy alone, so etchy has to stop KiCad and clean up, whatever it
+/// is doing. `folders` is how many temporary folders there are at that moment.
 #[cfg(target_os = "linux")]
-#[test]
-fn ctrl_c_stops_kicad_and_cleans_up() {
+fn stops_on_ctrl_c(plan: &str, expected: usize) {
     use std::time::Duration;
     let _one = one_at_a_time();
     let b = Bench::new();
-    let plan = "version 10.0.5\nsleep 100\n";
-    fs::write(b.kicad().with_extension("plan"), plan).unwrap();
+    // A script that starts the real program, which must not be left running.
+    let real = b.path("real").join("kicad-cli");
+    fs::create_dir_all(b.path("real")).unwrap();
+    fs::copy(b.kicad(), &real).unwrap();
+    fs::write(real.with_extension("plan"), plan).unwrap();
+    fs::remove_file(b.kicad()).unwrap();
+    let script = format!("#!/bin/sh\n\"{}\" \"$@\"\nexit $?\n", real.display());
+    fs::write(b.kicad(), script).unwrap();
+    let runs = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+    fs::set_permissions(b.kicad(), runs).unwrap();
+
     fs::create_dir(b.path("tmp")).unwrap();
     let folders = || fs::read_dir(b.path("tmp")).unwrap().count();
     let mut child = Command::new(env!("CARGO_BIN_EXE_etchy"))
@@ -293,6 +302,7 @@ fn ctrl_c_stops_kicad_and_cleans_up() {
         .args(PAIR)
         .env("ETCHY_KICAD_CLI", b.kicad())
         .env("TMPDIR", b.path("tmp"))
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -302,16 +312,43 @@ fn ctrl_c_stops_kicad_and_cleans_up() {
             until()
         })
     };
-    // Each side has a folder for its copy and one for KiCad to run in.
-    assert!(wait(&|| folders() == 4));
+    // Linux refuses to write to a program that is running.
+    let stopped = || fs::OpenOptions::new().write(true).open(&real).is_ok();
+    assert!(wait(&|| folders() == expected && !stopped()));
     let pid = child.id().to_string();
     let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
     assert!(sent.success());
     assert_eq!(child.wait().unwrap().code(), Some(2));
     assert_eq!(folders(), 0);
-    // Linux refuses to write to a program that is still running.
-    let kicad = || fs::OpenOptions::new().write(true).open(b.kicad()).is_ok();
-    assert!(wait(&kicad));
+    assert!(wait(&stopped));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_stops_kicad_and_cleans_up() {
+    // Each side has a folder for its copy and one for KiCad to run in.
+    stops_on_ctrl_c("version 10.0.5\nsleep 100\n", 4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_during_the_version_check_cleans_up_too() {
+    stops_on_ctrl_c("slow-version 100\n", 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_after_kicad_has_finished_gives_no_result() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let plan = "version 10.0.5\ncopy-named\ninterrupt\n";
+    fs::write(b.kicad().with_extension("plan"), plan).unwrap();
+    let ran = b.etchy(&PAIR);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(
+        ran.stdout.is_empty() && ran.stderr.contains("cancelled"),
+        "{ran:?}"
+    );
 }
 
 /// The design is opened through a link, and `PATH` leads to a program that came

@@ -47,13 +47,13 @@ def part(ref, symbol, value, nets, **more):
     """`nets` holds the net on each pin in order; None leaves the pin open with a
     no-connect mark, and False leaves it open with no mark."""
     return dict(ref=ref, symbol=symbol, value=value, nets=nets, key=ref, unit=1,
-                footprint="", fields={}, private={}, dnp=False, on_board=True, sim=True, at=None,
+                footprint="", fields={}, again={}, private={}, dnp=False, on_board=True, sim=True, at=None,
                 variants={}, sheet_refs=None) | more
 
 
 def sheet(name, file, parts, sheets=(), **more):
     return dict(name=name, file=file, parts=parts, sheets=list(sheets), key=name,
-                write=True, pin_types={}, areas=[]) | more
+                write=True, pin_types={}, areas=[], variables={}) | more
 
 
 def write_symbol_library(out, pin_types):
@@ -84,6 +84,8 @@ def write_part(out, p, project, paths, spot):
     fields = {"Reference": p["ref"], "Value": p["value"], "Footprint": p["footprint"],
               "Datasheet": "", "Description": ""} | p["fields"]
     for name, value in fields.items():
+        out.append(f'\t\t(property {text(name)} {text(value)} (at {x} {y} 0) (effects (font (size 1.27 1.27))))')
+    for name, value in p["again"].items():  # A second field with the same name.
         out.append(f'\t\t(property {text(name)} {text(value)} (at {x} {y} 0) (effects (font (size 1.27 1.27))))')
     for name, value in p["private"].items():
         out.append(f'\t\t(property private {text(name)} {text(value)} (at {x} {y} 0) (effects (font (size 1.27 1.27))))')
@@ -154,9 +156,11 @@ def write_design(folder, root_sheet, version=("20250114", "9.0"), variants=None)
     write_sheet(folder, root_sheet, project, root, ["/" + root], version, set())
     names = ", ".join(f'{{ "description": "", "name": "{v}" }}' for v in variants or [])
     extra = f', "variants": [{names}]' if variants is not None else ""
+    texts = ", ".join(f'{text(n)}: {text(v)}' for n, v in root_sheet["variables"].items())
+    texts = f', "text_variables": {{ {texts} }}' if texts else ""
     (folder / f"{project}.kicad_pro").write_text(
-        '{ "meta": { "filename": "%s.kicad_pro", "version": 3 }, "schematic": { "legacy_lib_dir": ""%s } }\n'
-        % (project, extra), encoding="utf-8", newline="\n")
+        '{ "meta": { "filename": "%s.kicad_pro", "version": 3 }, "schematic": { "legacy_lib_dir": ""%s }%s }\n'
+        % (project, extra, texts), encoding="utf-8", newline="\n")
 
 
 def base():
@@ -458,6 +462,81 @@ def _(d):
 def _(d):
     # An area on the second sheet leaves out the second unit of U5.
     d["sheets"][0]["areas"].append((40.64, 40.64, 60.96, 60.96))
+
+
+def with_text_variables():
+    # KiCad's netlist leaves out private fields, so etchy fills these in.
+    root = base()
+    find(root, "R1")["private"] = {"Note": "${RV}"}
+    root["variables"] = {"RV": "a"}
+    return root
+
+
+@case("text-variable", with_text_variables)
+def _(d):
+    d["variables"]["RV"] = "b"
+
+
+def with_text_variable_in_text_variable():
+    root = with_text_variables()
+    find(root, "R1")["private"] = {"Note": "${Whole}"}
+    root["variables"] = {"RV": "a", "Whole": "x/${RV}"}
+    return root
+
+
+@case("text-variable-in-another", with_text_variable_in_text_variable)
+def _(d):
+    d["variables"]["RV"] = "b"
+
+
+def with_text_variable_on_one_unit():
+    root = with_two_units()
+    find(root, "U5")["value"] = "LM1"
+    root["sheets"][0]["parts"][0]["value"] = "${RV}"
+    root["variables"] = {"RV": "LM1"}
+    return root
+
+
+@case("text-variable-unit", with_text_variable_on_one_unit)
+def _(d):
+    # The units had the same value, written in two ways.
+    d["variables"]["RV"] = "LM2"
+
+
+def with_text_variable_in_a_variant():
+    root = with_two_units()
+    root["sheets"][0]["parts"][0]["variants"] = {"Lite": {"MPN": "${RV}"}}
+    root["variables"] = {"RV": "a"}
+    return root
+
+
+@case("text-variable-variant", with_text_variable_in_a_variant, version=V10["version"], variants=["Lite"])
+def _(d):
+    d["variables"]["RV"] = "b"
+
+
+def with_one_unit():
+    root = base()
+    root["parts"].append(part("U5", "DUAL", "LM393", ["OUTA", "INT"]))
+    return root
+
+
+@case("unit-added", with_one_unit)
+def _(d):
+    # Its pins are not connected to anything.
+    d["parts"].append(part("U5", "DUAL", "LM393", [False, False], unit=2))
+
+
+def with_repeated_field():
+    root = base()
+    find(root, "R1").update(fields={"MPN": "1"}, again={"MPN": "2"})
+    return root
+
+
+@case("repeated-field", with_repeated_field)
+def _(d):
+    # KiCad 9 reads the last of the two and says nothing of the first.
+    find(d, "R1")["fields"]["MPN"] = "3"
 
 
 def main():

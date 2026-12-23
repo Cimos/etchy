@@ -50,19 +50,26 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
     let in_new = || format!("loading new revision {}", cli.new.display());
     let mut forbidden = design_folders(&cli.old).with_context(in_old)?;
     forbidden.extend(design_folders(&cli.new).with_context(in_new)?);
-    let kicad = find_kicad(&FindOptions {
-        explicit: None,
-        forbidden,
-    })?;
-    // Both sides always use the same KiCad.
+    // From here on programs run and temporary folders exist, so Ctrl+C has to be
+    // handled.
     let cancel = Cancel::default();
     let stop = cancel.clone();
     ctrlc::set_handler(move || stop.cancel()).context("setting up Ctrl+C")?;
+    let kicad = find_kicad(&FindOptions {
+        explicit: None,
+        forbidden,
+        cancel: cancel.clone(),
+    })?;
+    // Both sides always use the same KiCad.
     let load = |file: &Path| load_schematic(file, &kicad, &cancel);
     let (old, new) = both(|| load(&cli.old), || load(&cli.new));
     let old = old.with_context(in_old)?;
     let new = new.with_context(in_new)?;
     let report = compare_schematics(&old, &new)?;
+    // Whoever stopped it does not want a result, and the exit code has to say so.
+    if cancel.is_cancelled() {
+        anyhow::bail!("cancelled");
+    }
 
     if let Some(path) = &cli.html {
         std::fs::write(path, report.html())

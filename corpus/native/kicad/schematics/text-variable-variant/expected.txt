@@ -1,0 +1,7 @@
+VARIANTS (1)
+~ Lite       U5: MPN (unit B) a -> b
+
+0 net changes, 0 renames, 0 part changes, 1 variant change.
+Read 7 parts, 7 nets and 1 variant, then 7 parts, 7 nets and 1 variant.
+Warning, old revision: the units of U5 do not agree on: variant Lite; KiCad's netlist gives one of them, and etchy compares each
+Warning, new revision: the units of U5 do not agree on: variant Lite; KiCad's netlist gives one of them, and etchy compares each

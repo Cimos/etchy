@@ -109,10 +109,16 @@ What backs it:
 - **Every unit of a part is compared.** The symbols of one part can have different
   fields and settings, and KiCad's netlist gives one answer for all. etchy reads each
   symbol from the files, lists a difference as, for example, `value (unit B)`, and warns
-  that the units do not agree. From the files too come the things KiCad's netlist leaves
+  that the units do not agree. Adding a unit is listed, also when its pins connect to
+  nothing. Several fields with one name are each compared, with a warning. From the files
+  too come the things KiCad's netlist leaves
   out: "exclude from simulation", private fields, and part of what a variant changes.
+- **Text variables count.** Text from the files is compared with the project's text
+  variables filled in. Where it isn't certain what KiCad would write, as with a variable
+  inside another or a reference to another part, the text is compared as written together
+  with what it uses, and a warning names it.
 - **Nothing is assumed to be covered.** A test changes every field and every setting of
-  every symbol in the cases, one at a time, on real KiCad 9 and 10. Each change has to be
+  every symbol in the cases, and every text variable of the projects, one at a time, on real KiCad 9 and 10. Each change has to be
   listed on the right part.
 - **Real KiCad 9 and 10 in CI,** on small schematics with one known edit each. The
   expected lists are written by hand.
@@ -125,8 +131,11 @@ A design can come from anyone, so opening one is limited:
 - **A name in a design can't lead to another computer.** On Windows, even asking whether
   `\\server\share\x` exists connects to that server and can send it your login. Such a sheet
   name, or a link to one, is refused before it is touched, on every system. The exception
-  is the share the design itself was opened from. KiCad gets only the sheets and the
-  project file, without library tables and other settings that name files.
+  is the share the design itself was opened from.
+- **KiCad gets only what etchy has read.** The temporary copy is written from the bytes
+  etchy checked. It has no links, and each sheet's name in it is written anew, so a whole
+  path or extra `..` can't lead KiCad out of it. Library tables and settings that name
+  files are left out.
 - **A few small files can't stand for millions of parts.** Reading stops at 20,000 sheets,
   200,000 symbols or 200 MB of text, with every sheet counted each time it is used, before
   any of it is built. All files of a design together may be 200 MB.
@@ -151,6 +160,7 @@ What is not compared:
   warns and names it. "Exclude from simulation" on a rule area is never in the netlist.
 - Net classes, no-connect marks on pins that stay unconnected, and the KiCad 10 setting
   that joins pins with the same number (jumpers).
+- A project text variable that nothing uses.
 - The title block, and anything only drawn: text, graphics, positions, and the copy of a
   part's number that KiCad keeps beside the one it uses.
 - Net names that KiCad made up are counted when they change, not listed. A label that a

@@ -366,14 +366,16 @@ impl ViewApp {
         });
         let loading = self.jobs.iter().flat_map(|j| j.designs.iter().cloned());
         let kicad = self.kicad_path.trim();
+        let cancel = etchy_convert::Cancel::default();
         let how = ReadHow {
             find: etchy_convert::FindOptions {
                 explicit: (!kicad.is_empty()).then(|| kicad.into()),
                 // The job adds those of the designs it reads.
                 forbidden: forbidden.collect(),
+                cancel: cancel.clone(),
             },
             other_designs: loading.collect(),
-            cancel: etchy_convert::Cancel::default(),
+            cancel,
         };
         Request {
             old,
