@@ -1044,6 +1044,25 @@ struct Texter<'a> {
 struct Says {
     said: Said,
     same_as_value: Option<String>,
+    /// About how much there is to go through to do it again for a variant.
+    size: usize,
+}
+
+/// All that a symbol has and says, in bytes.
+fn size_of(symbol: &Symbol, said: &Said) -> usize {
+    let each = |name: &str, text: &str| name.len() + text.len() + 30;
+    let fields = symbol.fields.iter().map(|(n, t)| each(n, t));
+    let pads = symbol.pads.iter().map(|(n, t)| each(n, t));
+    let parameters = symbol.parameters.iter().map(|(n, t)| each(n, t));
+    let said = said.fields.iter().map(|(n, t)| each(n, t));
+    fields.chain(pads).chain(parameters).chain(said).sum()
+}
+
+/// Counts one part in one variant before anything is done for it. What its units have is
+/// read, copied and put together once more, and then every name is looked at for each unit.
+fn count_variant(base: &BTreeMap<u64, Says>, work: &Work<'_>) -> Result<(), ConvertError> {
+    let size: usize = base.values().map(|says| says.size).sum();
+    work.steps(&[size, 3 + base.len()])
 }
 
 impl Texter<'_> {
@@ -1078,6 +1097,7 @@ impl Texter<'_> {
                 .insert(Made::ValueFollows.name().into(), name.clone());
         }
         Ok(Says {
+            size: size_of(symbol, &said),
             said,
             same_as_value,
         })
@@ -1126,12 +1146,8 @@ impl Texter<'_> {
         project: &Texts,
     ) -> Result<Said, ConvertError> {
         let mut own = self.symbol(placed).parameters.clone();
-        let work = self.filler.work;
-        // Once more for every variant, with everything that the part has.
-        let size: usize = own.iter().map(|(n, t)| n.len() + t.len() + 30).sum();
-        work.steps(&[size])?;
         for (name, value) in changes {
-            work.steps(&[own.len()])?;
+            self.filler.work.steps(&[own.len()])?;
             let same = |(n, _): &&mut (String, String)| n.eq_ignore_ascii_case(name);
             match own.iter_mut().find(same) {
                 Some((_, text)) => text.clone_from(value),
@@ -1603,6 +1619,7 @@ fn variants(
         }
         for (designator, changes) in changes {
             let (base, units) = (&says[designator], &found.parts[designator]);
+            count_variant(base, work)?;
             let mut in_variant = BTreeMap::new();
             for (unit, at) in units {
                 let said = texter.in_variant(*at, &base[unit], &changes, &in_project)?;
@@ -1677,6 +1694,48 @@ mod tests {
             run(&Work::new(&cancel)),
             Err(ConvertError::Cancelled)
         ));
+    }
+
+    /// A part can be small in its parameters and large in everything else, and there can be
+    /// a thousand variants.
+    #[test]
+    fn all_that_a_part_has_counts_for_each_variant() {
+        let long = "x".repeat(100_000);
+        let plain = Symbol::default();
+        let mut said = Said::default();
+        let small = size_of(&plain, &said);
+        said.fields.insert("a".into(), long.clone());
+        let mut each = vec![size_of(&plain, &said)];
+        let said = Said::default();
+        for change in [
+            |s: &mut Symbol, long: &str| drop(s.fields.insert(KIND, long.into())),
+            |s: &mut Symbol, long: &str| drop(s.pads.insert("1".into(), long.into())),
+            |s: &mut Symbol, long: &str| s.parameters.push(("MPN".into(), long.into())),
+        ] {
+            let mut symbol = Symbol::default();
+            change(&mut symbol, &long);
+            each.push(size_of(&symbol, &said));
+        }
+        assert!(
+            small < 100 && each.iter().all(|size| *size > 100_000),
+            "{each:?}"
+        );
+
+        let says = |size| Says {
+            said: Said::default(),
+            same_as_value: None,
+            size,
+        };
+        let cancel = Cancel::default();
+        let variants = |units: u64| {
+            let base: BTreeMap<u64, Says> = (1..=units).map(|n| (n, says(100_000))).collect();
+            let work = Work::with(&cancel, 100_000_000, 0);
+            (0..1000)
+                .take_while(|_| count_variant(&base, &work).is_ok())
+                .count()
+        };
+        assert_eq!(variants(1), 250);
+        assert_eq!(variants(2), 100);
     }
 
     #[test]

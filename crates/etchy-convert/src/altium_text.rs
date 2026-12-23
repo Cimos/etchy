@@ -117,7 +117,8 @@ impl Filler<'_> {
         while let Some(text) = queue.pop() {
             let lower = text.to_lowercase();
             for (name, value) in [own].iter().chain(above).flat_map(|t| t.iter()) {
-                self.work.steps(&[lower.len() + 1])?;
+                // Both are gone through, and the name is put in small letters first.
+                self.work.steps(&[lower.len() + name.len() + 1])?;
                 if !mentions(&lower, &name.to_lowercase()) || !uses.insert((name, value)) {
                     continue;
                 }
@@ -220,6 +221,17 @@ mod tests {
             let with = |x: &str| fill(formula, &[("Y", "=X")], &[&[], &[("X", x)]]).0;
             assert_ne!(with("1"), with("2"), "{formula}");
         }
+    }
+
+    /// A few long names and many short formulas.
+    #[test]
+    fn the_length_of_names_counts() {
+        let own = texts(&[("x".repeat(1_000_000).as_str(), "1")]);
+        let cancel = Cancel::default();
+        let work = Work::with(&cancel, 10_000_000, 10_000_000);
+        let filler = Filler { work: &work };
+        let done = (0..100).take_while(|_| filler.fill("=a+b", &own, &[]).is_ok());
+        assert_eq!(done.count(), 9);
     }
 
     #[test]
