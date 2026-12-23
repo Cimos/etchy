@@ -1,8 +1,14 @@
 # Native board ingestion implementation and release plan
 
 Full replacement plan. Each pull request is independently reviewable, preserves
-existing Gerber/PDF behavior, and adds its own trust tests. No runtime producer
-tool is introduced.
+existing Gerber/PDF behavior, and adds its own trust tests.
+
+**Changed 2026-12-23:** this plan is for the built-in board reader, which now comes
+after 0.5.0. 0.5.0 compares schematics and boards by running the user's own KiCad or
+altium_monkey; see the
+[approved design](../../superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
+Where this plan says 0.4.0, read "the release that ships the built-in reader". The
+reader itself still needs no other program.
 
 ## Release proposal
 
@@ -19,7 +25,8 @@ Feature flags:
   desktop and wasm release builds once stable.
 - `native-altium-experimental`: off by default; exact-pinned pure-Rust reader and
   adapter. It must not affect default builds.
-- No `kicad-cli`, Python, Altium or `altium-monkey` integration feature.
+- The built-in reader does not use `kicad-cli`, Python, Altium or `altium-monkey`.
+  Running those tools is separate work, in its own crate.
 
 ## Phase 0: policy and evidence
 

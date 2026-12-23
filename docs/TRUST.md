@@ -82,10 +82,11 @@ etchy deliberately does **not** do.
   land on one `placement` layer (top/bottom sides aren't split yet).
 - **Region counts use a small noise floor** so sub-nanometre tessellation slivers
   aren't counted as changes; the changed *area* is always exact.
-- **Explicit non-goals:** net/connectivity diff, BOM/component diff, DRC,
-  IPC-2581 / ODB++ ingestion, and native schematic files.
-- **Native board input (planned):** KiCad `.kicad_pcb`, then Altium `.PcbDoc`,
-  parsed directly. The result describes the board file under etchy's published
+- **Explicit non-goals:** DRC and IPC-2581 / ODB++ ingestion.
+- **Schematic comparison (planned for 0.5.0):** parts, values and nets, read with the
+  KiCad or altium_monkey the user has installed.
+- **Built-in board reader (planned, after 0.5.0):** KiCad `.kicad_pcb`, then Altium
+  `.PcbDoc`, parsed directly. The result describes the board file under etchy's published
   rules, not a fab pack: plot and export settings are not applied. Every record
   is drawn, deliberately skipped and counted, or an error; see
   [`design/native-cad-ingestion/spec.md`](design/native-cad-ingestion/spec.md).

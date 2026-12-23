@@ -146,13 +146,14 @@ ask once before the first run.
   silent misses — see [`docs/TRUST.md`](docs/TRUST.md).
 - Ships as small **static binaries** and a **distroless container**.
 
-**Non-goals:** net/connectivity diff, BOM/component diff, DRC, IPC-2581 /
-ODB++ ingestion, and native schematic files. (Pick-and-place is diffed as
-*placement geometry* — where parts sit — not a BOM/component list.)
+**Non-goals:** DRC and IPC-2581 / ODB++ ingestion. (Pick-and-place is diffed as
+*placement geometry* — where parts sit — not a parts list.)
 
-**Planned:** reading **KiCad `.kicad_pcb`** boards directly (0.4.0), then Altium
-`.PcbDoc`, with a list of changed objects alongside the layer diff
-([#122](../../issues/122), [spec](docs/design/native-cad-ingestion/spec.md)).
+**Planned for 0.5.0:** comparing two revisions of a **KiCad schematic** or an
+**Altium project** as a circuit (changed parts, values and nets), and opening
+KiCad boards directly. etchy will run the KiCad or altium_monkey you already have
+installed ([design](docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md)).
+A built-in KiCad board reader comes later ([#122](../../issues/122)).
 
 ## Documentation
 
@@ -172,6 +173,7 @@ ODB++ ingestion, and native schematic files. (Pick-and-place is diffed as
 | `etchy-cli` | binary `etchy` — the primary CLI/CI surface |
 | `etchy-gui` | native egui viewer (separate binary; never compiled in headless builds) |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; keeps the pure-Rust hayro PDF stack out of the core) |
+| `etchy-circuit` | compares parts and nets (0.5.0 work in progress) |
 
 ## License
 

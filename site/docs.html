@@ -364,8 +364,8 @@ result: differences found</pre>
       <li><strong>Same-board revisions only.</strong> No registration / auto-alignment — by design.</li>
       <li><strong>Inputs:</strong> Gerber RS-274X/X2, Excellon drill, pick-and-place centroid files (moved, rotated, added and removed parts diff as placement geometry — not as a BOM), and schematic PDFs page by page.</li>
       <li><strong>Nothing is hidden silently.</strong> A real change too small to draw to scale becomes a fixed-size marker dot rather than disappearing, and anything the noise filter suppresses is counted and shown on screen.</li>
-      <li><strong>Non-goals:</strong> net/connectivity diff, BOM/component diff, DRC, and Altium / IPC-2581 / ODB++ ingestion. etchy diffs fab output — it isn't an ECAD review tool.</li>
-      <li><strong>Next parser milestone:</strong> native KiCad <code class="inline">.kicad_pcb</code> input is planned for 0.4.0, so KiCad users can skip the Gerber export. KiCad <em>schematic</em> diff stays out — that's connectivity, a different tool.</li>
+      <li><strong>Non-goals:</strong> DRC and IPC-2581 / ODB++ ingestion. etchy shows what changed; it doesn't judge whether the change is right.</li>
+      <li><strong>Planned for 0.5.0:</strong> compare two revisions of a KiCad schematic or an Altium project and list the changed parts, values and nets, and open KiCad boards without a Gerber export. etchy will use the KiCad or altium_monkey you already have installed. A built-in KiCad board reader comes later.</li>
     </ul>
   </section>
   </main>

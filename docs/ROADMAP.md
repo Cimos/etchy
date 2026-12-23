@@ -33,16 +33,17 @@ and machine-readable magnitudes — on any Gerber/Excellon fab pack.
 ## Scope
 
 **In:** Gerber RS-274X/X2, Excellon drill, schematic-PDF (pixel page-diff, kept).
-**Out (explicit non-goals):** net/connectivity diff, BOM/component diff,
-DRC/rule-checking, IPC-2581 / ODB++ ingestion, native schematic files
-(`.kicad_sch` / `.SchDoc`). Anything here is "Beyond 1.0", not forgotten — see
-the bottom.
+**Out (explicit non-goals):** DRC/rule-checking, IPC-2581 / ODB++ ingestion,
+comparing a KiCad design with an Altium one.
 **Next (0.4.0):** a small opening window for picking the two revisions (#389) and
 faster loading.
-**Then (0.5.0):** native KiCad `.kicad_pcb` boards, parsed directly, with a
-per-layer diff plus a list of changed objects. Altium `.PcbDoc` follows as an
-experimental feature. Tracked in #122; spec and phased plan in
-[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md).
+**Then (0.5.0):** compare KiCad schematics and Altium projects as circuits (changed
+parts, values and nets), and KiCad boards layer by layer, by running the KiCad or
+altium_monkey the user has installed. Design in
+[`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
+**Later:** a built-in KiCad board reader that needs no other program (#122,
+[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), changes
+shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.
 
 ---
 
@@ -64,7 +65,7 @@ with four archives plus `SHA256SUMS`. **M4 is done: `v0.1.0` was released on
 2026-10-02 with the container on ghcr, and the repository is public.** The remaining tracked
 non-blockers are the WSLg native-click defect (#203, a fractional-scale pointer offset — the Windows
 cross-build sidesteps it) and post-1.0 "accepted future" work (more EDA
-filename schemes, KiCad ingestion in 0.5.0, the perf design tasks). `v0.2.0` was
+filename schemes, KiCad and Altium files in 0.5.0, the perf design tasks). `v0.2.0` was
 released on 2026-10-26. `v0.3.0` was released on 2026-11-23 with `etchy log`
 (#424), waivers (#425), Gerber drill tables and drill count diffs (#457, #456),
 the viewer change navigator (#419) and single-set view (#466), a Linux ARM64 CLI,
@@ -163,10 +164,10 @@ and trust the result.
 
 ## Beyond 1.0 (parked, not forgotten)
 Revisit only if demand appears; each was explicitly deferred in discovery:
-- Native KiCad, the object change list and Altium have moved out of this list:
-  they are the 0.4.0 / later plan above.
+- Native KiCad and Altium files, and comparing parts and nets, have moved out of
+  this list: see 0.5.0 and later above.
 - IPC-2581 / ODB++ ingestion (carry net + component data).
-- Net/connectivity diff, BOM/component diff. (DRC remains out — different tool.)
+- DRC remains out — different tool.
 
 ## Risks & mitigations
 | Risk | Mitigation |

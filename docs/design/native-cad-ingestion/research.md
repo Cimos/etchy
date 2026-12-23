@@ -7,7 +7,11 @@ additional evidence needed for that decision. The full product contract is in
 
 ## 1. Decision change
 
-The owner rejected a runtime `kicad-cli` bridge. etchy will read
+**Changed 2026-12-23:** from 0.5.0 etchy may run the user's own KiCad; the built-in
+reader researched here comes later. See the
+[approved design](../../superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
+
+The owner rejected a runtime `kicad-cli` bridge in October 2026. etchy will read
 `.kicad_pcb` bytes itself, build a native board/object model, project that model
 to the existing fixed-point layer geometry, and diff both geometry and objects.
 KiCad, Altium Designer, Python, `kicad-cli`, and `altium-monkey` are not runtime
