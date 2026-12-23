@@ -12,6 +12,7 @@ use etchy_circuit::{
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
+use crate::names::Names;
 use crate::ConvertError;
 
 /// What KiCad's netlist says about one schematic.
@@ -58,26 +59,16 @@ pub fn read_kicad_netlist(xml: &[u8]) -> Result<Netlist, ConvertError> {
 pub(crate) struct Hints {
     /// Names that a person gave a net. One of these can look made up.
     pub labels: BTreeSet<String>,
-    /// Paths in etchy's temporary folder, and what to write in their place. The
-    /// first that fits is used.
-    pub paths: Vec<(String, String)>,
+    /// The names in the copy that KiCad reads. `${FILEPATH}` gives one of them.
+    pub names: Option<Names>,
 }
 
 impl Hints {
-    /// `${FILEPATH}` gives the path of the copy that KiCad reads, which is new
-    /// each time.
-    pub fn plain(&self, text: &str) -> String {
-        let mut text = text.to_string();
-        // Every one of them has this in it.
-        if !text.contains("etchy-") {
-            return text;
+    pub fn plain(&self, text: &str) -> Result<String, ConvertError> {
+        match &self.names {
+            Some(names) => names.plain(text),
+            None => Ok(text.into()),
         }
-        for (from, to) in &self.paths {
-            if text.contains(from.as_str()) {
-                text = text.replace(from, to);
-            }
-        }
-        text
     }
 }
 
@@ -151,7 +142,7 @@ fn read_xml(
                 each(Element::Close {
                     path: &path,
                     attributes: &own,
-                    text: &hints.plain(&text),
+                    text: &hints.plain(&text)?,
                 })?;
                 path.pop();
                 text.clear();
@@ -194,7 +185,7 @@ fn read_attributes(
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
             .or_else(|e| bad(e.to_string()))?;
-        out.insert(name, hints.plain(&value));
+        out.insert(name, hints.plain(&value)?);
     }
     Ok(out)
 }
@@ -608,7 +599,9 @@ pub(crate) fn major_version(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::Original;
     use etchy_circuit::{compare, NetKind, FIELD_FITTED};
+    use std::path::Path;
 
     const KICAD_9: &[u8] =
         include_bytes!("../../../corpus/native/kicad/schematics/netlists/kicad9.xml");
@@ -766,11 +759,18 @@ mod tests {
 
     #[test]
     fn paths_of_the_copy_are_replaced() {
-        let more = r#"<fields><field name="P">see /tmp/etchy-1/design/b/main.kicad_sch</field></fields>
-            <property name="P" value="see /tmp/etchy-1/design/b/main.kicad_sch"/>"#;
+        let more = r#"<fields><field name="P">see /tmp/etchy-1/design/etchy-1-00001.kicad_sch</field></fields>
+            <property name="P" value="see /tmp/etchy-1/design/etchy-1-00001.kicad_sch"/>"#;
         let xml = netlist(&comp("R1", &["1"], more), "");
+        let main = Original {
+            way: "main.kicad_sch".into(),
+            name: "main.kicad_sch".into(),
+            stem: "main".into(),
+        };
+        let folder = Path::new("/tmp/etchy-1");
+        let names = Names::new("etchy-1".into(), &[folder], vec![main]);
         let hints = Hints {
-            paths: vec![("/tmp/etchy-1/design/b/".into(), "".into())],
+            names: Some(names),
             ..Hints::default()
         };
         let n = read_with_hints(xml.as_bytes(), &hints).unwrap();

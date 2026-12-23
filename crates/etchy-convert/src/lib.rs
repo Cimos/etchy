@@ -11,6 +11,7 @@ mod board_copy;
 mod board_plan;
 mod error;
 mod kicad;
+mod names;
 mod netlist;
 mod opening;
 mod sheets;

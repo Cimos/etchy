@@ -13,6 +13,7 @@ use std::rc::Rc;
 use etchy_kicad::{parse_tree, Limits, Node};
 
 use crate::opening::{tidy, Opener};
+use crate::variables::{calculates, uses_file_name};
 use crate::ConvertError;
 
 const MAX_LEVELS: usize = 64;
@@ -63,6 +64,12 @@ pub struct SheetTree {
     pub(crate) links: BTreeMap<PathBuf, Vec<(Rc<Written>, PathBuf)>>,
     /// The project file, if there is one.
     pub(crate) project: Option<serde_json::Value>,
+    /// The project file as text, with the characters that JSON can write as numbers.
+    pub(crate) project_text: String,
+    /// Whether text that can get into the netlist has a calculation, `@{...}`.
+    pub(crate) calculates: bool,
+    /// Whether such text uses the name of a file, as with `${FILENAME}`.
+    pub(crate) uses_file_names: bool,
 }
 
 /// The properties of a sheet symbol as they are in a file.
@@ -215,6 +222,13 @@ pub fn read_sheets(root: &Path) -> Result<SheetTree, ConvertError> {
         walk.variants.extend(names.map(String::from));
     }
     let mut tree = walk.finish()?;
+    for text in tree.variables.values() {
+        tree.calculates |= calculates(text);
+        tree.uses_file_names |= uses_file_name(text);
+    }
+    if let Some(project) = &project {
+        tree.project_text = project.to_string();
+    }
     tree.project = project;
     Ok(tree)
 }
@@ -321,11 +335,12 @@ fn top_level_sheets(
     opener: &Opener,
 ) -> Result<Vec<PathBuf>, ConvertError> {
     let mut sheets = vec![root.to_path_buf()];
+    let mut seen = BTreeSet::from([root.to_path_buf()]);
     let listed = project.and_then(|p| p["schematic"]["top_level_sheets"].as_array());
     for sheet in listed.into_iter().flatten() {
         if let Some(name) = sheet["filename"].as_str() {
             let file = opener.named(root, name)?;
-            if !sheets.contains(&file) {
+            if seen.insert(file.clone()) {
                 sheets.push(file);
             }
             if sheets.len() as u64 > MAX_SHEETS {
@@ -731,6 +746,9 @@ impl Walk {
             contents: self.contents,
             links: self.links,
             project: None,
+            project_text: String::new(),
+            calculates: self.read.values().any(|f| f.calculates),
+            uses_file_names: self.read.values().any(|f| f.uses_file_names),
         })
     }
 }
@@ -749,8 +767,28 @@ struct SheetFile {
     root_instances: BTreeMap<String, (String, u64)>,
     labels: BTreeSet<String>,
     has_rule_area: bool,
+    calculates: bool,
+    uses_file_names: bool,
     /// Under the names of the text variables for them.
     title_block: Rc<BTreeMap<String, String>>,
+}
+
+impl SheetFile {
+    /// Every text that can get into KiCad's netlist, also through another one.
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        let symbols = self.symbols.iter().flat_map(|s| {
+            let repeated = s.repeated.iter().flat_map(|(_, texts)| texts);
+            let variants = s.variants.values().flatten();
+            let variants = variants.flat_map(|(_, v)| v.fields.values());
+            s.fields.values().chain(repeated).chain(variants)
+        });
+        let subs = self.subs.iter().flat_map(|s| {
+            let others = s.written.others.iter().map(|(_, text)| text);
+            others.chain([&s.name])
+        });
+        let texts = self.title_block.values().chain(symbols).chain(subs);
+        texts.chain(&self.labels).map(String::as_str)
+    }
 }
 
 struct Symbol {
@@ -800,8 +838,11 @@ impl Sub {
     fn text(&self) -> u64 {
         let variants = self.variants.values().flatten();
         let variants = variants.map(|(name, _)| name.len() + ENTRY);
+        let others = self.written.others.iter();
+        let others = others.map(|(name, text)| name.len() + text.len() + ENTRY);
         // The name is in the path as shown and in the texts a symbol can use.
-        (self.uuid.len() + 3 * self.name.len() + variants.sum::<usize>()) as u64
+        let own = self.uuid.len() + 3 * self.name.len();
+        (own + others.sum::<usize>() + variants.sum::<usize>()) as u64
     }
 }
 
@@ -859,6 +900,8 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
         root_instances: BTreeMap::new(),
         labels: BTreeSet::new(),
         has_rule_area: false,
+        calculates: false,
+        uses_file_names: false,
         title_block: lists(&root, "title_block")
             .next()
             .map(title_block)
@@ -876,6 +919,7 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
             "has a part number of over {MAX_DESIGNATOR} characters"
         )))
     };
+    let mut sheet_ids = BTreeSet::new();
     for node in root.as_list().unwrap_or_default() {
         match head(node) {
             Some("symbol") => {
@@ -970,7 +1014,7 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
                         .map(|(n, text)| (n.into(), text.into()))
                         .collect(),
                 };
-                if file.subs.iter().any(|s| s.uuid == uuid) {
+                if !sheet_ids.insert(uuid) {
                     return Err(wrong(&format!("has two sheets with the id {uuid}")));
                 }
                 let base = Settings::read(node);
@@ -1006,6 +1050,10 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
             _ => {}
         }
     }
+    (file.calculates, file.uses_file_names) = {
+        let mut texts = file.texts();
+        (texts.any(calculates), file.texts().any(uses_file_name))
+    };
     Ok(file)
 }
 
@@ -1790,6 +1838,56 @@ mod tests {
             d.sheet(&format!("{name}.kicad_sch"), &subs, "");
         }
         assert!(d.error().contains("MB of text"), "{}", d.error());
+    }
+
+    #[test]
+    fn the_other_properties_of_a_sheet_count() {
+        // Three megabytes on a sheet symbol that is used 100 times.
+        let d = Design::new();
+        let ids: Vec<String> = (0..10).map(|n| n.to_string()).collect();
+        for (name, next) in [("main", "1"), ("1", "2"), ("2", "3")] {
+            let next = format!("{next}.kicad_sch");
+            let subs: Vec<Sub> = ids.iter().map(|id| (id.as_str(), next.as_str())).collect();
+            d.sheet(&format!("{name}.kicad_sch"), &subs, "");
+        }
+        d.sheet("3.kicad_sch", &[], "");
+        assert!(d.read().is_ok());
+        let file = fs::read_to_string(d.path("2.kicad_sch")).unwrap();
+        let one = format!(r#"(property "X" "{}")"#, "x".repeat(1_000_000));
+        let more = format!("{one}{one}{one} (property ");
+        d.write("2.kicad_sch", &file.replacen("(property ", &more, 1));
+        assert!(d.error().contains("MB of text"), "{}", d.error());
+    }
+
+    #[test]
+    fn text_that_calculates_or_names_files_is_known() {
+        let d = Design::new();
+        let known = |d: &Design| {
+            let tree = d.read().unwrap();
+            (tree.calculates, tree.uses_file_names)
+        };
+        let r = |value: &str| {
+            symbol("s", 1, &[(ROOT, "R1")]).replace(
+                "(property",
+                &format!(r#"(property "X" "{value}") (property"#),
+            )
+        };
+        for (text, want) in [
+            ("a", (false, false)),
+            ("@{1+1}", (true, false)),
+            ("${FILENAME}", (false, true)),
+            ("@{upper(${FILENAME})}", (true, true)),
+        ] {
+            d.write("main.kicad_pro", "{}");
+            d.sheet("main.kicad_sch", &[], &r(text));
+            assert_eq!(known(&d), want, "{text}");
+            d.sheet("main.kicad_sch", &[], &format!(r#"(label "{text}")"#));
+            assert_eq!(known(&d), want, "{text}");
+            d.sheet("main.kicad_sch", &[], "");
+            let project = serde_json::json!({ "text_variables": { "A": text } });
+            d.write("main.kicad_pro", &project.to_string());
+            assert_eq!(known(&d), want, "{text}");
+        }
     }
 
     #[test]
