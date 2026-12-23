@@ -17,6 +17,9 @@ use crate::altium_tree::Tree;
 use crate::work::Work;
 use crate::ConvertError;
 
+/// About the bytes for one thing in a set.
+const KEPT: usize = 48;
+
 /// The nets that one range can stand for. Real buses have far fewer.
 const MOST_IN_A_RANGE: u32 = 1024;
 
@@ -182,6 +185,14 @@ struct Group {
     others: BTreeSet<(Kind, usize)>,
     pins: usize,
     at: Point,
+}
+
+/// What is at an end of bus entries.
+struct End<'a> {
+    bus: Option<usize>,
+    is_alone: bool,
+    /// The one net label of what is there.
+    name: Option<&'a str>,
 }
 
 struct Rule<'a> {
@@ -420,22 +431,33 @@ impl<'a> Rule<'a> {
         // The names on each group of wires. A label for a range counts as well.
         let mut names: HashMap<usize, BTreeSet<&str>> = HashMap::new();
         for spot in spots.values() {
-            for (n, _) in &spot.lines {
-                // Where a bus is as well, a label for a range is its name.
-                let has_bus = spot.lines.iter().any(|(n, _)| lines[*n].0 == Line::Bus);
+            // Everything at a spot is kept for each group of lines there.
+            let groups: BTreeSet<usize> = spot.lines.iter().map(|(n, _)| group_of[*n]).collect();
+            let texts = spot.things.iter().map(|t| read[*t].thing.name.len() + 10);
+            self.work.steps(&[
+                groups.len() + 1,
+                texts.sum::<usize>() + spot.lines.len() + 1,
+            ])?;
+            let entries = 2 * spot.things.len() + spot.lines.len();
+            self.work.text(&[groups.len(), entries, KEPT])?;
+            // Where a bus is as well, a label for a range is its name.
+            let has_bus = spot.lines.iter().any(|(n, _)| lines[*n].0 == Line::Bus);
+            for group in groups {
                 let labels = spot.things.iter().map(|t| &read[*t]);
                 let labels = labels.filter(|r| r.thing.what == What::Label);
                 let labels = labels.filter(|r| r.kind == Kind::Label || !has_bus);
-                let own = names.entry(group_of[*n]).or_default();
+                let own = names.entry(group).or_default();
                 own.extend(labels.map(|r| r.thing.name.as_str()));
             }
         }
         // The one plain name of a group of wires.
-        let name_of = |line: usize| -> Option<&str> {
-            let own = names.get(&group_of[line])?;
-            let name = own.first().filter(|_| own.len() == 1)?;
-            (!name.is_empty() && matches!(range_of(name), Ok(None))).then_some(*name)
-        };
+        let names: HashMap<usize, &str> = names
+            .into_iter()
+            .filter(|(_, own)| own.len() == 1)
+            .filter_map(|(group, own)| Some((group, *own.first()?)))
+            .filter(|(_, name)| !name.is_empty() && matches!(range_of(name), Ok(None)))
+            .collect();
+        let name_of = |line: usize| names.get(&group_of[line]).copied();
 
         let mut all: BTreeMap<usize, Group> = BTreeMap::new();
         let mut members: Vec<(usize, &str, Point)> = Vec::new();
@@ -443,7 +465,11 @@ impl<'a> Rule<'a> {
             self.at_one_point(sheet, *at, spot, &lines, &name_of)?;
             let bus = spot.lines.iter().find(|(n, _)| lines[*n].0 == Line::Bus);
             let has_other_line = spot.lines.iter().any(|(n, _)| lines[*n].0 != Line::Wire);
+            let mut seen: BTreeSet<usize> = BTreeSet::new();
             for (n, _) in &spot.lines {
+                if !seen.insert(group_of[*n]) {
+                    continue;
+                }
                 if let (Some((bus, _)), Line::Wire, Some(name)) = (bus, lines[*n].0, name_of(*n)) {
                     members.push((group_of[*bus], name, *at));
                 }
@@ -476,8 +502,13 @@ impl<'a> Rule<'a> {
         for (n, group) in &all {
             self.on_one_line(sheet, kind_of_group[n], group)?;
         }
+        let mut names_of: HashMap<usize, BTreeSet<&Range>> = HashMap::new();
         for (group, name, at) in members {
-            self.member(sheet, &all[&group], name, at)?;
+            self.work.steps(&[name.len() + 10])?;
+            let names = names_of
+                .entry(group)
+                .or_insert_with(|| self.names_of_bus(sheet, &all[&group]));
+            self.member(sheet, names, name, at)?;
         }
         for (n, own) in read.iter().enumerate() {
             let is_carrying = own.is_special() || on_harness.contains(&n);
@@ -508,8 +539,8 @@ impl<'a> Rule<'a> {
         let read = &self.read[sheet];
         // What is here, how many of it, and one of them for the message.
         let mut here: BTreeMap<Kind, (usize, String)> = BTreeMap::new();
-        let mut has = |kind: Kind, text: String| {
-            here.entry(kind).or_insert((0, text)).0 += 1;
+        let mut has = |kind: Kind, text: &dyn Fn() -> String| {
+            here.entry(kind).or_insert_with(|| (0, text())).0 += 1;
         };
         for (n, ends) in &spot.lines {
             let kind = kind_of_line(lines[*n].0, *ends, name_of(*n).is_some());
@@ -518,22 +549,21 @@ impl<'a> Rule<'a> {
                 Line::Harness => "a harness line",
                 Line::Wire => "a wire",
             };
-            has(kind, text.into());
+            has(kind, &|| text.into());
         }
         let mut types: BTreeSet<&str> = BTreeSet::new();
+        // Where a plain one is met is only certain for the usual ones.
+        let is_at_special = spot.lines.iter().any(|(n, _)| lines[*n].0 != Line::Wire)
+            || spot.things.iter().any(|t| read[*t].is_special());
         for thing in &spot.things {
             let own = &read[*thing];
-            has(own.kind, own.text());
+            has(own.kind, &|| own.text());
             if has_type(own.kind) {
                 types.insert(&own.thing.harness);
             }
-            if let Some(how) = own.thing.unusual {
-                // Where a plain one is met is only certain for the usual ones.
-                let on_line = spot.lines.iter().any(|(n, _)| lines[*n].0 != Line::Wire);
-                if on_line || spot.things.iter().any(|t| read[*t].is_special()) {
-                    let what = format!("{} drawn {how} at a bus or harness", own.text());
-                    return self.refuse(sheet, at, &what);
-                }
+            if let (Some(how), true) = (own.thing.unusual, is_at_special) {
+                let what = format!("{} drawn {how} at a bus or harness", own.text());
+                return self.refuse(sheet, at, &what);
             }
         }
         if spot.pins > 0 {
@@ -608,58 +638,80 @@ impl<'a> Rule<'a> {
     {
         let read = &self.read[sheet];
         let mut out = Vec::new();
-        for entry in read.iter().filter(|r| r.kind == Kind::BusEntry) {
-            let bus_at = |at: &Point| {
-                let mut own = spots[at].lines.iter();
-                own.find(|(n, _)| lines[*n].0 == Line::Bus).map(|(n, _)| *n)
+        // Many entries can end at one point, so what is there is worked out once.
+        let mut ends: HashMap<Point, End<'s>> = HashMap::new();
+        for at in read
+            .iter()
+            .filter(|r| r.kind == Kind::BusEntry)
+            .flat_map(|r| &r.thing.at)
+        {
+            if ends.contains_key(at) {
+                continue;
+            }
+            let spot = &spots[at];
+            let mut own = spot.lines.iter();
+            let bus = own.find(|(n, _)| lines[*n].0 == Line::Bus);
+            let labels = spot.things.iter().map(|t| &read[*t]);
+            let labels = labels.filter(|r| r.kind == Kind::Label);
+            let mut names: BTreeSet<&'s str> = labels.map(|r| r.thing.name.as_str()).collect();
+            names.extend(spot.lines.iter().filter_map(|(n, _)| name_of(*n)));
+            let end = End {
+                bus: bus.map(|(n, _)| *n),
+                is_alone: spot.lines.len() + spot.things.len() + spot.pins <= 1,
+                name: names.first().filter(|_| names.len() == 1).copied(),
             };
+            ends.insert(*at, end);
+        }
+        for entry in read.iter().filter(|r| r.kind == Kind::BusEntry) {
             let [a, b] = entry.thing.at[..] else { continue };
-            let (bus, other) = match (bus_at(&a), bus_at(&b)) {
+            let (bus, other) = match (ends[&a].bus, ends[&b].bus) {
                 (Some(bus), None) => (bus, b),
                 (None, Some(bus)) => (bus, a),
                 (Some(_), Some(_)) => {
                     return self.refuse(sheet, a, "a bus entry with a bus at both ends")
                 }
                 (None, None) => {
-                    let alone = |at| {
-                        let spot = &spots[&at];
-                        spot.lines.len() + spot.things.len() + spot.pins <= 1
-                    };
-                    if alone(a) && alone(b) {
+                    if ends[&a].is_alone && ends[&b].is_alone {
                         continue;
                     }
                     return self.refuse(sheet, a, "a bus entry with no bus at its ends");
                 }
             };
-            let spot = &spots[&other];
-            if spot.lines.len() + spot.things.len() + spot.pins <= 1 {
+            if ends[&other].is_alone {
                 continue;
             }
-            let labels = spot.things.iter().map(|t| &read[*t]);
-            let labels = labels.filter(|r| r.kind == Kind::Label);
-            let mut names: BTreeSet<&'s str> = labels.map(|r| r.thing.name.as_str()).collect();
-            for (n, _) in &spot.lines {
-                names.extend(name_of(*n));
-            }
-            let (Some(name), 1) = (names.first(), names.len()) else {
+            let Some(name) = ends[&other].name else {
                 return self.refuse(sheet, other, "a bus entry to a net without one net label");
             };
-            out.push((group_of[bus], *name, other));
+            out.push((group_of[bus], name, other));
         }
         Ok(out)
     }
 
-    /// Whether the net that leaves a bus here is one of the bus.
-    fn member(&self, sheet: usize, bus: &Group, name: &str, at: Point) -> Result<(), ConvertError> {
+    /// A bus has the names of its label, or else those of its ports and entries.
+    fn names_of_bus(&self, sheet: usize, bus: &Group) -> BTreeSet<&Range> {
         let read = &self.read[sheet];
-        self.work.steps(&[bus.things.len() + 1])?;
         let ranges = |is: fn(&Read<'_>) -> bool| -> BTreeSet<&Range> {
             let own = bus.things.iter().map(|t| &read[*t]).filter(|r| is(r));
             own.filter_map(|r| r.range.as_ref()).collect()
         };
         let labels = ranges(|r| r.kind == Kind::RangeLabel);
         let others = ranges(|r| r.kind != Kind::RangeLabel);
-        let names = if labels.is_empty() { others } else { labels };
+        if labels.is_empty() {
+            others
+        } else {
+            labels
+        }
+    }
+
+    /// Whether the net that leaves a bus here is one of the bus, which has these names.
+    fn member(
+        &self,
+        sheet: usize,
+        names: &BTreeSet<&Range>,
+        name: &str,
+        at: Point,
+    ) -> Result<(), ConvertError> {
         match names.len() {
             // Without a range the net labels alone join the nets.
             0 => Ok(()),
@@ -695,7 +747,7 @@ impl<'a> Rule<'a> {
             if own.kind == Kind::Junction {
                 continue;
             }
-            all.entry(own.kind).or_insert((0, own.text())).0 += 1;
+            all.entry(own.kind).or_insert_with(|| (0, own.text())).0 += 1;
             names.entry(own.kind).or_default().insert(&own.thing.name);
             if line == Line::Harness && has_type(own.kind) {
                 types.insert(&own.thing.harness);
@@ -861,7 +913,8 @@ impl Rule<'_> {
             // Most are alike, so only one of each kind on a sheet is compared.
             let mut different: Vec<(&Named<'_>, bool)> = Vec::new();
             for named in same {
-                self.work.steps(&[different.len() + 1])?;
+                self.work
+                    .steps(&[different.len() + 1, named.name.len() + 10])?;
                 let alike = different.iter_mut().find(|(d, _)| {
                     (d.sheet, d.kind, d.name, d.harness, d.on_harness)
                         == (
@@ -877,7 +930,10 @@ impl Rule<'_> {
                     None => different.push((named, false)),
                 }
             }
-            self.work.steps(&[different.len(), different.len()])?;
+            let longest = different.iter().map(|(d, _)| d.name.len()).max();
+            let count = different.len();
+            self.work
+                .steps(&[count, count, longest.unwrap_or(0) + 10])?;
             for (n, (a, twice)) in different.iter().enumerate() {
                 if *twice {
                     self.one_name(a, a)?;
@@ -1280,6 +1336,20 @@ mod tests {
         ] {
             let e = check(&sheets, &Work::with(&cancel, steps, text)).unwrap_err();
             assert!(e.contains(why), "{e}");
+        }
+        // Many things and many lines at one point, where each of the lines has all of them.
+        for things in ["RECORD=25|Text=D", "RECORD=37|Corner.X=-9999|Corner.Y="] {
+            let mut d = Drawing::new();
+            for n in 1..=300 {
+                d.add(format!(
+                    "RECORD=27|LocationCount=2|X1=-{n}|Y1=-9000|X2={n}|Y2=9000"
+                ));
+                d.add(format!("{things}{n}"));
+            }
+            d.add("RECORD=26|LocationCount=2|X1=5000|X2=9000");
+            let sheets = [("a.SchDoc", d.bytes())];
+            let e = check(&sheets, &Work::with(&cancel, 1_000_000_000, 1_000_000)).unwrap_err();
+            assert!(e.contains("too much text"), "{e}");
         }
         let mut d = Drawing::new();
         for n in 0..100 {

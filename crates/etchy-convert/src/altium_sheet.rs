@@ -35,8 +35,10 @@ const KINDS: [u16; 46] = [
 /// Those that the later stream can have: harnesses, notes and areas.
 const LATER_KINDS: [u16; 8] = [209, 211, 215, 216, 217, 218, 225, 226];
 
-/// What etchy reads as a plain number or word. Altium never writes these in UTF-8, and
-/// another program could take that copy for the real one.
+/// Keys for plain numbers or words, refused in UTF-8 on every record: Altium never writes
+/// them so, and another program could take that copy for the real one. This is for records
+/// where etchy does not read the key itself. What it does read as a number or a switch is
+/// refused in UTF-8 by `Record::plain`, whether it is here or not.
 const PLAIN_KEYS: [&str; 18] = [
     "COLLAPSED",
     "COMPONENTKIND",
@@ -222,7 +224,7 @@ impl Frame {
         };
         let mut keys = record.0.keys();
         let is_other =
-            keys.any(|key| key.starts_with("DISTANCEFROMTOP_") && key != "DISTANCEFROMTOP_FRAC1");
+            keys.any(|key| key.contains("DISTANCEFROMTOP_") && key != "DISTANCEFROMTOP_FRAC1");
         Ok(Thing {
             what,
             name: record.text("NAME"),
@@ -356,7 +358,7 @@ impl<'a> Record<'a> {
 
     /// What kind of record it is, as a plain number.
     fn kind(&self) -> Result<u16, String> {
-        let text = self.0.get("RECORD").copied().unwrap_or_default();
+        let text = self.plain("RECORD")?.unwrap_or_default();
         let text = String::from_utf8_lossy(text);
         let kind = text.parse::<u16>().ok();
         let plain = kind.filter(|kind| kind.to_string() == text);
@@ -378,18 +380,31 @@ impl<'a> Record<'a> {
     }
 
     fn has(&self, name: &str) -> bool {
-        self.0.contains_key(name)
+        self.0.contains_key(name) || self.0.contains_key(&format!("%UTF8%{name}"))
     }
 
-    fn is_on(&self, name: &str) -> bool {
-        self.0
-            .get(name)
-            .is_some_and(|v| v.eq_ignore_ascii_case(b"T"))
+    /// What is not text: a number, a switch or an id. A copy of it in UTF-8 could be what
+    /// altium_monkey reads, so nothing that is read here can have one.
+    fn plain(&self, name: &str) -> Result<Option<&'a [u8]>, String> {
+        let copy = format!("%UTF8%{name}");
+        match self.0.contains_key(&copy) {
+            true => Err(format!("a record has {copy}, which Altium does not write")),
+            false => Ok(self.0.get(name).copied()),
+        }
+    }
+
+    fn plain_text(&self, name: &str) -> Result<String, String> {
+        Ok(from_windows(self.plain(name)?.unwrap_or_default()))
+    }
+
+    fn is_on(&self, name: &str) -> Result<bool, String> {
+        let value = self.plain(name)?;
+        Ok(value.is_some_and(|v| v.eq_ignore_ascii_case(b"T")))
     }
 
     /// A number, or 0 if it is left out, as Altium does.
     fn number(&self, name: &str) -> Result<i64, String> {
-        let Some(text) = self.0.get(name) else {
+        let Some(text) = self.plain(name)? else {
             return Ok(0);
         };
         let text = String::from_utf8_lossy(text);
@@ -494,6 +509,7 @@ pub(crate) fn read_sheet(bytes: &[u8]) -> Result<Sheet, String> {
             // The harness connector that each of its records is: its box, and which of the
             // sheet's things it is.
             let mut harnesses: HashMap<i64, (Frame, usize)> = HashMap::new();
+            let mut typed: BTreeSet<usize> = BTreeSet::new();
             for (n, range) in (0..).zip(counted(stream, name)?) {
                 let size = range.len();
                 let record = Record::new(&stream[range])?;
@@ -515,6 +531,8 @@ pub(crate) fn read_sheet(bytes: &[u8]) -> Result<Sheet, String> {
                         if kind == 216 {
                             let entry = frame.entry(&record, What::HarnessEntry(*at))?;
                             sheet.things.push(entry);
+                        } else if !typed.insert(*at) {
+                            return Err("a harness connector has two types".into());
                         } else {
                             sheet.things[*at].harness = record.text("TEXT");
                         }
@@ -525,7 +543,7 @@ pub(crate) fn read_sheet(bytes: &[u8]) -> Result<Sheet, String> {
                 if !LATER_KINDS.contains(&kind) {
                     return Err(format!("it has a record of kind {kind} in its {name}"));
                 }
-                sheet.ids.insert(record.text("UNIQUEID"));
+                sheet.ids.insert(record.plain_text("UNIQUEID")?);
             }
         }
     }
@@ -564,7 +582,7 @@ impl Sheet {
                 record: ranges[n].clone(),
                 is,
             };
-            self.ids.insert(record.text("UNIQUEID"));
+            self.ids.insert(record.plain_text("UNIQUEID")?);
             match kinds[n] {
                 1 => {
                     symbols.insert(n, self.symbols.len());
@@ -576,7 +594,7 @@ impl Sheet {
                     frames.push(Frame::new(record)?);
                     places.push(place(Is::Sub(self.subs.len())));
                     self.subs.push(SubSheet {
-                        id: record.text("UNIQUEID"),
+                        id: record.plain_text("UNIQUEID")?,
                         location: record.place("LOCATION.X", "LOCATION.Y")?,
                         ..SubSheet::default()
                     });
@@ -584,7 +602,7 @@ impl Sheet {
                 17 | 25 => {
                     let what = match kinds[n] {
                         25 => What::Label,
-                        _ if record.is_on("ISCROSSSHEETCONNECTOR") => What::OffSheet,
+                        _ if record.is_on("ISCROSSSHEETCONNECTOR")? => What::OffSheet,
                         _ => What::PowerPort,
                     };
                     self.labels.insert(record.text("TEXT"));
@@ -626,7 +644,7 @@ impl Sheet {
                         _ => self.wires.push(points),
                     }
                 }
-                211 if !record.is_on("COLLAPSED") => {
+                211 if !record.is_on("COLLAPSED")? => {
                     let a = record.place("LOCATION.X", "LOCATION.Y")?;
                     let b = record.place("CORNER.X", "CORNER.Y")?;
                     let corners = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
@@ -652,7 +670,7 @@ impl Sheet {
             if kinds[n] == 45 {
                 if let Some(symbol) = lists.get(&owner(record)?) {
                     let is_footprint = record.text("MODELTYPE").eq_ignore_ascii_case("PCBLIB");
-                    maps.insert(n, (*symbol, is_footprint && record.is_on("ISCURRENT")));
+                    maps.insert(n, (*symbol, record.is_on("ISCURRENT")? && is_footprint));
                 }
             }
         }
@@ -663,6 +681,9 @@ impl Sheet {
                 }
             }
         }
+        // What a part or sheet symbol has one of. An empty one counts as well.
+        let mut taken: BTreeSet<(u16, usize)> = BTreeSet::new();
+        let mut is_second = |kind: u16, of: usize| !taken.insert((kind, of));
         for (n, record) in records.iter().enumerate() {
             let place = |is| Place {
                 record: ranges[n].clone(),
@@ -683,8 +704,8 @@ impl Sheet {
                 34 => {
                     if let Some(symbol) = symbols.get(&owner(record)?) {
                         let own = &mut self.symbols[*symbol].designator;
-                        if !own.is_empty() {
-                            return Err(format!("{own} has two numbers"));
+                        if is_second(34, *symbol) {
+                            return Err(format!("the part {own} has two numbers"));
                         }
                         *own = record.text("TEXT");
                     }
@@ -710,7 +731,11 @@ impl Sheet {
                 }
                 32 => {
                     if let Some(sub) = subs.get(&owner(record)?) {
-                        self.subs[*sub].name = record.text("TEXT");
+                        let own = &mut self.subs[*sub].name;
+                        if is_second(32, *sub) {
+                            return Err(format!("the sheet symbol {own} has two names"));
+                        }
+                        *own = record.text("TEXT");
                     }
                 }
                 33 => {
@@ -718,7 +743,7 @@ impl Sheet {
                         return Err("it has a sheet's file that belongs to no sheet symbol".into());
                     };
                     let own = &mut self.subs[*sub].file;
-                    if !own.is_empty() {
+                    if is_second(33, *sub) {
                         return Err(format!("the sheet symbol for {own} has two files"));
                     }
                     *own = record.text("TEXT");
@@ -728,6 +753,12 @@ impl Sheet {
                     if let Some((symbol, true)) = maps.get(&n) {
                         let name = record.text("MODELNAME");
                         let own = &mut self.symbols[*symbol];
+                        if is_second(45, *symbol) {
+                            return Err(format!(
+                                "the part {} has two current footprints",
+                                own.designator
+                            ));
+                        }
                         own.fields.insert(etchy_circuit::FIELD_FOOTPRINT, name);
                     }
                 }
@@ -1064,7 +1095,7 @@ impl Symbol {
             (KIND, kind_name(&kind.to_string())),
         ];
         Ok(Self {
-            id: record.text("UNIQUEID"),
+            id: record.plain_text("UNIQUEID")?,
             unit: unit.max(1),
             display_mode: record.number("DISPLAYMODE")?,
             location: record.place("LOCATION.X", "LOCATION.Y")?,
@@ -1093,12 +1124,16 @@ impl SymbolPin {
             2 => (x - length, y),
             _ => (x, y - length),
         };
-        let kind = record.text("ELECTRICAL");
+        let kind = record.plain_text("ELECTRICAL")?;
         let electrical =
             electrical(&kind).ok_or_else(|| format!("a pin has the unknown type {kind}"))?;
         // What Altium calls this key is not documented, so any that says so counts.
-        let named = record.0.keys().find(|k| k.contains("HIDDENNET"));
-        let hidden_net = named.map(|key| record.text(key.trim_start_matches("%UTF8%")));
+        let keys = record.0.keys().filter(|k| k.contains("HIDDENNET"));
+        let keys: BTreeSet<&str> = keys.map(|k| k.trim_start_matches("%UTF8%")).collect();
+        if keys.len() > 1 {
+            return Err("a hidden pin has its net under several names".into());
+        }
+        let hidden_net = keys.first().map(|key| record.text(key));
         let written = record.text("DESIGNATOR");
         Ok(Self {
             number: written.trim().into(),
@@ -1355,6 +1390,7 @@ mod tests {
         let mut d = Drawing::new();
         let list = d.part("R1", "A", "1", (0, 0)) + 5;
         assert!(d.0[list].starts_with("RECORD=44"));
+        d.0[list + 1] = d.0[list + 1].replace("|IsCurrent=T", "");
         let mut add = |current: &str, pads: &[&str]| {
             let model =
                 format!("RECORD=45|OwnerIndex={list}|ModelName=X|ModelType=PCBLIB{current}");
@@ -1376,6 +1412,11 @@ mod tests {
         let pads = &read(&d).symbols[0].pads;
         let pad = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(*pads, [pad("1", "2"), pad("2", "1, 3")].into());
+        let mut two = d.clone();
+        two.add(format!(
+            "RECORD=45|OwnerIndex={list}|ModelName=Y|ModelType=PCBLIB|IsCurrent=T"
+        ));
+        assert!(error(&two.bytes()).contains("two current footprints"));
         d.add("RECORD=47|OwnerIndex=0|DesIntf=1|DesImp0=1");
         assert!(error(&d.bytes()).contains("belongs to no footprint"));
     }
@@ -1432,6 +1473,53 @@ mod tests {
                 "{record}"
             );
         }
+        // Whatever is read as a number or a switch, also if no list has it.
+        for (kind, more, keys) in [
+            (15, "", "XSize,YSize,Location.X"),
+            (
+                16,
+                "RECORD=15",
+                "Side,DistanceFromTop,DistanceFromTop_Frac1",
+            ),
+            (17, "", "IsCrossSheetConnector,Location.Y"),
+            (18, "", "Width,Height,Style,Width_Frac"),
+            (
+                215,
+                "",
+                "PrimaryConnectionPosition,HarnessConnectorSide,XSize",
+            ),
+        ] {
+            for key in keys.split(',') {
+                let record = format!("RECORD={kind}|%UTF8%{key}=1|{key}=0");
+                let e = match kind {
+                    215 => error(&file(&[(MAIN, stream(&[])), (MORE, stream(&[&record]))])),
+                    16 => error(&file(&[(MAIN, stream(&[more, &record]))])),
+                    _ => with(&record),
+                };
+                assert!(e.contains("which Altium does not write"), "{key}: {e}");
+            }
+        }
+        // One would hide the other.
+        for (records, what) in [
+            (
+                ["RECORD=1", "RECORD=34|Text=", "RECORD=34|Text=R1"],
+                "two numbers",
+            ),
+            (
+                ["RECORD=15", "RECORD=32|Text=", "RECORD=32|Text=A"],
+                "two names",
+            ),
+            (
+                ["RECORD=15", "RECORD=33|Text=", "RECORD=33|Text=A"],
+                "two files",
+            ),
+        ] {
+            let e = error(&file(&[(MAIN, stream(&records))]));
+            assert!(e.contains(what), "{e}");
+        }
+        let types = ["RECORD=215", "RECORD=217|Text=", "RECORD=217|Text=U"];
+        let e = error(&file(&[(MAIN, stream(&[])), (MORE, stream(&types))]));
+        assert!(e.contains("two types"), "{e}");
         for record in ["RECORD=4| OwnerIndex=1", "RECORD=4|%UTF8=1", "RECORD=4|=1"] {
             assert!(
                 with(record).contains("name that Altium does not"),
