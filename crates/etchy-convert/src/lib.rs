@@ -7,11 +7,13 @@
 compile_error!("etchy-convert runs other programs, so it can't be built for the web");
 
 mod error;
+mod kicad;
 mod netlist;
 mod sheets;
 mod tool;
 
 pub use error::ConvertError;
+pub use kicad::{compare_schematics, load_schematic, Schematic};
 pub use netlist::{read_kicad_netlist, Netlist};
 pub use sheets::{read_sheets, schematic_root, SheetTree};
 pub use tool::{find_kicad, run, Cancel, FindOptions, Output, Tool};

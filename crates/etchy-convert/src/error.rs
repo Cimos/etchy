@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use etchy_circuit::CircuitError;
+use etchy_circuit::{CircuitError, CompareError};
 
 /// Why a design could not be read. Every message says what to do about it, or
 /// names the file or part to look at.
@@ -29,6 +29,8 @@ pub enum ConvertError {
     Netlist(String),
     #[error("{0}")]
     Circuit(#[from] CircuitError),
+    #[error("{0}")]
+    Compare(#[from] CompareError),
 }
 
 impl ConvertError {

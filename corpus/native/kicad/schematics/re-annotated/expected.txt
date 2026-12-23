@@ -1,0 +1,9 @@
+RENUMBERED PARTS (5)
+= C101       was C1
+= R101       was R2
+= R102       was R3
+= R103       was R1
+= U101       was U1
+
+0 net changes, 0 renames, 0 part changes, 5 parts renumbered.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.

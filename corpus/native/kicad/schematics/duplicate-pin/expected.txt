@@ -1,0 +1,8 @@
+NETS (2)
+! INT        lost J1.1
+! SCK_MCU    gained J1.1
+
+2 net changes, 0 renames, 0 part changes.
+Read 6 parts and 5 nets, then 6 parts and 5 nets.
+Warning, old revision: pin J1.1 is on 2 nets: 3V3, INT
+Warning, new revision: pin J1.1 is on 2 nets: 3V3, SCK_MCU

@@ -28,3 +28,7 @@ required-features = ["test-tools"]
 [[test]]
 name = "fake_tool"
 required-features = ["test-tools"]
+
+[[test]]
+name = "schematic"
+required-features = ["test-tools"]

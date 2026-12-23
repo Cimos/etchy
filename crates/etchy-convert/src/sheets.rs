@@ -26,8 +26,13 @@ pub struct SheetTree {
     pub paths: BTreeMap<String, PathBuf>,
     /// The parts on each sheet path, leaving out power symbols.
     pub designators: BTreeMap<String, BTreeSet<String>>,
+    /// The ids of the symbols that make up each part, by sheet path.
+    pub symbols: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
     /// The newest file format in the set.
     pub format_version: u64,
+    /// The newest KiCad version that saved one of the files, with that file.
+    /// Before KiCad 8 files do not say.
+    pub saved_by: Option<(String, PathBuf)>,
     /// Every design variant named in the sheets or the project, including those
     /// that change nothing.
     pub variants: BTreeSet<String>,
@@ -37,6 +42,7 @@ pub struct SheetTree {
     /// For each variant, the parts it puts on the board (`true`) or takes off it.
     /// KiCad 10.0.9 leaves this out of its netlist.
     pub on_board_in_variants: BTreeMap<String, BTreeMap<String, bool>>,
+    pub warnings: Vec<String>,
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -267,6 +273,7 @@ struct Walk {
     read: BTreeMap<PathBuf, Rc<SheetFile>>,
     paths: BTreeMap<String, PathBuf>,
     designators: BTreeMap<String, BTreeSet<String>>,
+    symbols: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
     sheets: usize,
     /// Designators from the root of a KiCad 6 schematic, by symbol path.
     root_instances: BTreeMap<String, (String, u64)>,
@@ -368,6 +375,9 @@ impl Walk {
             self.unnumbered.insert(format!("{reference} on {shown}"));
         }
         on_sheet.insert(reference.clone());
+        let ids = self.symbols.entry(place.path.clone()).or_default();
+        let ids = ids.entry(reference.clone()).or_default();
+        ids.insert(symbol.uuid.clone());
         self.symbol_variants(symbol, place, &reference);
         let placed = self.placed.entry(reference).or_default();
         placed.push((symbol.library.clone(), unit, shown));
@@ -407,11 +417,21 @@ impl Walk {
                 list.join(", ")
             ));
         }
+        let mut warnings = Vec::new();
         let mut duplicates = Vec::new();
         for (reference, symbols) in &self.placed {
             let units: BTreeSet<u64> = symbols.iter().map(|(_, unit, _)| *unit).collect();
             let libraries: BTreeSet<&String> = symbols.iter().map(|(lib, ..)| lib).collect();
-            if units.len() < symbols.len() || libraries.len() > 1 {
+            if libraries.len() > 1 {
+                // KiCad joins them into one part and gives the fields of one symbol.
+                let libraries: Vec<&str> = libraries.into_iter().map(String::as_str).collect();
+                warnings.push(format!(
+                    "the units of {reference} come from different library symbols ({}); \
+                     only the fields of one of them are compared",
+                    libraries.join(", ")
+                ));
+            }
+            if units.len() < symbols.len() {
                 let sheets: BTreeSet<&str> = symbols.iter().map(|(.., s)| s.as_str()).collect();
                 let sheets: Vec<&str> = sheets.into_iter().collect();
                 duplicates.push(format!("{reference} on {}", sheets.join(" and ")));
@@ -428,14 +448,23 @@ impl Walk {
         for path in self.paths.keys() {
             designators.entry(path.clone()).or_default();
         }
+        let numbers =
+            |v: &str| -> Vec<u64> { v.split('.').map_while(|n| n.parse().ok()).collect() };
+        let saved = self.read.iter();
+        let saved_by = saved
+            .filter_map(|(path, f)| Some((f.saved_by.clone()?, path.clone())))
+            .max_by_key(|(version, _)| numbers(version));
         Ok(SheetTree {
             files: self.files,
             paths: self.paths,
             designators,
+            symbols: self.symbols,
             format_version: self.read.values().map(|f| f.version).max().unwrap_or(0),
+            saved_by,
             variants: self.variants,
             changed_in_variants: self.changed_in_variants,
             on_board_in_variants: self.on_board_in_variants,
+            warnings,
         })
     }
 }
@@ -443,6 +472,7 @@ impl Walk {
 /// What one `.kicad_sch` file holds, as far as it matters here.
 struct SheetFile {
     version: u64,
+    saved_by: Option<String>,
     uuid: String,
     symbols: Vec<Symbol>,
     subs: Vec<Sub>,
@@ -493,6 +523,7 @@ fn read_file(path: &Path) -> Result<SheetFile, ConvertError> {
 
     let mut file = SheetFile {
         version: number(&root, "version").ok_or_else(|| wrong("does not say its file format"))?,
+        saved_by: value(&root, "generator_version").map(String::from),
         uuid: value(&root, "uuid").unwrap_or_default().into(),
         symbols: vec![],
         subs: vec![],
@@ -862,10 +893,14 @@ mod tests {
         // Two units of one part are not duplicates.
         d.sheet("x.kicad_sch", &[], &symbol("t", 2, &[(&place, "R1")]));
         assert!(d.read().is_ok());
-        // Two different symbols are, whatever their units.
+        // KiCad takes units from different symbols too, as one of its demos has.
         let other = symbol("t", 2, &[(&place, "R1")]).replace("L:R", "L:C");
         d.sheet("x.kicad_sch", &[], &other);
-        assert!(d.error().contains("R1"));
+        let warnings = d.read().unwrap().warnings;
+        assert!(
+            warnings[0].contains("R1") && warnings[0].contains("L:C, L:R"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

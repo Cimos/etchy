@@ -1,0 +1,6 @@
+PARTS (2)
+~ C10        value 1n -> 2n2
+~ C20        value 1n -> 2n2
+
+0 net changes, 0 renames, 2 part changes.
+Read 9 parts and 7 nets, then 9 parts and 7 nets.

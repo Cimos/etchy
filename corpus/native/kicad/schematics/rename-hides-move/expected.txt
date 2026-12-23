@@ -1,0 +1,6 @@
+NETS (2)
+! 3V3        gained R3.1
+! CLK_MCU    was SCK_MCU, lost R3.1
+
+2 net changes, 0 renames, 0 part changes.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.

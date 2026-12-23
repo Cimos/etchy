@@ -1,0 +1,12 @@
+NETS (5)
+! 3V3        lost U1.1 (removed part), gained U2.1 (new part)
+! GND        lost U1.2 (removed part), gained U2.2 (new part)
+! INT        lost U1.4 (removed part)
+! SCK        lost U1.3 (removed part), gained U2.3 (new part)
+! SCK_MCU    gained U2.4 (new part)
+PARTS (2)
++ U2         ICM-1: 1 on 3V3, 2 on GND, 3 on SCK, 4 on SCK_MCU
+- U1         ICM-1: 1 was on 3V3, 2 was on GND, 3 was on SCK, 4 was on INT
+
+5 net changes, 0 renames, 2 part changes.
+Read 5 parts and 5 nets, then 5 parts and 5 nets.

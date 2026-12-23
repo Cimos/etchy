@@ -1,0 +1,8 @@
+NETS (2)
+! 3V3        lost R4.1
+! INT        gained R4.1
+PARTS (1)
+~ R5         value 47k -> 22k
+
+2 net changes, 0 renames, 1 part change.
+Read 8 parts and 6 nets, then 8 parts and 6 nets.

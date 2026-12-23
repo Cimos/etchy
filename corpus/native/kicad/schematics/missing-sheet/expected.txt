@@ -1,0 +1,4 @@
+ERROR
+psu.kicad_sch is missing
+sheet "psu"
+main.kicad_sch

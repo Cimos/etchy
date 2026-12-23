@@ -26,6 +26,9 @@ pub struct Netlist {
     /// Designators by sheet path. A part with units on several sheets is only
     /// under one of them.
     pub parts_per_sheet: BTreeMap<String, BTreeSet<String>>,
+    /// Every net KiCad listed, with the single unconnected pins that are not in
+    /// the circuit.
+    pub listed_nets: usize,
     pub warnings: Vec<String>,
 }
 
@@ -420,6 +423,7 @@ impl Content {
             tool: self.tool,
             sheets: self.sheets,
             parts_per_sheet,
+            listed_nets: self.nets.len(),
             warnings,
         })
     }

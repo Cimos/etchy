@@ -1,0 +1,481 @@
+//! Loading a schematic, with a stand-in for `kicad-cli` that misbehaves.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::{env, fs};
+
+use etchy_convert::{compare_schematics, load_schematic, Cancel, ConvertError, Schematic, Tool};
+
+/// The fake tool. `ETCHY_FAKE_KICAD` names it when the tests run on another
+/// computer than the one that built them.
+fn fake() -> PathBuf {
+    env::var_os("ETCHY_FAKE_KICAD").map_or(env!("CARGO_BIN_EXE_fake-kicad").into(), PathBuf::from)
+}
+
+/// Held by each test. Linux won't start a program that is open for writing, and
+/// a program started by another test could hold a copy open for a moment.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A design with R1 and R2 on the root sheet and R3 on a sub-sheet, and a fake
+/// KiCad that returns a netlist kept beside it.
+struct Bench {
+    folder: tempfile::TempDir,
+}
+
+const PRINT_NETLIST: &str = "copy NETLIST";
+
+impl Bench {
+    fn new() -> Self {
+        let bench = Self {
+            folder: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir_all(bench.path("design/sheets")).unwrap();
+        bench.write("design/main.kicad_pro", "{}");
+        bench.write("design/sym-lib-table", "(sym_lib_table)");
+        bench.write("design/own.kicad_sym", "(kicad_symbol_lib)");
+        bench.write("design/notes.txt", "not needed");
+        bench.sheet(
+            "main",
+            &["R1", "R2"],
+            r#"(sheet (uuid "sub") (property "Sheetname" "psu")
+            (property "Sheetfile" "sheets/psu.kicad_sch"))"#,
+        );
+        bench.sheet("sheets/psu", &["R3"], "");
+        bench.write(
+            "netlist.xml",
+            &netlist(
+                &[("R1", "/"), ("R2", "/"), ("R3", "/sub/")],
+                &["/", "/sub/"],
+            ),
+        );
+        bench
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.path(name), text).unwrap();
+    }
+
+    fn sheet(&self, name: &str, parts: &[&str], more: &str) {
+        let parts: String = parts
+            .iter()
+            .map(|r| format!(r#"(symbol (lib_id "L:R") (unit 1) (uuid "id-{r}") (property "Reference" "{r}"))"#))
+            .collect();
+        self.write(
+            &format!("design/{name}.kicad_sch"),
+            &format!(r#"(kicad_sch (version 20250114) (generator_version "9.0") (uuid "x") {parts} {more})"#),
+        );
+    }
+
+    /// `NETLIST` in the plan stands for the netlist beside the design.
+    fn tool(&self, version: &str, plan: &str) -> Tool {
+        let path = self.path(&format!("kicad-cli{}", env::consts::EXE_SUFFIX));
+        if !path.exists() {
+            fs::copy(fake(), &path).unwrap();
+        }
+        let plan = plan.replace("NETLIST", self.path("netlist.xml").to_str().unwrap());
+        fs::write(path.with_extension("plan"), plan).unwrap();
+        Tool {
+            path,
+            name: "KiCad".into(),
+            version: version.into(),
+        }
+    }
+
+    fn load_with(&self, version: &str, plan: &str) -> Result<Schematic, ConvertError> {
+        let tool = self.tool(version, plan);
+        load_schematic(
+            &self.path("design/main.kicad_sch"),
+            &tool,
+            &Cancel::default(),
+        )
+    }
+
+    fn load(&self) -> Result<Schematic, ConvertError> {
+        self.load_with("10.0.5", PRINT_NETLIST)
+    }
+
+    fn error(&self, version: &str, plan: &str) -> String {
+        self.load_with(version, plan).unwrap_err().to_string()
+    }
+
+    /// Every file and folder of the design, with its content.
+    fn contents(&self) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut found = BTreeMap::new();
+        let mut folders = vec![self.path("design")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                    found.insert(path, None);
+                } else {
+                    let bytes = fs::read(&path).unwrap();
+                    found.insert(path, Some(bytes));
+                }
+            }
+        }
+        found
+    }
+}
+
+/// Parts with their sheets, and the sheets KiCad lists.
+fn netlist(parts: &[(&str, &str)], sheets: &[&str]) -> String {
+    let sheets: String = sheets
+        .iter()
+        .map(|s| format!(r#"<sheet name="s" tstamps="{s}"/>"#))
+        .collect();
+    let comps: String = parts
+        .iter()
+        .map(|(r, sheet)| {
+            format!(
+                r#"<comp ref="{r}"><value>1k</value><libsource lib="L" part="R"/>
+                <sheetpath names="s" tstamps="{sheet}"/><tstamps>id-{r}</tstamps>
+                <units><unit name="A"><pins><pin num="1"/></pins></unit></units></comp>"#
+            )
+        })
+        .collect();
+    let nodes: String = parts
+        .iter()
+        .map(|(r, _)| format!(r#"<node ref="{r}" pin="1"/>"#))
+        .collect();
+    format!(
+        r#"<export version="E"><design><tool>Eeschema 10.0.5</tool>{sheets}</design>
+        <components>{comps}</components><nets><net name="A">{nodes}</net></nets></export>"#
+    )
+}
+
+#[test]
+fn a_good_schematic_loads() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let s = b.load().unwrap();
+    assert_eq!(s.circuit.parts().len(), 3);
+    assert_eq!(s.read_with, "KiCad 10.0.5");
+    assert_eq!(
+        s.label,
+        b.path("design/main.kicad_sch").display().to_string()
+    );
+    // Reload watches every file that was read.
+    let names: Vec<_> = s
+        .files
+        .iter()
+        .map(|f| f.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(names, ["main.kicad_sch", "psu.kicad_sch", "main.kicad_pro"]);
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    // The project file opens the same schematic.
+    let tool = b.tool("10.0.5", PRINT_NETLIST);
+    let from_project = load_schematic(&b.path("design/main.kicad_pro"), &tool, &Cancel::default());
+    assert_eq!(from_project.unwrap().circuit, s.circuit);
+}
+
+#[test]
+fn exit_0_with_no_file_is_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let e = b.error("10.0.5", "print Done.");
+    assert!(
+        e.contains("KiCad 10.0.5") && e.contains("main.kicad_sch") && e.contains("Done."),
+        "{e}"
+    );
+    b.write("netlist.xml", "");
+    assert!(b.load().is_err());
+}
+
+#[test]
+fn a_failure_says_what_kicad_said() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    // Even if it wrote a netlist.
+    let e = b.error(
+        "10.0.5",
+        "copy NETLIST\ncomplain Failed to load schematic\nexit 3",
+    );
+    assert!(e.contains("Failed to load schematic"), "{e}");
+}
+
+#[test]
+fn a_dropped_sheet_is_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write("netlist.xml", &netlist(&[("R1", "/"), ("R2", "/")], &["/"]));
+    let e = b.load().unwrap_err().to_string();
+    assert!(e.contains("psu.kicad_sch"), "{e}");
+    // A sheet that is not in the files is as wrong.
+    let extra = netlist(
+        &[("R1", "/"), ("R2", "/"), ("R3", "/sub/")],
+        &["/", "/sub/", "/other/"],
+    );
+    b.write("netlist.xml", &extra);
+    assert!(b.load().unwrap_err().to_string().contains("/other/"));
+}
+
+#[test]
+fn a_dropped_part_is_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write(
+        "netlist.xml",
+        &netlist(&[("R1", "/"), ("R3", "/sub/")], &["/", "/sub/"]),
+    );
+    let e = b.load().unwrap_err().to_string();
+    assert!(e.contains("R2") && e.contains("main.kicad_sch"), "{e}");
+    assert!(!e.contains("R1") && !e.contains("R3"), "{e}");
+    // So is one that is not in the files, or is on the wrong sheet.
+    for parts in [
+        &[("R1", "/"), ("R2", "/"), ("R3", "/sub/"), ("R4", "/")][..],
+        &[("R1", "/"), ("R2", "/sub/"), ("R3", "/sub/")],
+    ] {
+        b.write("netlist.xml", &netlist(parts, &["/", "/sub/"]));
+        assert!(b.load().is_err(), "{parts:?}");
+    }
+}
+
+#[test]
+fn a_dropped_symbol_of_a_part_is_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let unit = r#"(symbol (lib_id "L:R") (unit 2) (uuid "id-more") (property "Reference" "R3"))"#;
+    b.sheet("sheets/psu", &["R3"], unit);
+    let e = b.load().unwrap_err().to_string();
+    assert!(e.contains("R3"), "{e}");
+    let text = fs::read_to_string(b.path("netlist.xml")).unwrap();
+    b.write("netlist.xml", &text.replace("id-R3", "id-more id-R3"));
+    b.load().unwrap();
+}
+
+#[test]
+fn an_empty_netlist_is_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write("netlist.xml", &netlist(&[], &["/", "/sub/"]));
+    assert!(b.load().is_err());
+    // Parts with pins but not one net, not even an unconnected one.
+    let no_nets = netlist(
+        &[("R1", "/"), ("R2", "/"), ("R3", "/sub/")],
+        &["/", "/sub/"],
+    );
+    let start = no_nets.find("<nets>").unwrap();
+    b.write("netlist.xml", &format!("{}</export>", &no_nets[..start]));
+    let e = b.load().unwrap_err().to_string();
+    assert!(e.contains("no nets"), "{e}");
+    // A schematic that really is empty is not compared either.
+    b.sheet("main", &[], "");
+    b.write("netlist.xml", &netlist(&[], &["/"]));
+    let e = b.load().unwrap_err().to_string();
+    assert!(
+        e.contains("no parts") && e.contains("main.kicad_sch"),
+        "{e}"
+    );
+}
+
+#[test]
+fn design_folder_is_untouched() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let before = b.contents();
+    let record = b.path("record.txt");
+    // KiCad writes a settings file beside the schematic it reads.
+    let plan = format!(
+        "record {}\nlitter main.kicad_prl\ncopy NETLIST",
+        record.display()
+    );
+    b.load_with("10.0.5", &plan).unwrap();
+    assert_eq!(b.contents(), before);
+
+    let record = fs::read_to_string(record).unwrap();
+    let args: Vec<&str> = record.lines().collect();
+    assert_eq!(
+        args[..5],
+        ["sch", "export", "netlist", "--format", "kicadxml"]
+    );
+    assert_eq!(args[5], "--output");
+    assert!(args[7].ends_with("main.kicad_sch"));
+    assert!(!args[7].starts_with(b.path("design").to_str().unwrap()));
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_folder_works() {
+    use std::os::unix::fs::PermissionsExt;
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let set = |mode: u32, file_mode: u32| {
+        for path in b.contents().keys().filter(|p| p.is_file()) {
+            fs::set_permissions(path, fs::Permissions::from_mode(file_mode)).unwrap();
+        }
+        for folder in ["design/sheets", "design"] {
+            fs::set_permissions(b.path(folder), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o555, 0o444);
+    let loaded = b.load_with("10.0.5", "litter main.kicad_prl\ncopy NETLIST");
+    set(0o755, 0o644);
+    loaded.unwrap();
+}
+
+#[test]
+fn temp_folder_is_removed_after_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let record = b.path("record.txt");
+    for end in ["exit 3", "print nothing written", "copy NETLIST"] {
+        b.load_with("10.0.5", &format!("record {}\n{end}", record.display()))
+            .ok();
+        let text = fs::read_to_string(&record).unwrap();
+        let args: Vec<&str> = text.lines().collect();
+        let used = [args[6], args[7]].map(|p| Path::new(p).parent().unwrap());
+        for path in used.into_iter().chain([Path::new(args[8])]) {
+            assert!(!path.exists(), "{} after {end}", path.display());
+        }
+    }
+}
+
+#[test]
+fn newer_file_says_which_kicad_is_needed() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let psu = b.path("design/sheets/psu.kicad_sch");
+    let newer = fs::read_to_string(&psu)
+        .unwrap()
+        .replace("\"9.0\"", "\"10.0\"");
+    fs::write(&psu, newer).unwrap();
+    let e = b.error("9.0.9", PRINT_NETLIST);
+    for part in ["psu.kicad_sch", "KiCad 10.0", "9.0.9"] {
+        assert!(e.contains(part), "{e}");
+    }
+    b.load_with("10.0.5", PRINT_NETLIST).unwrap();
+    // A newer minor version may still work, so it is only named on failure.
+    let newer = fs::read_to_string(&psu)
+        .unwrap()
+        .replace("\"10.0\"", "\"10.1\"");
+    fs::write(&psu, newer).unwrap();
+    b.load_with("10.0.5", PRINT_NETLIST).unwrap();
+    let e = b.error("10.0.5", "complain Failed to load schematic\nexit 3");
+    assert!(
+        e.contains("psu.kicad_sch") && e.contains("KiCad 10.1"),
+        "{e}"
+    );
+}
+
+#[test]
+fn different_tool_versions_are_refused() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let old = b.load_with("9.0.9", PRINT_NETLIST).unwrap();
+    let new = b.load_with("10.0.5", PRINT_NETLIST).unwrap();
+    let e = compare_schematics(old, new).unwrap_err().to_string();
+    assert!(e.contains("9.0.9") && e.contains("10.0.5"), "{e}");
+}
+
+#[test]
+fn untested_versions_warn() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    for name in ["main", "sheets/psu"] {
+        let path = format!("design/{name}.kicad_sch");
+        let text = fs::read_to_string(b.path(&path)).unwrap();
+        b.write(&path, &text.replace("\"9.0\"", "\"8.0\""));
+    }
+    for (version, warns) in [
+        ("8.0.4", true),
+        ("9.0.9", false),
+        ("10.0.5", false),
+        ("11.0.0", true),
+    ] {
+        let s = b.load_with(version, PRINT_NETLIST).unwrap();
+        assert_eq!(!s.warnings.is_empty(), warns, "{version} {:?}", s.warnings);
+    }
+}
+
+#[test]
+fn kicads_own_warnings_are_passed_on() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    // Two of the lines are about the computer and not the design.
+    let plan = "complain 12:46:25: Warning: something odd\n\
+        complain 12:46:25: Warning: Invalid lock file '/tmp/x'.\n\
+        complain Fontconfig error: No writable cache directories\ncopy NETLIST";
+    let s = b.load_with("10.0.5", plan).unwrap();
+    assert_eq!(s.warnings, ["KiCad: Warning: something odd"]);
+}
+
+#[test]
+fn compared_schematics_give_a_report() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let old = b.load().unwrap();
+    let same = compare_schematics(b.load().unwrap(), b.load().unwrap()).unwrap();
+    assert!(!same.any_changes());
+    let text = fs::read_to_string(b.path("netlist.xml")).unwrap();
+    b.write("netlist.xml", &text.replacen("1k", "2k", 1));
+    let r = compare_schematics(old, b.load().unwrap()).unwrap();
+    assert!(r.any_changes());
+    let text = r.summary();
+    assert!(text.contains("~ R1         value 1k -> 2k\n"), "{text}");
+    assert!(
+        text.contains("Read 3 parts and 1 net, then 3 parts and 1 net.\nRead with KiCad 10.0.5\n")
+    );
+}
+
+/// The design with `variants` on R1, in the schematic file.
+fn with_variants(b: &Bench, variants: &str) {
+    let path = b.path("design/main.kicad_sch");
+    let record = format!(
+        r#"(property "Reference" "R1") (instances (project "main" (path "/x" (reference "R1") (unit 1) {variants})))"#
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        text.replace(r#"(property "Reference" "R1")"#, &record),
+    )
+    .unwrap();
+}
+
+#[test]
+fn variants_kicad_can_not_export_are_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write(
+        "design/main.kicad_pro",
+        r#"{"schematic": {"variants": [{"name": "Lite"}]}}"#,
+    );
+    let e = b.error("9.0.9", PRINT_NETLIST);
+    assert!(e.contains("Lite") && e.contains("KiCad 10"), "{e}");
+    // One that changes nothing is kept by name.
+    let s = b.load().unwrap();
+    assert!(s.circuit.variants()["Lite"].is_empty());
+}
+
+#[test]
+fn a_variant_missing_from_the_netlist_is_an_error() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    with_variants(&b, r#"(variant (name "Lite") (dnp yes))"#);
+    let e = b.load().unwrap_err().to_string();
+    assert!(e.contains("Lite") && e.contains("R1"), "{e}");
+    let text = fs::read_to_string(b.path("netlist.xml")).unwrap();
+    let listed = r#"<variants><variant name="Lite"><property name="dnp" value="1"/></variant></variants></comp>"#;
+    b.write("netlist.xml", &text.replacen("</comp>", listed, 1));
+    assert_eq!(
+        b.load().unwrap().circuit.variants()["Lite"]["R1"]["fitted"],
+        "no"
+    );
+}
+
+#[test]
+fn a_variant_that_takes_a_part_off_the_board_is_read_from_the_file() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    with_variants(&b, r#"(variant (name "Lite") (on_board no))"#);
+    let s = b.load().unwrap();
+    assert_eq!(s.circuit.variants()["Lite"]["R1"]["on board"], "no");
+}

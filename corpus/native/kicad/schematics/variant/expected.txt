@@ -1,0 +1,7 @@
+VARIANTS (3)
+~ Lite       R3: value 2k2 -> 3k3
+~ Pro        C1: fitted (as in the base design) -> no
+~ Pro        R2: on board (as in the base design) -> no
+
+0 net changes, 0 renames, 0 part changes, 3 variant changes.
+Read 5 parts, 5 nets and 2 variants, then 5 parts, 5 nets and 2 variants.
