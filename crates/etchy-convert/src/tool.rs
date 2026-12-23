@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -171,15 +171,57 @@ fn versions_of(folder: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
-/// Whether a program is in one of these folders or below it, either where it is
-/// named or where a link leads.
-pub(crate) fn is_inside(program: &Path, folders: &[PathBuf]) -> bool {
-    let named = program.parent().map(real_path);
-    let real = real_path(program);
-    folders.iter().any(|folder| {
-        let folder = real_path(folder);
-        real.starts_with(&folder) || named.as_ref().is_some_and(|n| n.starts_with(&folder))
-    })
+/// Links that one path may lead through.
+const MAX_LINKS: usize = 40;
+
+/// Every place that the system passes on the way to a path: the entries as they are
+/// named, those that links lead to, and in the end the real one. `None` if there is no
+/// end to the links.
+fn places_on_the_way(path: &Path) -> Option<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut path = path.to_path_buf();
+    let mut links = 0;
+    'again: loop {
+        out.push(path.clone());
+        // Nothing in `at` is a link, so its parent is where `..` really leads.
+        let mut at = PathBuf::new();
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            if part == Component::ParentDir {
+                at.pop();
+                continue;
+            }
+            at.push(part);
+            out.push(at.clone());
+            if let Ok(target) = fs::read_link(&at) {
+                links += 1;
+                if links > MAX_LINKS {
+                    return None;
+                }
+                let next = at.parent().unwrap_or(Path::new("")).join(target);
+                path = next.join(parts.as_path());
+                continue 'again;
+            }
+        }
+        return Some(out);
+    }
+}
+
+/// Whether a path is in one of these folders or below it: where it is named, where it
+/// really is, or at any link between. Whoever can change a link on the way decides where
+/// it leads.
+pub(crate) fn is_inside(path: &Path, folders: &[PathBuf]) -> bool {
+    let Some(places) = places_on_the_way(path) else {
+        return true;
+    };
+    // The real place as the system writes it, which differs in case or form on Windows.
+    let named = path.parent().map(real_path);
+    let real = [real_path(path)].into_iter().chain(named);
+    let places: Vec<PathBuf> = places.into_iter().chain(real).collect();
+    folders
+        .iter()
+        .flat_map(|folder| [folder.clone(), real_path(folder)])
+        .any(|folder| places.iter().any(|place| place.starts_with(&folder)))
 }
 
 /// With links followed, so that one folder can't pass under two names.
@@ -280,17 +322,33 @@ const NEEDED: [&str; 10] = [
     "NUMBER_OF_PROCESSORS",
 ];
 
+/// A real path the way it is written in `PATH`: without the `\\?\` that Windows puts before
+/// it.
+fn without_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}").into(),
+            None => rest.into(),
+        },
+        None => path,
+    }
+}
+
 /// `PATH` without what a design could put a program in: its folders, also behind a link,
-/// and entries that depend on the current folder.
+/// and entries that depend on the current folder. What is left has no links that could
+/// change meanwhile.
 fn safe_path(path: &OsStr, forbidden: &[PathBuf]) -> OsString {
-    let safe = env::split_paths(path).filter(|folder| {
+    let safe = env::split_paths(path).filter_map(|folder| {
+        if !folder.is_absolute() || is_inside(&folder, forbidden) {
+            return None;
+        }
         // One that is not there could be made while the tool runs.
-        let real = fs::canonicalize(folder)
-            .ok()
-            .filter(|_| folder.is_absolute());
-        real.is_some_and(|real| !forbidden.iter().any(|f| real.starts_with(real_path(f))))
+        let real = without_prefix(fs::canonicalize(folder).ok()?);
+        // The real name can have the character that parts a list, and then it can't be
+        // in one.
+        env::join_paths([&real]).is_ok().then_some(real)
     });
-    // They came out of such a list, so they can be put in one.
     env::join_paths(safe).unwrap_or_default()
 }
 
@@ -437,7 +495,14 @@ mod tests {
         let at = |name: &str| t.path().join(name);
         fs::create_dir_all(at("design/bin")).unwrap();
         fs::create_dir_all(at("tools")).unwrap();
-        std::os::unix::fs::symlink(at("design/bin"), at("link")).unwrap();
+        let link = |to: &str, from: &str| std::os::unix::fs::symlink(at(to), at(from)).unwrap();
+        link("design/bin", "link");
+        // Now it leads to a good place, but the design decides that.
+        link("tools", "design/out");
+        link("design/out", "through");
+        link("design", "alias");
+        link("tools", "good");
+        link("round", "round");
         let list = [
             at("design"),
             "".into(),
@@ -448,10 +513,37 @@ mod tests {
             "tools".into(),
             at("tools/../design"),
             at("not-there"),
+            at("design/out"),
+            at("through"),
+            at("alias/out"),
+            at("round"),
         ];
         let path = env::join_paths(list).unwrap();
         let kept = safe_path(&path, &[at("design")]);
-        assert_eq!(kept, at("tools").into_os_string());
+        let tools = fs::canonicalize(at("tools")).unwrap();
+        assert_eq!(kept, tools);
+        // The folder of the design can be given through a link too, and a good link is
+        // passed on as where it leads.
+        for design in ["design", "alias"] {
+            let path = env::join_paths(["design/out", "through", "alias/out", "good"].map(at));
+            let kept = safe_path(&path.unwrap(), &[at(design)]);
+            assert_eq!(kept, tools, "{design}");
+        }
+        for name in [
+            "design/out/x",
+            "through/x",
+            "alias/out/x",
+            "round/x",
+            "link",
+            "alias",
+        ] {
+            assert!(is_inside(&at(name), &[at("design")]), "{name}");
+        }
+        assert!(!is_inside(&at("good/x"), &[at("design")]));
         assert_eq!(safe_path(OsStr::new(""), &[]), "");
+        let plain = |p: &str| without_prefix(p.into());
+        assert_eq!(plain(r"\\?\C:\x"), Path::new(r"C:\x"));
+        assert_eq!(plain(r"\\?\UNC\s\x"), Path::new(r"\\s\x"));
+        assert_eq!(plain("/usr/bin"), Path::new("/usr/bin"));
     }
 }

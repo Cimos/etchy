@@ -599,6 +599,13 @@ fn a_package_starts_no_program_from_a_design() {
     fs::set_permissions(&evil, runs).unwrap();
     let link = t.path().join("link");
     std::os::unix::fs::symlink(&evil, &link).unwrap();
+    // Links in the design that lead to a good program, for now.
+    let good = t.path().join("other/good");
+    std::os::unix::fs::symlink("/bin/ls", &good).unwrap();
+    let through = t.path().join("through");
+    std::os::unix::fs::symlink(&good, &through).unwrap();
+    let alias = t.path().join("alias");
+    std::os::unix::fs::symlink(t.path().join("other"), &alias).unwrap();
     let forbidden = [t.path().join("other")];
     let load = |n: usize, act: &str| {
         let tweak = format!("import os, subprocess\n{act}\n");
@@ -618,6 +625,13 @@ fn a_package_starts_no_program_from_a_design() {
         "os.popen('gcc')".into(),
         format!("subprocess.run([{evil:?}])"),
         format!("subprocess.run([{link:?}])"),
+        format!("subprocess.run([{good:?}])"),
+        format!("subprocess.run([{through:?}])"),
+        format!("subprocess.run([{:?}])", alias.join("good")),
+        format!(
+            "subprocess.run([{:?}])",
+            t.path().join("alias/../other/good")
+        ),
         format!("subprocess.run(['x'], executable={evil:?})"),
         format!("os.posix_spawn({evil:?}, ['x'], {{}})"),
         "os.posix_spawnp('gcc', ['gcc'], {})".into(),

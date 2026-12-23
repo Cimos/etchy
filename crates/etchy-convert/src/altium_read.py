@@ -18,9 +18,44 @@ import sys
 NO_MODULE = 3
 
 
+def places(path):
+    """Every place that the system passes on the way to a path: as it is named, where each
+    link leads, and the real one."""
+    path = os.path.join(os.getcwd(), path)
+    yield os.path.abspath(path)
+    links = 0
+    while True:
+        drive, rest = os.path.splitdrive(path)
+        at, parts = drive + os.sep, re.split(r"[\\/]" if os.name == "nt" else "/", rest)
+        for n, part in enumerate(parts):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                at = os.path.dirname(at)
+                continue
+            at = os.path.join(at, part)
+            yield at
+            if os.path.islink(at):
+                links += 1
+                if links > 40:
+                    raise PermissionError(f"etchy does not follow {path}, which leads to itself")
+                path = os.path.join(os.path.dirname(at), os.readlink(at), *parts[n + 1 :])
+                break
+        else:
+            yield os.path.realpath(path)
+            return
+
+
+def below(path, folders):
+    path = os.path.normcase(path)
+    folders = [os.path.normcase(f).rstrip(os.sep) for f in folders]
+    return any(path == f or path.startswith(f + os.sep) for f in folders)
+
+
 def inside(path, folders):
-    path = os.path.realpath(path)
-    return any(path == f or path.startswith(f.rstrip(os.sep) + os.sep) for f in folders)
+    """Whether a path is in one of these folders where it is named, where it really is, or
+    at any link between: whoever can change a link decides where it leads."""
+    return any(below(place, folders) for place in places(path))
 
 
 def refuse(path, what):
@@ -60,7 +95,7 @@ def keep_out(folders, own):
         if not isinstance(path, (str, bytes, os.PathLike)):
             return
         path = os.fsdecode(os.fspath(path))
-        if inside(path, folders) and not inside(path, own):
+        if inside(path, folders) and not below(os.path.realpath(path), own):
             raise PermissionError(f"etchy does not load {path}, which is in the folder of a design")
 
     sys.addaudithook(check)
@@ -285,7 +320,8 @@ def version():
 
 
 def main(command, *args):
-    folders = [os.path.realpath(f) for f in args[2 if command == "read" else 0 :]]
+    folders = args[2 if command == "read" else 0 :]
+    folders = [form(f) for f in folders for form in (os.path.abspath, os.path.realpath)]
     own = [os.path.dirname(os.path.realpath(args[1]))] if command == "read" else []
     add_packages(folders)
     keep_out(folders, own)
