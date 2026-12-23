@@ -19,6 +19,10 @@ pub(crate) struct Request {
     pub new: Option<SourceOrigin>,
     /// Put the result on screen; without it the sides are only held.
     pub show: Option<Show>,
+    /// How to run KiCad, for a schematic.
+    pub how: ReadHow,
+    /// The files changed on disk (#423): keep the user's place, and say so.
+    pub reload: bool,
 }
 
 /// What a request that ends in a comparison needs from the app.
@@ -52,6 +56,7 @@ pub(crate) struct Done {
     new: Option<Fetched>,
     shown: Option<Shown>,
     swap: bool,
+    reload: bool,
     siblings: Option<(RevSide, Vec<std::path::PathBuf>)>,
 }
 
@@ -65,6 +70,15 @@ pub(crate) struct Job {
     pub text: String,
     started: std::time::Instant,
     rx: Receiver<anyhow::Result<Done>>,
+    cancel: etchy_convert::Cancel,
+}
+
+/// A job is dropped when it is cancelled or replaced, and then KiCad has to stop
+/// too. After it has finished this does nothing.
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 impl Job {
@@ -82,11 +96,19 @@ impl Job {
 const PROGRESS_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Read one side.
-fn fetch(origin: SourceOrigin, side: RevSide) -> anyhow::Result<Fetched> {
-    let baseline = origin.snapshot();
+fn fetch(origin: SourceOrigin, side: RevSide, how: &ReadHow) -> anyhow::Result<Fetched> {
+    let files = origin.files();
+    let mut baseline = watch::take(&files);
     let src = origin
-        .reload()
+        .reload(how)
         .with_context(|| format!("loading the {} revision", side.word()))?;
+    // The sheets are read again for the load, so a sheet added just then is not
+    // in the first list.
+    if let LoadedSource::Schematic(s) = &src {
+        if s.schematic.files != files {
+            baseline = watch::take(&s.schematic.files);
+        }
+    }
     Ok(Fetched {
         src,
         origin,
@@ -96,11 +118,27 @@ fn fetch(origin: SourceOrigin, side: RevSide) -> anyhow::Result<Fetched> {
 
 /// Do what `req` asks. Runs on a job's thread; the tests call it directly.
 pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
+    if req.reload {
+        let req = Request {
+            reload: false,
+            ..req
+        };
+        return match run(req) {
+            Ok(done) => Ok(Done {
+                reload: true,
+                ..done
+            }),
+            Err(e) => Err(anyhow::anyhow!(
+                "reload after a file change: {e:#} (the previous result is still shown)"
+            )),
+        };
+    }
+    let how = &req.how;
     // Both sides at once. Old is checked first, so when both fail the same
     // error shows every time.
     let (old, new) = std::thread::scope(|s| {
-        let old = s.spawn(|| req.old.map(|o| fetch(o, RevSide::Old)).transpose());
-        let new = req.new.map(|n| fetch(n, RevSide::New)).transpose();
+        let old = s.spawn(|| req.old.map(|o| fetch(o, RevSide::Old, how)).transpose());
+        let new = req.new.map(|n| fetch(n, RevSide::New, how)).transpose();
         let old = old
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("loading the old revision crashed")));
@@ -129,6 +167,7 @@ pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
         new,
         shown,
         swap,
+        reload: false,
         siblings,
     })
 }
@@ -155,6 +194,7 @@ impl ViewApp {
             .retain(|j| !show && !(old && j.old) && !(new && j.new));
         self.load_error = None;
         let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = req.how.cancel.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             // Nobody listening means the job was cancelled.
@@ -168,6 +208,7 @@ impl ViewApp {
             text,
             started: std::time::Instant::now(),
             rx,
+            cancel,
         });
     }
 
@@ -206,6 +247,11 @@ impl ViewApp {
         if done.swap {
             self.swap_slots();
         }
+        let reloaded = [(&done.old, RevSide::Old), (&done.new, RevSide::New)];
+        let reloaded: Vec<String> = reloaded
+            .into_iter()
+            .filter_map(|(f, _)| Some(f.as_ref()?.src.label().to_string()))
+            .collect();
         for (side, fetched) in [(RevSide::Old, done.old), (RevSide::New, done.new)] {
             let Some(f) = fetched else { continue };
             match side {
@@ -225,16 +271,21 @@ impl ViewApp {
                 .map(|s| s.label().to_string())
                 .unwrap_or_default()
         };
+        if done.reload {
+            let text = format!("reloaded {} after a file change", reloaded.join(" and "));
+            self.reload_note = Some((text, self.clock));
+        }
         match done.shown {
             None => return,
             Some(Shown::Diff(diff)) => {
                 let (ol, nl) = (label(&self.src_old), label(&self.src_new));
                 // Swapping compares the same layers the other way round, so the
                 // user keeps their place.
-                let kept = done.swap.then(|| self.keep_view());
+                let kept = (done.swap || done.reload).then(|| self.keep_view());
                 match diff {
                     ComputedDiff::Board(d) => self.adopt_diff(d, ol, nl),
                     ComputedDiff::Pdf(v) => self.adopt_pdf(v, ol, nl),
+                    ComputedDiff::Circuit(v) => self.adopt_circuit(v, ol, nl),
                 }
                 if let Some(kept) = kept {
                     self.restore_view(kept);
@@ -269,7 +320,57 @@ impl ViewApp {
         new: Option<SourceOrigin>,
     ) -> Request {
         let show = (!self.picking()).then(|| self.show_kept(&old, &new));
-        Request { old, new, show }
+        self.request(old, new, show)
+    }
+
+    fn request(
+        &self,
+        old: Option<SourceOrigin>,
+        new: Option<SourceOrigin>,
+        show: Option<Show>,
+    ) -> Request {
+        // Neither design may bring its own kicad-cli, whichever side is loading.
+        let origins = [&old, &new, &self.origin_old, &self.origin_new];
+        let forbidden = origins.into_iter().flatten().filter_map(|o| match o {
+            SourceOrigin::Path(p) => {
+                let full = std::path::absolute(p).ok()?;
+                Some(full.parent()?.to_path_buf())
+            }
+            SourceOrigin::Files(_) => None,
+        });
+        let kicad = self.kicad_path.trim();
+        let how = ReadHow {
+            find: etchy_convert::FindOptions {
+                explicit: (!kicad.is_empty()).then(|| kicad.into()),
+                forbidden: forbidden.collect(),
+            },
+            cancel: etchy_convert::Cancel::default(),
+        };
+        Request {
+            old,
+            new,
+            show,
+            how,
+            reload: false,
+        }
+    }
+
+    /// Read the changed sides again on a thread, for a side that takes long.
+    pub(crate) fn reload_in_background(&mut self, old: bool, new: bool, ctx: &egui::Context) {
+        let origin = |want: bool, o: &Option<SourceOrigin>| o.clone().filter(|_| want);
+        let old = origin(old, &self.origin_old);
+        let new = origin(new, &self.origin_new);
+        let names: Vec<String> = [&old, &new]
+            .into_iter()
+            .flatten()
+            .map(|o| o.label())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let mut req = self.load_request(old, new);
+        req.reload = true;
+        self.start(req, format!("Reloading {}", names.join(" and ")), ctx);
     }
 
     /// Compare what is read with what the other side already holds.
@@ -287,24 +388,17 @@ impl ViewApp {
     }
 
     pub(crate) fn compare_request(&self) -> Request {
-        Request {
-            old: None,
-            new: None,
-            show: Some(self.show_kept(&None, &None)),
-        }
+        self.request(None, None, Some(self.show_kept(&None, &None)))
     }
 
     pub(crate) fn swap_request(&self) -> Request {
-        Request {
-            old: None,
-            new: None,
-            show: Some(Show {
-                keep_old: self.src_new.clone(),
-                keep_new: self.src_old.clone(),
-                pdf_dpi: self.pdf_dpi,
-                swap: true,
-            }),
-        }
+        let show = Show {
+            keep_old: self.src_new.clone(),
+            keep_new: self.src_old.clone(),
+            pdf_dpi: self.pdf_dpi,
+            swap: true,
+        };
+        self.request(None, None, Some(show))
     }
 
     /// Load `origin` into one side.
@@ -349,7 +443,7 @@ impl ViewApp {
         let (old, new) = (Some(SourceOrigin::Path(old)), Some(SourceOrigin::Path(new)));
         let text = pair_text(old.as_ref().unwrap(), new.as_ref().unwrap());
         let show = Some(self.show_kept(&old, &new));
-        self.start(Request { old, new, show }, text, ctx);
+        self.start(self.request(old, new, show), text, ctx);
     }
 
     /// Load one path and show it on its own (#466).
@@ -358,15 +452,7 @@ impl ViewApp {
         let text = format!("Loading {}", origin.label());
         let new = Some(origin);
         let show = Some(self.show_kept(&None, &new));
-        self.start(
-            Request {
-                old: None,
-                new,
-                show,
-            },
-            text,
-            ctx,
-        );
+        self.start(self.request(None, new, show), text, ctx);
     }
 
     pub(crate) fn open_recent(&mut self, index: usize, ctx: &egui::Context) {
@@ -688,5 +774,176 @@ mod tests {
         assert_eq!(pair("rev10", "rev9"), (p.origin("rev9"), p.origin("rev10")));
         assert_eq!(pair("new", "old"), (p.origin("old"), p.origin("new")));
         assert!(Path::new(&p.0).exists());
+    }
+
+    use crate::circuitview::testing;
+
+    fn schematic(label: &str, s: &std::sync::Arc<etchy_convert::Schematic>) -> LoadedSource {
+        LoadedSource::Schematic(LoadedSchematic {
+            label: label.into(),
+            schematic: s.clone(),
+        })
+    }
+
+    /// A comparison of two schematics on screen, with no files behind it.
+    fn circuit_app() -> ViewApp {
+        let (old, new) = testing::pair();
+        let mut app = app();
+        app.src_old = Some(schematic("rev1/main.kicad_sch", &old));
+        app.src_new = Some(schematic("rev2/main.kicad_sch", &new));
+        app.run_now(app.compare_request());
+        assert!(app.load_error.is_none(), "{:?}", app.load_error);
+        assert!(app.circuit_shown() && !app.picking());
+        app
+    }
+
+    /// Draw the whole window once, without a screen.
+    fn draw(app: &mut ViewApp) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100.0, 760.0))),
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+    }
+
+    #[test]
+    fn a_circuit_draws_and_a_board_replaces_it() {
+        let mut app = circuit_app();
+        draw(&mut app);
+        let view = app.circuit.as_mut().unwrap();
+        view.looks.open_net = Some("3V3".into());
+        draw(&mut app);
+        app.active_panel = Some(PanelTab::Settings);
+        draw(&mut app);
+
+        let p = Packs::new("after-circuit", &["rev1", "rev2"]);
+        app.open_pair(
+            p.0.join("rev1"),
+            p.0.join("rev2"),
+            &egui::Context::default(),
+        );
+        settle(&mut app);
+        assert!(
+            !app.circuit_shown() && !app.diff.layers.is_empty(),
+            "{:?}",
+            app.load_error
+        );
+    }
+
+    #[test]
+    fn swapping_schematics_keeps_the_search() {
+        let mut app = circuit_app();
+        app.circuit.as_mut().unwrap().looks.search = "u4".into();
+        app.run_now(app.swap_request());
+        assert_eq!(app.old_label, "rev2/main.kicad_sch");
+        let view = app.circuit.as_ref().unwrap();
+        assert_eq!(view.looks.search, "u4");
+        assert_eq!(view.headline(), "2 net changes, 1 rename, 2 part changes.");
+    }
+
+    #[test]
+    fn a_failed_schematic_keeps_the_old_view() {
+        let ctx = egui::Context::default();
+        let mut app = circuit_app();
+        app.kicad_path = "/no/such/etchy/kicad-cli".into();
+        let gone = SourceOrigin::Path("/no/such/etchy/main.kicad_sch".into());
+        app.load_side(RevSide::New, gone, &ctx);
+        settle(&mut app);
+        let error = app.load_error.clone().unwrap();
+        assert!(
+            error.contains("settings") && error.contains("kicad-cli"),
+            "{error}"
+        );
+        assert!(app.circuit_shown());
+        assert_eq!(app.new_label, "rev2/main.kicad_sch");
+        assert!(app.src_new.as_ref().unwrap().label() == "rev2/main.kicad_sch");
+
+        // The same when a file on disk changed.
+        app.origin_new = Some(SourceOrigin::Path("/no/such/etchy/main.kicad_sch".into()));
+        app.reload_in_background(false, true, &ctx);
+        settle(&mut app);
+        let error = app.load_error.clone().unwrap();
+        assert!(
+            error.contains("reload") && error.contains("still shown"),
+            "{error}"
+        );
+        assert!(app.circuit_shown());
+    }
+
+    #[test]
+    fn watches_every_sheet() {
+        let p = Packs::new("sheets", &["design"]);
+        let sheet = p.0.join("design/psu.kicad_sch");
+        std::fs::write(&sheet, "x").unwrap();
+        let (old, _) = testing::pair();
+        let mut old = std::sync::Arc::into_inner(old).unwrap();
+        old.files = vec![p.0.join("design/main.kicad_sch"), sheet];
+        let old = std::sync::Arc::new(old);
+        let mut app = app();
+        app.src_old = Some(schematic("a", &old));
+        app.origin_old = Some(SourceOrigin::Path(old.files[0].clone()));
+        app.sync_watchers(&egui::Context::default());
+        assert_eq!(app.watch_old.as_ref().unwrap().roots(), old.files);
+    }
+
+    #[test]
+    fn schematic_against_board_is_refused() {
+        let p = Packs::new("mixed", &["rev1"]);
+        let (old, _) = testing::pair();
+        let mut app = app();
+        app.load_side_path(RevSide::New, &p.0.join("rev1"));
+        app.src_old = Some(schematic("rev1/main.kicad_sch", &old));
+        app.run_now(app.compare_request());
+        let error = app.load_error.clone().unwrap();
+        assert!(
+            error.contains("another schematic") && error.contains("main.kicad_sch"),
+            "{error}"
+        );
+        assert!(app.picking());
+        // One on its own asks for a second.
+        app.src_new = app.src_old.take();
+        let error = single_from_source(app.src_new.as_ref().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("open two of them"), "{error}");
+    }
+
+    #[test]
+    fn dropped_schematics_are_ordered_by_folder() {
+        let pair = |a: &str, b: &str| match drop_origins(&[a.into(), b.into()]) {
+            DroppedOrigins::Pair { old, new } => (old.label(), new.label()),
+            DroppedOrigins::One(_) => panic!("two schematics are a pair"),
+        };
+        let expected = ("old/m.kicad_sch".to_string(), "new/m.kicad_sch".to_string());
+        assert_eq!(pair("/b/new/m.kicad_sch", "/b/old/m.kicad_sch"), expected);
+        assert_eq!(pair("/b/old/m.kicad_sch", "/b/new/m.kicad_sch"), expected);
+        let one = drop_origins(&["/b/m.kicad_pro".into(), "/b/m.kicad_sch".into()]);
+        assert!(matches!(one, DroppedOrigins::One(SourceOrigin::Path(_))));
+    }
+
+    #[test]
+    fn dropping_a_job_stops_kicad() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.load_side(
+            RevSide::Old,
+            SourceOrigin::Path("/no/such/etchy".into()),
+            &ctx,
+        );
+        let cancel = app.jobs[0].cancel.clone();
+        assert!(!cancel.is_cancelled());
+        app.jobs.clear();
+        assert!(cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_kicad_inside_either_design_is_refused() {
+        let mut app = app();
+        app.origin_old = Some(SourceOrigin::Path("/b/old/main.kicad_sch".into()));
+        let new = Some(SourceOrigin::Path("/b/new/main.kicad_sch".into()));
+        app.kicad_path = " /opt/kicad-cli ".into();
+        let how = app.load_request(None, new).how;
+        assert_eq!(how.find.explicit, Some("/opt/kicad-cli".into()));
+        assert_eq!(how.find.forbidden.len(), 2);
     }
 }

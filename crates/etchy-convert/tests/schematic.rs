@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::{env, fs};
 
-use etchy_convert::{compare_schematics, load_schematic, Cancel, ConvertError, Schematic, Tool};
+use etchy_convert::{
+    compare_schematics, design_files, load_schematic, Cancel, ConvertError, Schematic, Tool,
+};
 
 /// The fake tool. `ETCHY_FAKE_KICAD` names it when the tests run on another
 /// computer than the one that built them.
@@ -171,6 +173,8 @@ fn a_good_schematic_loads() {
         .collect();
     assert_eq!(names, ["main.kicad_sch", "psu.kicad_sch", "main.kicad_pro"]);
     assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    let files = design_files(&b.path("design/main.kicad_pro")).unwrap();
+    assert_eq!(files, s.files);
     // The project file opens the same schematic.
     let tool = b.tool("10.0.5", PRINT_NETLIST);
     let from_project = load_schematic(&b.path("design/main.kicad_pro"), &tool, &Cancel::default());
@@ -372,7 +376,7 @@ fn different_tool_versions_are_refused() {
     let b = Bench::new();
     let old = b.load_with("9.0.9", PRINT_NETLIST).unwrap();
     let new = b.load_with("10.0.5", PRINT_NETLIST).unwrap();
-    let e = compare_schematics(old, new).unwrap_err().to_string();
+    let e = compare_schematics(&old, &new).unwrap_err().to_string();
     assert!(e.contains("9.0.9") && e.contains("10.0.5"), "{e}");
 }
 
@@ -416,11 +420,11 @@ fn compared_schematics_give_a_report() {
     let _one = one_at_a_time();
     let b = Bench::new();
     let old = b.load().unwrap();
-    let same = compare_schematics(b.load().unwrap(), b.load().unwrap()).unwrap();
+    let same = compare_schematics(&b.load().unwrap(), &b.load().unwrap()).unwrap();
     assert!(!same.any_changes());
     let text = fs::read_to_string(b.path("netlist.xml")).unwrap();
     b.write("netlist.xml", &text.replacen("1k", "2k", 1));
-    let r = compare_schematics(old, b.load().unwrap()).unwrap();
+    let r = compare_schematics(&old, &b.load().unwrap()).unwrap();
     assert!(r.any_changes());
     let text = r.summary();
     assert!(text.contains("~ R1         value 1k -> 2k\n"), "{text}");

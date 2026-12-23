@@ -60,7 +60,7 @@ fn outcome(tool: &Tool, case: &Path) -> Result<String, String> {
         let file = case.join(side).join("main.kicad_sch");
         load_schematic(&file, tool, &Cancel::default()).map_err(|e| e.to_string())
     };
-    let report = compare_schematics(load("old")?, load("new")?).map_err(|e| e.to_string())?;
+    let report = compare_schematics(&load("old")?, &load("new")?).map_err(|e| e.to_string())?;
     let read_with = format!("Read with KiCad {}\n", tool.version);
     let text = report.summary();
     assert!(text.contains(&read_with), "{text}");

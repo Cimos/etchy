@@ -15,6 +15,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   reports. Needs KiCad 9 or 10 installed; set `ETCHY_KICAD_CLI` if it isn't
   found. Every list is checked by rebuilding the new circuit from it.
 - KiCad 10 design variants are compared by name.
+- The desktop viewer shows the same schematic comparison as a list with search,
+  folding, and a net's pins on both sides. It reloads when any sheet changes.
+  Settings has a field for the `kicad-cli` to use.
 - The viewer opens as a small window that asks for the old and new revision:
   drop them, browse, pick a pack next to the one already loaded, or reopen a
   recent pair. Compare then opens the full viewer in the same window (#389).

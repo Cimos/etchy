@@ -173,6 +173,50 @@ pub(crate) fn nearest_names(
     out
 }
 
+/// Other revisions of a schematic. A project keeps its folder, so these are first
+/// the files with the same name in the folders beside this one, then other
+/// projects in the same folder. Sub-sheets are never offered: a schematic counts
+/// only with its project file beside it.
+#[cfg(not(target_arch = "wasm32"))]
+fn schematic_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::path::PathBuf> {
+    let folders = |path: &std::path::Path| -> Option<(std::path::PathBuf, String)> {
+        let name = path.file_name()?.to_str()?.to_string();
+        Some((path.parent()?.to_path_buf(), name))
+    };
+    let Ok(loaded) = std::path::absolute(loaded) else {
+        return Vec::new();
+    };
+    let Some((folder, file)) = folders(&loaded) else {
+        return Vec::new();
+    };
+    let names = |dir: &std::path::Path, want: &dyn Fn(&std::path::Path) -> bool| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().take(SCAN_MAX);
+        let paths = entries.filter_map(|e| Some(e.ok()?.path()));
+        paths
+            .filter(|p| want(p))
+            .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
+            .filter(|n| !n.starts_with('.'))
+            .collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    if let Some((above, folder_name)) = folders(&folder) {
+        let found = names(&above, &|p| p.join(&file).is_file());
+        let near = nearest_names(&folder_name, found, for_side, SIBLINGS_MAX);
+        out.extend(near.into_iter().map(|n| above.join(n).join(&file)));
+    }
+    let own = loaded.extension();
+    let project = |p: &std::path::Path| {
+        p.extension() == own
+            && p.with_extension("") != loaded.with_extension("")
+            && p.with_extension("kicad_pro").is_file()
+            && p.with_extension("kicad_sch").is_file()
+    };
+    let near = nearest_names(&file, names(&folder, &project), for_side, SIBLINGS_MAX);
+    out.extend(near.into_iter().map(|n| folder.join(n)));
+    out.truncate(SIBLINGS_MAX);
+    out
+}
+
 /// Packs of the same sort (folder, zip or PDF) next to `loaded` on disk, for
 /// the `for_side` slot. A folder counts only if it holds a file named like a
 /// fab layer. Reads the disk, so it runs on the loading thread.
@@ -181,6 +225,9 @@ pub(crate) fn find_siblings(
     loaded: &std::path::Path,
     for_side: RevSide,
 ) -> Vec<std::path::PathBuf> {
+    if etchy_convert::is_schematic(loaded) {
+        return schematic_siblings(loaded, for_side);
+    }
     let (Some(parent), Some(name)) = (loaded.parent(), loaded.file_name().and_then(|n| n.to_str()))
     else {
         return Vec::new();
@@ -294,7 +341,7 @@ impl ViewApp {
     /// No comparison or single set on screen: the picker shows, and loads fill
     /// its slots without being diffed.
     pub(crate) fn picking(&self) -> bool {
-        self.diff.layers.is_empty() && self.pdf.is_none()
+        self.diff.layers.is_empty() && self.pdf.is_none() && !self.circuit_shown()
     }
 
     pub(crate) fn side(&self, side: RevSide) -> &Option<LoadedSource> {
@@ -336,6 +383,12 @@ impl ViewApp {
                         n => format!("{n} layers"),
                     },
                     LoadedSource::Pdf(_) => "schematic PDF".to_string(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    LoadedSource::Schematic(s) => {
+                        let circuit = &s.schematic.circuit;
+                        let (parts, nets) = (circuit.parts().len(), circuit.nets().len());
+                        format!("schematic, {parts} parts, {nets} nets")
+                    }
                 },
             },
         }
@@ -415,7 +468,7 @@ impl ViewApp {
             });
         });
         ui.add_space(4.0);
-        ui.label("Pick two revisions of a board to compare.");
+        ui.label("Pick two revisions of a board or schematic to compare.");
         ui.add_space(8.0);
 
         const GAP: f32 = 44.0;
@@ -592,7 +645,10 @@ impl ViewApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("or").weak());
             for path in found {
-                let name = path_label(path);
+                let name = match etchy_convert::is_schematic(path) {
+                    true => input_label(path),
+                    false => path_label(path),
+                };
                 if ui
                     .add_enabled(
                         !self.showing(),
@@ -776,7 +832,7 @@ impl ViewApp {
 /// "old  ->  new" for a recent pair, named the way the viewer names them.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn recent_label(pair: &RecentPair) -> String {
-    let name = |p: &str| short_name(&derive_label(std::path::Path::new(p)), 34);
+    let name = |p: &str| short_name(&input_label(std::path::Path::new(p)), 34);
     format!("{}  ->  {}", name(&pair.old), name(&pair.new))
 }
 
@@ -801,17 +857,21 @@ enum PickerAction {
 
 /// What the file dialog accepts, in its title and on the Browse button.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const BROWSE_HINT: &str = "pick a .zip, a PDF, or any file in the Gerber folder";
+pub(crate) const BROWSE_HINT: &str =
+    "pick a .zip, a PDF, a KiCad schematic, or any file in the Gerber folder";
 #[cfg(target_arch = "wasm32")]
 pub(crate) const BROWSE_HINT: &str = "pick a .zip, a PDF, or all the layer files";
 
-/// What a file picked in the dialog opens: a `.zip` or `.pdf` itself, anything
-/// else the folder it is in.
+/// What a file picked in the dialog opens: a `.zip`, `.pdf` or design file
+/// itself, anything else the folder it is in.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn picked_input(file: &std::path::Path) -> std::path::PathBuf {
     let whole = file
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("pdf"));
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("pdf"))
+        || etchy_convert::is_schematic(file)
+        // Opened itself, it says why it can't be opened yet.
+        || etchy_convert::not_supported_yet(file).is_some();
     match file.parent() {
         Some(dir) if !whole => dir.to_path_buf(),
         _ => file.to_path_buf(),
@@ -824,13 +884,56 @@ pub(crate) fn picker_drop_hint(web: bool) -> &'static str {
     if web {
         "Drop a .zip, a PDF or layer files. Drop two zips to fill both sides."
     } else {
-        "Drop a folder, a .zip or a PDF. Drop two folders or zips to fill both sides."
+        "Drop a folder, a .zip, a PDF or a KiCad schematic. Drop two to fill both sides."
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn picked_schematic_opens_itself() {
+        for name in ["main.kicad_sch", "main.KICAD_PRO", "a.SchDoc", "a.PrjPcb"] {
+            let path = std::path::Path::new("/b/revA").join(name);
+            assert_eq!(picked_input(&path), path);
+        }
+        let label = |p: &str| input_label(std::path::Path::new(p));
+        assert_eq!(label("/b/revA/main.kicad_sch"), "revA/main.kicad_sch");
+        assert_eq!(label("/b/revA"), "revA");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn siblings_offer_schematics_only() {
+        let root = std::env::temp_dir().join(format!("etchy-sch-near-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in [
+            "rev1/main.kicad_sch",
+            "rev1/main.kicad_pro",
+            "rev1/psu.kicad_sch",
+            "rev1/other.kicad_sch",
+            "rev1/other.kicad_pro",
+            "rev1/top.gtl",
+            "rev2/main.kicad_sch",
+            "rev10/main.kicad_sch",
+            "gerbers/top.gtl",
+            "rev3/psu.kicad_sch",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let found = find_siblings(&root.join("rev1/main.kicad_sch"), RevSide::New);
+        let expected = [
+            "rev2/main.kicad_sch",
+            "rev10/main.kicad_sch",
+            "rev1/other.kicad_sch",
+        ];
+        assert_eq!(found, expected.map(|p| root.join(p)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_picked_layer_opens_its_folder_but_a_zip_or_pdf_opens_itself() {

@@ -63,6 +63,11 @@ rfd = { version = "0.17.2", features = ["file-handle-inner"] }
 # keeps it lean, and the pure-Rust png decoder works on wasm too.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
+# Schematics (0.5.0) need the user's KiCad, so they are native only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+etchy-circuit = { path = "../etchy-circuit" }
+etchy-convert = { path = "../etchy-convert" }
+
 # Embeds the app icon into etchy-gui.exe so Windows shows it on the taskbar,
 # Start menu and in Explorer (#390). MIT.
 [target.'cfg(windows)'.build-dependencies]

@@ -3,37 +3,21 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use etchy_convert::{compare_schematics, find_kicad, load_schematic, Cancel, FindOptions};
+use etchy_convert::{
+    compare_schematics, find_kicad, load_schematic, not_supported_yet, Cancel, FindOptions,
+};
+
+pub(crate) use etchy_convert::is_schematic;
 
 use crate::{both, write_stdout, Cli, Exit, Format};
-
-fn has_extension(path: &Path, extensions: &[&str]) -> bool {
-    let extension = path.extension().unwrap_or_default();
-    extensions.iter().any(|e| extension.eq_ignore_ascii_case(e))
-}
-
-pub(crate) fn is_schematic(path: &Path) -> bool {
-    has_extension(path, &["kicad_sch", "kicad_pro"])
-}
 
 /// Refuses design files that a later version will open. Without this they would
 /// be called "not a directory".
 pub(crate) fn refuse_unreadable(path: &Path) -> Result<()> {
-    let what = if has_extension(path, &["schdoc", "prjpcb", "pcbdoc"]) {
-        "Altium files"
-    } else if has_extension(path, &["kicad_pcb"]) {
-        "KiCad boards"
-    } else {
-        return Ok(());
-    };
-    if path.is_dir() {
-        return Ok(());
+    match not_supported_yet(path) {
+        Some(why) if !path.is_dir() => anyhow::bail!(why),
+        _ => Ok(()),
     }
-    anyhow::bail!(
-        "this version can't open {what} yet: {}. Export Gerbers, or a PDF of the schematic, \
-         and compare those",
-        path.display()
-    )
 }
 
 /// Compares and prints. Returns whether the circuits differ.
@@ -73,7 +57,7 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
     let (old, new) = both(|| load(&cli.old), || load(&cli.new));
     let old = old.with_context(|| format!("loading old revision {}", cli.old.display()))?;
     let new = new.with_context(|| format!("loading new revision {}", cli.new.display()))?;
-    let report = compare_schematics(old, new)?;
+    let report = compare_schematics(&old, &new)?;
 
     if let Some(path) = &cli.html {
         std::fs::write(path, report.html())

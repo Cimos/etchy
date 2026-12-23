@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::nets::{sheet_paths_changed, NetChange, NetChanges, NetKind};
+use crate::nets::{sheet_paths_changed, NetChange, NetChanges, NetKind, SheetRename};
 use crate::parts::same_value;
 use crate::variants::VariantChange;
 use crate::warnings::{grouped, Warning};
@@ -173,14 +173,16 @@ impl CircuitReport {
         serde_json::to_string_pretty(self).expect("the report has only text keys")
     }
 
-    fn sections(&self) -> [Section; 5] {
+    /// The rows behind every readable format, for a viewer that draws its own.
+    pub fn sections(&self) -> [Section; 5] {
         let facts = Facts::new(self);
         let net_rows: Vec<Row> = self
             .nets
             .changes
             .iter()
-            .filter(|c| !matches!(c.kind, NetKind::Renamed | NetKind::AutoRenamed))
-            .map(|c| facts.net_row(c))
+            .enumerate()
+            .filter(|(_, c)| !matches!(c.kind, NetKind::Renamed | NetKind::AutoRenamed))
+            .map(|(i, c)| facts.net_row(c).with(RowDetail::Net(i)))
             .collect();
         let (renames, rename_rows) = self.renames();
         let part_rows = facts.part_rows(&self.parts);
@@ -196,11 +198,26 @@ impl CircuitReport {
             })
             .collect();
         [
-            Section::new("Nets", net_rows.len(), net_rows),
-            Section::new("Renamed nets", renames, rename_rows),
-            Section::new("Parts", part_rows.len(), part_rows),
-            Section::new("Variants", variant_rows.len(), variant_rows),
-            Section::new("Renumbered parts", renumbered.len(), renumbered),
+            Section::new(SectionKind::Nets, "Nets", net_rows.len(), net_rows),
+            Section::new(
+                SectionKind::RenamedNets,
+                "Renamed nets",
+                renames,
+                rename_rows,
+            ),
+            Section::new(SectionKind::Parts, "Parts", part_rows.len(), part_rows),
+            Section::new(
+                SectionKind::Variants,
+                "Variants",
+                variant_rows.len(),
+                variant_rows,
+            ),
+            Section::new(
+                SectionKind::RenumberedParts,
+                "Renumbered parts",
+                renumbered.len(),
+                renumbered,
+            ),
         ]
     }
 
@@ -210,34 +227,48 @@ impl CircuitReport {
         let sheets = &self.nets.sheet_renames;
         let mut rows: Vec<Row> = sheets
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let text = format!(
                     "now {} in the names of {}",
                     clean(&s.new),
                     count(s.nets, "net")
                 );
-                Row::new('=', &s.old, vec![text])
+                Row::new('=', &s.old, vec![text]).with(RowDetail::SheetRename(i))
             })
             .collect();
         let mut total = 0;
-        for change in &self.nets.changes {
+        for (i, change) in self.nets.changes.iter().enumerate() {
             let (NetKind::Renamed, Some(old), Some(new)) = (change.kind, &change.old, &change.new)
             else {
                 continue;
             };
             total += 1;
-            let by_sheet = sheet_paths_changed(old, new)
-                .is_some_and(|(o, n)| sheets.iter().any(|s| s.old == o && s.new == n));
-            if !by_sheet {
-                rows.push(Row::new('=', old, vec![format!("now {}", clean(new))]));
+            if !sheets.iter().any(|s| is_part_of(s, old, new)) {
+                let row = Row::new('=', old, vec![format!("now {}", clean(new))]);
+                rows.push(row.with(RowDetail::Net(i)));
             }
         }
         (total, rows)
     }
 
+    /// The old and new names of the nets that one sheet rename stands for.
+    pub fn renamed_by_sheet(&self, sheet: usize) -> Vec<(String, String)> {
+        let Some(sheet) = self.nets.sheet_renames.get(sheet) else {
+            return vec![];
+        };
+        let renamed = self.nets.changes.iter();
+        renamed
+            .filter(|c| c.kind == NetKind::Renamed)
+            .filter_map(|c| Some((c.old.as_ref()?, c.new.as_ref()?)))
+            .filter(|(old, new)| is_part_of(sheet, old, new))
+            .map(|(old, new)| (clean(old), clean(new)))
+            .collect()
+    }
+
     /// The lines after the lists: totals, what was read, and anything the reader
     /// should know about how.
-    fn closing(&self, sections: &[Section; 5]) -> Vec<String> {
+    pub fn closing(&self, sections: &[Section; 5]) -> Vec<String> {
         let [nets, renames, parts, variants, renumbered] = sections;
         let mut lines = Vec::new();
         if self.any_changes {
@@ -305,6 +336,10 @@ impl CircuitReport {
     }
 }
 
+fn is_part_of(sheet: &SheetRename, old: &str, new: &str) -> bool {
+    sheet_paths_changed(old, new).is_some_and(|(o, n)| sheet.old == o && sheet.new == n)
+}
+
 /// A row for each part a variant changed on, and for each new or removed variant.
 fn variant_rows(changes: &[VariantChange]) -> Vec<Row> {
     let base = |text: &Option<String>| match text {
@@ -343,29 +378,60 @@ fn variant_rows(changes: &[VariantChange]) -> Vec<Row> {
     rows
 }
 
-struct Section {
-    title: &'static str,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionKind {
+    Nets,
+    RenamedNets,
+    Parts,
+    Variants,
+    RenumberedParts,
+}
+
+/// The changes of one kind.
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub kind: SectionKind,
+    pub title: &'static str,
     /// May be more than the number of rows, if one row stands for several nets.
-    count: usize,
-    rows: Vec<Row>,
+    pub count: usize,
+    pub rows: Vec<Row>,
 }
 
 impl Section {
-    fn new(title: &'static str, count: usize, rows: Vec<Row>) -> Self {
-        Self { title, count, rows }
+    fn new(kind: SectionKind, title: &'static str, count: usize, rows: Vec<Row>) -> Self {
+        Self {
+            kind,
+            title,
+            count,
+            rows,
+        }
     }
 }
 
 /// Shown first, in this order. Everything else goes on the second line.
 const MAIN_FIELDS: [&str; 3] = [FIELD_VALUE, FIELD_FOOTPRINT, FIELD_FITTED];
 
-/// One line of a list. All text is already cleaned, but not escaped.
-struct Row {
-    mark: char,
-    name: String,
-    main: Vec<String>,
+/// What a row can say more about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowDetail {
+    /// A place in [`NetChanges::changes`].
+    Net(usize),
+    /// A place in [`NetChanges::sheet_renames`].
+    SheetRename(usize),
+}
+
+/// One line of a list. Characters that could hide or forge text are spelled out,
+/// but nothing is escaped for HTML or Markdown.
+#[derive(Clone, Debug)]
+pub struct Row {
+    /// `!` a net changed, `=` only a name changed, `~` changed, `+` added, `-`
+    /// removed.
+    pub mark: char,
+    pub name: String,
+    pub main: Vec<String>,
     /// Less important changes, on a second line.
-    other: Vec<String>,
+    pub other: Vec<String>,
+    pub detail: Option<RowDetail>,
 }
 
 impl Row {
@@ -375,7 +441,13 @@ impl Row {
             name: clean(name),
             main,
             other: vec![],
+            detail: None,
         }
+    }
+
+    fn with(mut self, detail: RowDetail) -> Self {
+        self.detail = Some(detail);
+        self
     }
 }
 
@@ -646,7 +718,7 @@ fn shown(text: &Option<String>) -> String {
 
 /// Spells out characters that would start a new line, move the cursor, reorder
 /// the text or not show at all, so a name can't disguise a change.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'

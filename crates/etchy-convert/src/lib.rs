@@ -13,7 +13,9 @@ mod sheets;
 mod tool;
 
 pub use error::ConvertError;
-pub use kicad::{compare_schematics, load_schematic, Schematic};
+pub use kicad::{
+    compare_schematics, design_files, is_schematic, load_schematic, not_supported_yet, Schematic,
+};
 pub use netlist::{read_kicad_netlist, Netlist};
 pub use sheets::{read_sheets, schematic_root, SheetTree};
 pub use tool::{find_kicad, run, Cancel, FindOptions, Output, Tool};

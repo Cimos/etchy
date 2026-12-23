@@ -128,19 +128,54 @@ pub fn load_schematic(
     }
     warnings.extend(netlist.warnings.iter().chain(&tree.warnings).cloned());
 
-    let mut files = tree.files.clone();
-    files.extend(Some(root.with_extension("kicad_pro")).filter(|p| p.is_file()));
     Ok(Schematic {
         circuit: with_file_variants(netlist.circuit, &tree)?,
         label: shown.to_string(),
         read_with: format!("{} {}", tool.name, tool.version),
-        files,
+        files: with_project(&root, tree.files.clone()),
         warnings,
     })
 }
 
+/// A schematic's files with its project file, if there is one.
+fn with_project(root: &Path, mut files: Vec<PathBuf>) -> Vec<PathBuf> {
+    files.extend(Some(root.with_extension("kicad_pro")).filter(|p| p.is_file()));
+    files
+}
+
+/// Every file that [`load_schematic`] would read, without running KiCad.
+pub fn design_files(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
+    let root = schematic_root(path)?;
+    let files = read_sheets(&root)?.files;
+    Ok(with_project(&root, files))
+}
+
+/// Whether a path is named like a schematic that etchy can open.
+pub fn is_schematic(path: &Path) -> bool {
+    has_extension(path, "kicad_sch") || has_extension(path, "kicad_pro")
+}
+
+/// What to say about a design file that etchy can't open yet.
+pub fn not_supported_yet(path: &Path) -> Option<String> {
+    let what = if ["schdoc", "prjpcb", "pcbdoc"]
+        .iter()
+        .any(|e| has_extension(path, e))
+    {
+        "Altium files"
+    } else if has_extension(path, "kicad_pcb") {
+        "KiCad boards"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "this version can't open {what} yet: {}. Export Gerbers, or a PDF of the schematic, \
+         and compare those",
+        path.display()
+    ))
+}
+
 /// Compares two schematics that were read with the same tool.
-pub fn compare_schematics(old: Schematic, new: Schematic) -> Result<CircuitReport, ConvertError> {
+pub fn compare_schematics(old: &Schematic, new: &Schematic) -> Result<CircuitReport, ConvertError> {
     if old.read_with != new.read_with {
         return bad(format!(
             "the old schematic was read with {} and the new one with {}; \
@@ -149,12 +184,12 @@ pub fn compare_schematics(old: Schematic, new: Schematic) -> Result<CircuitRepor
         ));
     }
     let comparison = compare(&old.circuit, &new.circuit)?;
-    let side = |s: Schematic| SideInfo {
+    let side = |s: &Schematic| SideInfo {
         parts: s.circuit.parts().len(),
         nets: s.circuit.nets().len(),
         variants: s.circuit.variants().len(),
-        label: s.label,
-        warnings: s.warnings,
+        label: s.label.clone(),
+        warnings: s.warnings.clone(),
     };
     let read_with = old.read_with.clone();
     Ok(CircuitReport::new(

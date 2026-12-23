@@ -282,3 +282,32 @@ defaults display as e.g. "Q (preset)" until explicitly rebound.
   clicks miss widgets while drags work).
 - The web demo embeds the Mad_RP2040 demo pair and serves the feedback widget
   (Ctrl+Enter send, Ctrl+V screenshot paste — PROC-4).
+
+## Schematics (native, 0.5.0)
+
+Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad and
+shown as a list of circuit changes in place of the canvas.
+
+- **Order:** nets, renamed nets, parts, variants, renumbered parts, then the
+  totals, what was read, KiCad's version and any warnings. The rows are the
+  command line's, so both always say the same.
+- **Folding and search:** each heading has its count and folds its rows. The
+  search matches part numbers, nets and values, and a heading then says how many
+  rows it shows ("1 of 5 rows"). Nothing is hidden without a sign. Ctrl+F goes to
+  the search box.
+- **A net's pins:** clicking a net opens all its pins, old beside new, with `-`
+  for lost and `+` for gained as well as the colour. A sheet rename opens the nets
+  it stands for.
+- **Hidden:** the mode picker, Fit, Layers, Measure, Export, the canvas settings
+  and every canvas hotkey.
+- **Opening:** Browse, drops, recent pairs and Swap work as for boards. Two
+  schematics dropped together are ordered by folder and name. The neighbours
+  offered are the same file in the folders beside this one, then other projects in
+  the same folder, never a sub-sheet. One schematic alone asks for a second.
+- **KiCad:** Settings has the full path of `kicad-cli`; empty means etchy looks for
+  it. A program inside either design's folder is refused. Cancel stops KiCad.
+- **Reload:** every sheet and the project file are watched. KiCad runs in the
+  background, and the search, folds and open net are kept. If it fails, the old
+  list stays with the error above it.
+- **Web:** a dropped schematic says that it needs the desktop viewer or the
+  command line.
