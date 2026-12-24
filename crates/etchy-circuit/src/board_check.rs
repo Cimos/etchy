@@ -52,11 +52,15 @@ type Nets<'a> = BTreeSet<&'a str>;
 
 /// Compares the pins that both have. In `board` a pin has the nets of all pads with its
 /// number, or none. Parts in `board_only` are not missing on the schematic.
-pub fn check_board(
+///
+/// `count` gets the number of steps before they are done, and an error from it ends the
+/// check. A file can have pins on very many nets on both sides.
+pub fn check_board<E>(
     schematic: &Circuit,
     board: &BTreeMap<Pin, BTreeSet<String>>,
     board_only: &BTreeSet<String>,
-) -> BoardCheck {
+    count: impl Fn(usize) -> Result<(), E>,
+) -> Result<BoardCheck, E> {
     let mut on_schematic: BTreeMap<&Pin, Nets<'_>> = BTreeMap::new();
     for net in schematic.nets().values() {
         for pin in &net.pins {
@@ -68,6 +72,9 @@ pub fn check_board(
     };
     let board_parts: BTreeSet<&str> = board.keys().map(|pin| pin.part.as_str()).collect();
 
+    let on_nets = schematic.nets().values().map(|net| net.pins.len());
+    let on_board_nets = board.values().map(|nets| nets.len() + 1);
+    count(on_nets.chain(on_board_nets).sum())?;
     let mut check = BoardCheck::default();
     let mut both: BTreeMap<Pin, (Nets<'_>, Nets<'_>)> = BTreeMap::new();
     for part in schematic.parts().values() {
@@ -105,7 +112,7 @@ pub fn check_board(
 
     let mut apart: BTreeSet<&Pin> = BTreeSet::new();
     let by_schematic = both.iter().map(|(pin, (own, other))| (pin, own, other));
-    for (net, groups) in nets_with_groups(by_schematic) {
+    for (net, groups) in nets_with_groups(by_schematic, &count)? {
         let board_nets = names(&groups);
         check.split.push(Mismatch {
             schematic_nets: vec![net.into()],
@@ -114,7 +121,7 @@ pub fn check_board(
         });
     }
     let by_board = both.iter().map(|(pin, (own, other))| (pin, other, own));
-    for (net, groups) in nets_with_groups(by_board) {
+    for (net, groups) in nets_with_groups(by_board, &count)? {
         let schematic_nets = names(&groups);
         check.joined.push(Mismatch {
             schematic_nets,
@@ -124,7 +131,7 @@ pub fn check_board(
     }
     check.pins_apart = apart.len();
     check.pins_checked = both.len();
-    check
+    Ok(check)
 }
 
 /// Pins that are together, with the nets that they are on.
@@ -133,43 +140,21 @@ type Group<'a> = (Nets<'a>, Vec<&'a Pin>);
 /// Each net of one side whose pins are not all together on the other side, with the groups
 /// that they are in there. A pin on no net is by itself, and one on several nets holds
 /// those together.
-fn nets_with_groups<'a>(
+fn nets_with_groups<'a, E>(
     pins: impl Iterator<Item = (&'a Pin, &'a Nets<'a>, &'a Nets<'a>)>,
-) -> BTreeMap<&'a str, Vec<Group<'a>>> {
+    count: &impl Fn(usize) -> Result<(), E>,
+) -> Result<BTreeMap<&'a str, Vec<Group<'a>>>, E> {
     let mut nets: BTreeMap<&str, Vec<(&Pin, &Nets<'a>)>> = BTreeMap::new();
     for (pin, own, other) in pins {
+        // Each net of the one side is looked at with each of the other.
+        count(own.len().saturating_mul(other.len() + 1))?;
         for net in own {
             nets.entry(net).or_default().push((pin, other));
         }
     }
     let mut out = BTreeMap::new();
     for (net, pins) in nets {
-        let mut groups: Vec<Group<'_>> = Vec::new();
-        // The group that each net of the other side is in.
-        let mut group_of: BTreeMap<&str, usize> = BTreeMap::new();
-        for (pin, others) in pins {
-            let known: BTreeSet<usize> = others
-                .iter()
-                .filter_map(|n| group_of.get(n))
-                .copied()
-                .collect();
-            let mut known = known.into_iter();
-            let at = known.next().unwrap_or(groups.len());
-            if at == groups.len() {
-                groups.push(Group::default());
-            }
-            groups[at].0.extend(others);
-            groups[at].1.push(pin);
-            for joined in known {
-                let (nets, pins) = std::mem::take(&mut groups[joined]);
-                groups[at].0.extend(nets);
-                groups[at].1.extend(pins);
-            }
-            for net in &groups[at].0 {
-                group_of.insert(net, at);
-            }
-        }
-        groups.retain(|(_, pins)| !pins.is_empty());
+        let mut groups = groups_of(&pins);
         if groups.len() > 1 {
             for (_, pins) in &mut groups {
                 pins.sort();
@@ -178,7 +163,61 @@ fn nets_with_groups<'a>(
             out.insert(net, groups);
         }
     }
-    out
+    Ok(out)
+}
+
+/// The pins that are together through the nets of the other side.
+fn groups_of<'a>(pins: &[(&'a Pin, &'a Nets<'a>)]) -> Vec<Group<'a>> {
+    // The nets that a pin holds together, each with the one above it.
+    let mut numbers: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut above: Vec<usize> = Vec::new();
+    let mut sizes: Vec<usize> = Vec::new();
+    fn top(above: &mut [usize], mut at: usize) -> usize {
+        while above[at] != at {
+            above[at] = above[above[at]];
+            at = above[at];
+        }
+        at
+    }
+    for (_, nets) in pins {
+        let mut first = None;
+        for net in *nets {
+            let number = *numbers.entry(net).or_insert(above.len());
+            if number == above.len() {
+                above.push(number);
+                sizes.push(1);
+            }
+            let own = top(&mut above, number);
+            let Some(other) = first.replace(own).filter(|other| *other != own) else {
+                continue;
+            };
+            // The smaller one goes below the larger one.
+            let (small, large) = match sizes[own] < sizes[other] {
+                true => (own, other),
+                false => (other, own),
+            };
+            above[small] = large;
+            sizes[large] += sizes[small];
+            first = Some(large);
+        }
+    }
+    let mut groups: BTreeMap<usize, Group<'a>> = BTreeMap::new();
+    let mut alone: Vec<Group<'a>> = Vec::new();
+    for (pin, nets) in pins {
+        match nets.first() {
+            None => alone.push((Nets::new(), vec![pin])),
+            Some(net) => {
+                let at = top(&mut above, numbers[net]);
+                groups.entry(at).or_default().1.push(pin);
+            }
+        }
+    }
+    for (net, number) in numbers {
+        let at = top(&mut above, number);
+        groups.entry(at).or_default().0.insert(net);
+    }
+    alone.extend(groups.into_values());
+    alone
 }
 
 fn names(groups: &[Group<'_>]) -> Vec<String> {
@@ -241,6 +280,16 @@ mod tests {
         ("B", "R2.1 U1.3"),
         ("-", "U1.4"),
     ];
+
+    /// Without a limit.
+    fn check_board(
+        schematic: &Circuit,
+        board: &BTreeMap<Pin, BTreeSet<String>>,
+        board_only: &BTreeSet<String>,
+    ) -> BoardCheck {
+        let checked = super::check_board(schematic, board, board_only, |_| Ok::<_, ()>(()));
+        checked.unwrap()
+    }
 
     fn check(nets: &[(&str, &str)]) -> BoardCheck {
         check_board(&small(), &board(nets), &BTreeSet::new())
@@ -350,6 +399,38 @@ mod tests {
         let schematic = Circuit::new(parts, nets_of).unwrap();
         let got = check_board(&schematic, &board(&nets), &only);
         assert_eq!((got.parts_missing.len(), got.pins_not_checked), (0, 1));
+    }
+
+    /// Each pin holds the nets of the one before and its own, and many nets have many pins.
+    #[test]
+    fn a_long_chain_takes_few_steps_and_a_limit_ends_it() {
+        let most = 30_000;
+        let parts = vec![part("U1", "a", "", most)];
+        let all: String = (1..=most).map(|n| format!("U1.{n} ")).collect();
+        let schematic = circuit(parts, &[("A", &all)]);
+        let nets = |n: usize| [format!("N{n}"), format!("N{}", n + 1)].into();
+        let board: BTreeMap<Pin, BTreeSet<String>> = (1..=most)
+            .map(|n| (Pin::new("U1", n.to_string()), nets(n)))
+            .collect();
+        let steps = std::cell::Cell::new(0);
+        let limit = |most: usize| {
+            steps.set(0);
+            let steps = &steps;
+            move |more: usize| {
+                steps.set(steps.get() + more);
+                if steps.get() > most {
+                    Err("limit")
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        let only = BTreeSet::new();
+        let checked = super::check_board(&schematic, &board, &only, limit(usize::MAX)).unwrap();
+        assert!(checked.agrees() && checked.pins_checked == most);
+        assert!(steps.get() < 12 * most, "{}", steps.get());
+        let ended = super::check_board(&schematic, &board, &only, limit(1000));
+        assert_eq!(ended, Err("limit"));
     }
 
     #[test]

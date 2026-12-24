@@ -29,6 +29,8 @@ const MAX_STORED: u64 = 100_000_000;
 /// The footprints of a `.kicad_pcb` together, and what is kept of their pads.
 const MAX_FOOTPRINTS: usize = 100_000_000;
 const MAX_KEPT: u64 = 200_000_000;
+/// The steps to compare one board. A real one needs a few for each pin.
+const MAX_STEPS: u64 = 200_000_000;
 /// The number of a part or pad, or the name of a net. Real ones are far shorter.
 const MAX_NAME: usize = 1024;
 /// The boards of one project.
@@ -606,7 +608,7 @@ pub(crate) fn beside_kicad(root: &Path, circuit: &Circuit, cancel: &Cancel) -> B
         return no_board("there is no board of the same name beside the schematic");
     };
     match kicad_board_nets(&board, cancel) {
-        Ok(nets) => compared(root, vec![nets], circuit).remove(0),
+        Ok(nets) => compared(root, vec![nets], circuit, cancel).remove(0),
         Err(e) => BoardResult::NotChecked {
             board: Some(way_to(root, &board)),
             why: e.to_string(),
@@ -672,13 +674,21 @@ pub(crate) fn listed_in_altium(
     if good.is_empty() {
         return Ok(results);
     }
-    let mut out = compared(root, good, circuit);
+    let mut out = compared(root, good, circuit, cancel);
     out.extend(results);
-    Ok(out)
+    match cancel.is_cancelled() {
+        true => Err(ConvertError::Cancelled),
+        false => Ok(out),
+    }
 }
 
 /// Compares boards of one design. A part that is on one of them is not missing on another.
-fn compared(root: &Path, boards: Vec<BoardNets>, circuit: &Circuit) -> Vec<BoardResult> {
+fn compared(
+    root: &Path,
+    boards: Vec<BoardNets>,
+    circuit: &Circuit,
+    cancel: &Cancel,
+) -> Vec<BoardResult> {
     let parts = |board: &BoardNets| -> BTreeSet<String> {
         board.parts().into_iter().map(String::from).collect()
     };
@@ -689,7 +699,17 @@ fn compared(root: &Path, boards: Vec<BoardNets>, circuit: &Circuit) -> Vec<Board
         for pin in board.unconnected {
             pins.entry(pin).or_default();
         }
-        let mut check = check_board(circuit, &pins, &board.board_only);
+        let work = Work::with(cancel, MAX_STEPS, 0);
+        let count = |steps: usize| work.steps(&[steps]);
+        let mut check = match check_board(circuit, &pins, &board.board_only, count) {
+            Ok(check) => check,
+            Err(e) => {
+                return BoardResult::NotChecked {
+                    board: Some(way),
+                    why: e.to_string(),
+                }
+            }
+        };
         let elsewhere = |part: &String| {
             let mut others = all.iter().enumerate().filter(|(other, _)| *other != n);
             others.any(|(_, parts)| parts.contains(part))

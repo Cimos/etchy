@@ -644,7 +644,9 @@ mod tests {
             let mut s = schematic(&[("R1", "1k", 2)], &[("A", "R1.1 R1.2")]);
             let net = |n: u8| [format!("N{}", if apart { n } else { 0 })].into();
             let pins = [1, 2].map(|n| (Pin::new("R1", n.to_string()), net(n)));
-            let check = check_board(&s.circuit, &pins.into(), &Default::default());
+            let no_limit = |_| Ok::<_, ()>(());
+            let check =
+                check_board(&s.circuit, &pins.into(), &Default::default(), no_limit).unwrap();
             Arc::get_mut(&mut s).unwrap().boards = vec![BoardResult::Checked {
                 board: "main.kicad_pcb".into(),
                 check,
