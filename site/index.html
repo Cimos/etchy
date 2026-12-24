@@ -13,7 +13,7 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://cimos.github.io/etchy/">
 <meta property="og:title" content="etchy — PCB visual &amp; geometric diff">
-<meta property="og:description" content="Point etchy at two revisions of a board's fab output. It shows — and measures — exactly what changed.">
+<meta property="og:description" content="Point etchy at two revisions of a board's fab output, or of a KiCad or Altium design. It shows — and measures — exactly what changed.">
 <meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
@@ -151,7 +151,7 @@
     <div>
       <div class="wordmark" role="img" aria-label="etchy"><svg class="wm-e" viewBox="22 24 54 72" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="cw" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cw)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g></svg><span class="copper">tchy</span></div>
       <h1>PCB visual &amp; geometric diff.</h1>
-      <p class="lede">Point etchy at two revisions of a board's fab output. It shows — and measures — exactly what changed. Fast, open source, written in Rust.</p>
+      <p class="lede">Point etchy at two revisions of a board's fab output, or of a KiCad or Altium design. It shows — and measures — exactly what changed. Fast, open source, written in Rust.</p>
       <div class="cta">
         <a class="btn btn-primary" href="https://github.com/Cimos/etchy" target="_blank" rel="noopener">View on GitHub</a>
         <a class="btn btn-ghost" href="docs.html">Read the docs</a>
@@ -273,7 +273,7 @@
   <section id="get">
     <span class="label">Get it</span>
     <h2 style="font-size:28px;margin:10px 0 6px">Run it locally, gate it in CI.</h2>
-    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.4.0" style="color:var(--copper-1);font-weight:700">Download v0.4.0</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
+    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.5.0" style="color:var(--copper-1);font-weight:700">Download v0.5.0</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
     <div class="getgrid">
       <div class="getcard">
         <div class="label" style="margin-bottom:10px">Install &amp; run</div>
@@ -281,9 +281,10 @@
 brew install --cask cimos/etchy/etchy
 
 <span class="out"># Container</span>
-docker pull ghcr.io/cimos/etchy:v0.4.0
+docker pull ghcr.io/cimos/etchy:v0.5.0
 
 etchy old/ new/                    <span class="out"># per-layer summary</span>
+etchy old.kicad_sch new.kicad_sch  <span class="out"># parts, values and nets</span>
 etchy old/ new/ --format json      <span class="out"># machine-readable, for CI</span>
 etchy old/ new/ --html diff.html   <span class="out"># one self-contained report</span></pre>
       </div>
@@ -293,7 +294,7 @@ etchy old/ new/ --html diff.html   <span class="out"># one self-contained report
 - name: PCB diff
   run: etchy old/ new/ --gate-layers copper --fail-on-area 0.5</pre>
         <p style="color:var(--muted);font-size:13px;margin:12px 0 10px">Or add the Action — five lines, and every pull request that touches Gerbers gets a sticky layer-by-layer diff comment:</p>
-        <pre class="code">- uses: Cimos/etchy@v0.4.0
+        <pre class="code">- uses: Cimos/etchy@v0.5.0
   with:
     old: fab/rev-a
     new: fab/rev-b
@@ -305,12 +306,12 @@ etchy old/ new/ --html diff.html   <span class="out"># one self-contained report
   <section id="roadmap">
     <span class="label">Release status &amp; roadmap</span>
     <div class="roadmap-head">
-      <h2>v0.4.0 is available.</h2>
-      <span class="sub">Released 24 December 2026.</span>
+      <h2>v0.5.0 is available.</h2>
+      <span class="sub">Released 25 December 2026.</span>
     </div>
     <div class="road">
-      <div class="item"><h3>What's new in 0.4.0</h3><p>etchy opens as a small window: drop in the old and new revision, or reopen a recent pair. Boards load in the background and more than twice as fast on the demo board. A bad path now shows its error in the window. See the <a href="https://github.com/Cimos/etchy/blob/main/CHANGELOG.md" style="color:var(--copper-1)">changelog</a> for the full list.</p></div>
-      <div class="item"><h3>Next up: KiCad and Altium designs</h3><p>Planned for 0.5.0: compare schematics by parts, values and nets, and open KiCad boards without exporting Gerbers, using the KiCad or altium_monkey you have installed.</p></div>
+      <div class="item"><h3>What's new in 0.5.0</h3><p>Compare KiCad schematics and Altium projects by parts, values and nets, and KiCad boards without exporting Gerbers, using the KiCad or altium_monkey you have installed. etchy also says when a copper fill is out of date, or when a schematic and its board disagree. <a href="docs.html#kicad-schematics" style="color:var(--copper-1)">How to use it</a>, and the full <a href="https://github.com/Cimos/etchy/blob/main/CHANGELOG.md" style="color:var(--copper-1)">changelog</a>.</p></div>
+      <div class="item"><h3>Next up: changes on the sheet</h3><p>Planned for 0.6.0: changed parts and nets shown on the drawn schematic sheet, beside the list.</p></div>
     </div>
   </section>
   </main>
