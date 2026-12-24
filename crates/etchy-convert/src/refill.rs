@@ -107,17 +107,19 @@ pub(crate) fn compare(
         let diff = diff_layer(&read(saved)?, &read(refilled)?);
         let mut inside = 0.0;
         let mut area = |set: &PolygonSet| {
+            let whole = work.thick_area(set)?;
             let Some(teardrops) = teardrops.get(*layer) else {
-                return work.thick_area(set);
+                return Ok::<f64, String>(whole);
             };
-            let outside = diff_layer(teardrops, set).added;
-            let within = work.thick_area(&diff_layer(&outside, set).added)?;
+            // Of the whole, not of the pieces that teardrops cut it into: those can be thin.
+            let outside = work.thick_area(&diff_layer(teardrops, set).added)?;
+            let hidden = (whole - outside).max(0.0);
             // More than that is no matter of how teardrops are filled.
-            if within > IN_TEARDROPS {
-                return work.thick_area(set);
+            if hidden > IN_TEARDROPS {
+                return Ok(whole);
             }
-            inside += within;
-            work.thick_area(&outside)
+            inside += hidden;
+            Ok(outside)
         };
         let (added, removed) = (area(&diff.added)?, area(&diff.removed)?);
         let what = match (added > 0.0, removed > 0.0) {
@@ -342,6 +344,24 @@ mod tests {
             let track = with([30.0, 0.0, 31.0, 0.3], drop, "B.Cu");
             assert_eq!(track.changes, ["B.Cu: refilling removes 0.300 mm²"]);
         }
+    }
+
+    /// Strips that leave only thin pieces of what is really gone.
+    #[test]
+    fn teardrops_can_not_cut_a_difference_into_slivers() {
+        let zone = [0.0, 0.0, 20.0, 10.0];
+        let (saved, refilled) = (plot(&[zone, [30.0, 0.0, 34.0, 5.0]]), plot(&[zone]));
+        let saved = BTreeMap::from([("B.Cu", &saved[..])]);
+        let refilled = BTreeMap::from([("B.Cu", refilled)]);
+        // Of every 80 microns 40 are a strip, so no piece on either side is thick.
+        let strips: Vec<[f64; 4]> = (0..52)
+            .map(|n| 30.0 + f64::from(n) * 0.08)
+            .map(|x| [x, -1.0, x + 0.04, 6.0])
+            .collect();
+        let strips = polygonize_gerber(&plot(&strips)).unwrap();
+        let teardrops = Teardrops::from([("B.Cu".to_string(), strips)]);
+        let found = compare(&saved, &refilled, &teardrops, &Cancel::default()).unwrap();
+        assert_eq!(found.changes, ["B.Cu: refilling removes 20.0 mm²"]);
     }
 
     #[test]
