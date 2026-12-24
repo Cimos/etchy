@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use etchy_core::geom::stadium;
 use etchy_core::{diff_layer, polygonize_gerber, PolygonSet, Shape};
 use rayon::prelude::*;
 
@@ -16,10 +17,10 @@ use crate::Cancel;
 /// The slowest of KiCad's demos needs a minute and a half, because of its design rules.
 pub(crate) const REFILL_LIMIT: Duration = Duration::from_secs(300);
 
-/// Copper that differs has to be this thick, in nanometres. The same KiCad fills a board in
-/// the same way each time, but KiCad 9 and 10 differ by slivers of up to 20 microns, and
-/// teardrops that are filled like other zones by up to 24.
-const THIN: f64 = 30_000.0;
+/// Copper that differs has to be this thick somewhere, in nanometres. The same KiCad fills a
+/// board in the same way each time, but KiCad 9 and 10 differ by slivers, which are up to 40
+/// microns thick in places.
+const THIN: f64 = 50_000.0;
 
 /// What came out for one board.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,10 +65,15 @@ pub fn fill_warnings(old: &FillCheck, new: &FillCheck) -> (Vec<String>, Vec<Stri
     (stale, unchecked)
 }
 
-/// Compares each copper layer as it was saved with the same after a refill.
+/// The copper of teardrops as it was saved, by layer.
+pub(crate) type Teardrops = BTreeMap<String, PolygonSet>;
+
+/// Compares each copper layer as it was saved with the same after a refill. What differs
+/// inside of a teardrop does not count: KiCad did not draw those again.
 pub(crate) fn compare(
     saved: &BTreeMap<&str, &[u8]>,
     refilled: &BTreeMap<&str, Vec<u8>>,
+    teardrops: &Teardrops,
     cancel: &Cancel,
 ) -> Result<Vec<String>, String> {
     // KiCad says nothing if it does not fill zones, whatever the reason.
@@ -79,12 +85,19 @@ pub(crate) fn compare(
         .par_iter()
         .map(|(layer, saved)| {
             let refilled = &refilled[layer];
-            if cancel.is_cancelled() || lines(saved).eq(lines(refilled)) {
+            if cancel.is_cancelled() {
+                return Err("it was cancelled".into());
+            }
+            if lines(saved).eq(lines(refilled)) {
                 return Ok(None);
             }
             let read = |plot| polygonize_gerber(plot).map_err(|e| format!("{layer}: {e}"));
             let diff = diff_layer(&read(saved)?, &read(refilled)?);
-            let (added, removed) = (thick_area(&diff.added), thick_area(&diff.removed));
+            let area = |set: &PolygonSet| match teardrops.get(*layer) {
+                Some(teardrops) => thick_area(&diff_layer(teardrops, set).added),
+                None => thick_area(set),
+            };
+            let (added, removed) = (area(&diff.added), area(&diff.removed));
             let what = match (added > 0.0, removed > 0.0) {
                 (false, false) => return Ok(None),
                 (true, false) => format!("adds {} mm²", mm2(added)),
@@ -116,26 +129,48 @@ fn mm2(area: f64) -> String {
 
 /// The area in mm² of all parts that are thick enough.
 fn thick_area(set: &PolygonSet) -> f64 {
-    let parts = set.shapes.iter().map(area_and_thickness);
-    let thick = parts.filter(|(_, thickness)| *thickness > THIN);
-    thick.map(|(area, _)| area).sum::<f64>() / 1e12
+    set.shapes.par_iter().map(thick_part).sum::<f64>() / 1e12
 }
 
-/// In square nanometres and nanometres. A long strip is as thick as it is wide.
-fn area_and_thickness(shape: &Shape) -> (f64, f64) {
-    let (mut area, mut around) = (0.0, 0.0);
-    // The first line goes around it, and the others around its holes.
-    for (n, line) in shape.iter().enumerate() {
-        let next = line.iter().cycle().skip(1);
-        let mut twice = 0.0;
-        for (a, b) in line.iter().zip(next) {
-            let (ax, ay, bx, by) = (a.x as f64, a.y as f64, b.x as f64, b.y as f64);
-            twice += ax * by - bx * ay;
-            around += (ax - bx).hypot(ay - by);
-        }
-        area += if n == 0 { twice.abs() } else { -twice.abs() } / 2.0;
+/// The area of the parts of a shape where a disc as wide as [`THIN`] has room, in square
+/// nanometres. A long sliver that hangs on such a part does not count, nor hide it.
+fn thick_part(shape: &Shape) -> f64 {
+    let whole = PolygonSet::new(vec![shape.clone()]);
+    let radius = THIN / 2.0;
+    let [left, top, right, bottom] = whole.bbox_nm().unwrap_or_default();
+    // Most of them are too small for one disc, and need no more than this.
+    let has_room = (right - left).min(bottom - top) as f64 >= THIN;
+    let area = whole.copper_area_nm2() as f64;
+    if !has_room || area < 3.0 * radius * radius {
+        return 0.0;
     }
-    (area, 2.0 * area / around.max(1.0))
+    // No shape is thicker on average than in its thickest place.
+    let edges = || edges(&whole).map(|[ax, ay, bx, by]| (ax - bx).hypot(ay - by));
+    if 2.0 * area >= THIN * edges().sum::<f64>() {
+        return area;
+    }
+    // What is left inside of a line along the edge is where such discs have their middle.
+    let middles = diff_layer(&along_edges(&whole, radius), &whole).added;
+    if middles.is_empty() {
+        return 0.0;
+    }
+    let around = diff_layer(&middles, &along_edges(&middles, radius)).added;
+    (middles.copper_area_nm2() + around.copper_area_nm2()) as f64
+}
+
+/// The ends of each line around some shapes.
+fn edges(set: &PolygonSet) -> impl Iterator<Item = [f64; 4]> + '_ {
+    set.shapes.iter().flatten().flat_map(|line| {
+        let next = line.iter().cycle().skip(1);
+        let ends = line.iter().zip(next);
+        ends.map(|(a, b)| [a.x as f64, a.y as f64, b.x as f64, b.y as f64])
+    })
+}
+
+/// Those lines drawn with a round pen.
+fn along_edges(set: &PolygonSet, radius: f64) -> PolygonSet {
+    let drawn = edges(set).map(|[ax, ay, bx, by]| vec![stadium(ax, ay, bx, by, radius)]);
+    PolygonSet::new(drawn.collect())
 }
 
 #[cfg(test)]
@@ -163,7 +198,7 @@ mod tests {
         let saved = plot(saved);
         let saved = BTreeMap::from([("B.Cu", &saved[..])]);
         let refilled = BTreeMap::from([("B.Cu", plot(refilled))]);
-        compare(&saved, &refilled, &Cancel::default())
+        compare(&saved, &refilled, &Teardrops::new(), &Cancel::default())
     }
 
     #[test]
@@ -172,8 +207,8 @@ mod tests {
         assert_eq!(check(&[zone], &[zone]).unwrap(), [""; 0]);
         // All along one side.
         assert_eq!(check(&[zone], &[[0.0, 0.0, 20.02, 10.0]]).unwrap(), [""; 0]);
-        let more = check(&[zone], &[[0.0, 0.0, 20.07, 10.0]]).unwrap();
-        assert_eq!(more, ["B.Cu: refilling adds 0.700 mm²"]);
+        let more = check(&[zone], &[[0.0, 0.0, 20.11, 10.0]]).unwrap();
+        assert_eq!(more, ["B.Cu: refilling adds 1.1 mm²"]);
         let less = check(&[zone], &[[0.0, 0.0, 10.0, 10.0]]).unwrap();
         assert_eq!(less, ["B.Cu: refilling removes 100.0 mm²"]);
         let moved = check(&[zone], &[[1.0, 0.0, 21.0, 10.0]]).unwrap();
@@ -181,6 +216,52 @@ mod tests {
             moved,
             ["B.Cu: refilling adds 10.0 mm² and removes 10.0 mm²"]
         );
+    }
+
+    /// As when KiCad 10 refills what 9 has filled, and a real change is somewhere along it.
+    #[test]
+    fn a_long_sliver_does_not_hide_a_thick_patch() {
+        let zone = [0.0, 0.0, 1000.0, 10.0];
+        let sliver = |by: f64| [-by, -by, 1000.0 + by, 10.0 + by];
+        assert_eq!(check(&[zone], &[sliver(0.02)]).unwrap(), [""; 0]);
+        assert_eq!(check(&[sliver(0.02)], &[zone]).unwrap(), [""; 0]);
+        // 40 mm² of sliver along 2,000 mm, and 5 mm² that are really gone. All of it is one
+        // shape, on average 23 microns thick.
+        let patch = [500.0, 10.0, 502.5, 12.0];
+        let missing = check(&[sliver(0.02), patch], &[zone]).unwrap();
+        assert_eq!(missing, ["B.Cu: refilling removes 5.0 mm²"]);
+        let filled = check(&[zone], &[sliver(0.02), patch]).unwrap();
+        assert_eq!(filled, ["B.Cu: refilling adds 5.0 mm²"]);
+        // Small, but not thin.
+        let speck = [500.0, 10.0, 500.07, 10.09];
+        assert_eq!(check(&[sliver(0.02), speck], &[zone]).unwrap().len(), 1);
+        // A strip that is thick enough all along.
+        assert_eq!(check(&[sliver(0.055)], &[zone]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_differs_in_a_teardrop_does_not_count() {
+        let zone = [0.0, 0.0, 20.0, 10.0];
+        let (saved, refilled) = (plot(&[zone, [30.0, 0.0, 31.0, 1.0]]), plot(&[zone]));
+        let saved = BTreeMap::from([("B.Cu", &saved[..])]);
+        let refilled = BTreeMap::from([("B.Cu", refilled)]);
+        let drop = polygonize_gerber(&plot(&[[29.9, 0.0, 31.0, 1.0]])).unwrap();
+        let with = |layer: &str| {
+            let teardrops = Teardrops::from([(layer.to_string(), drop.clone())]);
+            compare(&saved, &refilled, &teardrops, &Cancel::default()).unwrap()
+        };
+        assert_eq!(with("B.Cu"), [""; 0]);
+        assert_eq!(with("F.Cu").len(), 1);
+    }
+
+    #[test]
+    fn a_comparison_that_was_stopped_is_no_result() {
+        let plot = plot(&[[0.0, 0.0, 1.0, 1.0]]);
+        let stopped = Cancel::default();
+        stopped.cancel();
+        let saved = BTreeMap::from([("B.Cu", &plot[..])]);
+        let refilled = BTreeMap::from([("B.Cu", plot.clone())]);
+        assert!(compare(&saved, &refilled, &Teardrops::new(), &stopped).is_err());
     }
 
     #[test]

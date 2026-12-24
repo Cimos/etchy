@@ -298,7 +298,7 @@ pub fn load_board(
     let drill = folders_for("drill", Some(&copied.board))?;
     let refill = match &copied.for_refill {
         None => None,
-        board => Some(folders_for("refill", board.as_ref())?),
+        Some((board, _)) => Some(folders_for("refill", Some(board))?),
     };
 
     let layers = plan.layers.join(",");
@@ -386,19 +386,20 @@ pub fn load_board(
             }
         }
     }
-    let fill = match (no_refill, &refill, refilled) {
-        (None, Some(at), Some(refilled)) => {
+    let fill = match (&copied.for_refill, &refill, refilled) {
+        (Some((_, teardrops)), Some(at), Some(refilled)) => {
             let copper: Vec<&str> = copper.iter().map(|l| l.as_str()).collect();
             let changes = refilled
                 .map_err(|e| e.to_string())
-                .and_then(|_| changes_of_refill(&plan, &files, &copper, at, &what, cancel));
+                .and_then(|_| plots_of_refill(&plan, &files, &copper, at, &what))
+                .and_then(|p| refill::compare(&p.saved, &p.refilled, teardrops, cancel));
             match changes {
                 Ok(changes) if changes.is_empty() => FillCheck::Fits,
                 Ok(changes) => FillCheck::Stale(format!("{} ({what})", changes.join("; "))),
                 Err(why) => FillCheck::Unchecked(why),
             }
         }
-        (check, ..) => check.unwrap_or_default(),
+        _ => no_refill.unwrap_or_default(),
     };
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
@@ -416,15 +417,21 @@ pub fn load_board(
     })
 }
 
-/// How a refill changes the plots of the copper layers. An error says why there is no answer.
-fn changes_of_refill(
+/// The plots of the copper layers, by layer.
+struct Plots<'a> {
+    saved: BTreeMap<&'a str, &'a [u8]>,
+    refilled: BTreeMap<&'a str, Vec<u8>>,
+}
+
+/// The plot of each copper layer as it was saved, and after a refill. An error says why there
+/// is no answer.
+fn plots_of_refill<'a>(
     plan: &BoardPlan,
-    files: &[(String, Vec<u8>)],
-    copper: &[&str],
+    files: &'a [(String, Vec<u8>)],
+    copper: &[&'a str],
     at: &Folders,
     what: &str,
-    cancel: &Cancel,
-) -> Result<Vec<String>, String> {
+) -> Result<Plots<'a>, String> {
     let mut written = written_files(&at.output, what).map_err(|e| e.to_string())?;
     let (mut saved, mut refilled) = (BTreeMap::new(), BTreeMap::new());
     for layer in copper {
@@ -443,7 +450,7 @@ fn changes_of_refill(
         let own = files.iter().find(|(name, _)| is_it(name));
         saved.insert(*layer, own.map_or(&[][..], |(_, bytes)| bytes));
     }
-    refill::compare(&saved, &refilled, cancel)
+    Ok(Plots { saved, refilled })
 }
 
 /// Whether a file that KiCad wrote is the plot of a layer.

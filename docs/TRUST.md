@@ -536,10 +536,10 @@ What backs it:
   with those of the saved board. If they differ, every output says so beside the result and
   first of all warnings, for each side and layer: "B.Cu: refilling adds 84.0 mm² and removes
   3.0 mm²". The exit code stays as it is, unless you give `--fail-on-stale-fill`, which exits 1.
-  - Differences up to 30 microns thick do not count. The same KiCad fills a board in exactly
-    the same way each time: that was measured on 17 of its demos and both Mad_RP2040 boards. A
-    board filled by KiCad 9 and again by 10 differs by slivers, of 20 microns at the most
-    where nothing else had changed.
+  - A difference counts if it is over 50 microns thick somewhere. The same KiCad fills a board
+    in exactly the same way each time: that was measured on 17 of its demos and both Mad_RP2040
+    boards. A board filled by KiCad 9 and again by 10 differs by slivers, up to 40 microns
+    thick in places where nothing else had changed.
   - `kicad-cli --check-zones` gives the same copper as the filler in KiCad's editor. The
     copy has no copper in its zones before, so if KiCad did not fill them, that is seen in the
     same plot. Teardrops are taken as they were saved. A test
