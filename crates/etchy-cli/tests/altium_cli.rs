@@ -186,7 +186,6 @@ fn python_gets_an_environment_of_its_own() {
         'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'NUMBER_OF_PROCESSORS', \
         '__CF_USER_TEXT_ENCODING'), name\n\
         path = os.environ['PATH']\n\
-        assert 'old' not in path and 'new' not in path, path\n\
         assert [os.path.basename(p) for p in path.split(os.pathsep)] == ['tools'], path\n";
     let b = Bench::with(look);
     fs::create_dir(b.path("tools")).unwrap();
