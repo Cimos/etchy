@@ -539,14 +539,14 @@ What backs it:
   - Differences up to 25 microns thick do not count. The same KiCad fills a board in exactly
     the same way each time, on all of its demos. A board filled by KiCad 9 and again by 10
     differs by slivers, of 20 microns at the most where nothing else had changed.
-  - On KiCad's own filler, `kicad-cli --check-zones` and pcbnew give the same copper. A test
+  - `kicad-cli --check-zones` gives the same copper as the filler in KiCad's editor. A test
     changes everything that decides a fill, from text on copper and the gap of a pad to the
     net class of a net, and each has to be found.
   - Where it could not be checked, that is said in the same places, and `--fail-on-stale-fill`
     exits 2: KiCad 9 can't fill zones from the command line, the clearances are missing when
     the `.kicad_pro` file is not beside the board, and KiCad gets five minutes for it.
-  - Many boards are out of date. Of the 18 demos of KiCad 10 that etchy opens, it says so for
-    DEMOS, and KiCad does change them.
+  - Many boards are out of date. Of the 18 demos of KiCad 10 that etchy opens, KiCad changes
+    the copper of 8 when it fills them again, 9 fit, and 1 has no project file.
 
 As with schematics, both designs are read before any program is run, no program is run from
 their folders, and KiCad gets only a copy with etchy's own file names:
