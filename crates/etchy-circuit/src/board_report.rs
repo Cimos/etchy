@@ -47,8 +47,9 @@ const GROUPS: usize = 4;
 const PINS: usize = 4;
 
 /// A mismatch by its pins, so that a renamed net does not make it another one. What is
-/// apart on the schematic sorts first: that can be a connection that the tool has lost.
-type Key = (bool, BTreeSet<BTreeSet<Pin>>);
+/// apart on the schematic sorts first: that can be a connection that the tool has lost. If
+/// not all of its pins are kept, there is a number that stands for all of them.
+type Key = (bool, BTreeSet<BTreeSet<Pin>>, Option<u64>);
 
 /// `renumbered` has the new number of each part by the old one, and `any_net_change` is
 /// whether the list has a connection change.
@@ -85,7 +86,14 @@ pub(crate) fn board_lines(
         let mut all = all.iter();
         all.any(|b| matches!(b, BoardResult::Checked { check, .. } if check.pins_checked > 0))
     };
-    let differs = is_checked(old) && is_checked(new) && !was.keys().eq(now.keys());
+    let only_counted =
+        |all: &[BoardResult]| -> usize { checks(all).map(BoardCheck::only_counted).sum() };
+    let (left, left_now) = (only_counted(old), only_counted(new));
+    let is_same = match left + left_now {
+        0 => was.keys().eq(now.keys()),
+        _ => checks(old).map(|c| c.all).eq(checks(new).map(|c| c.all)),
+    };
+    let differs = is_checked(old) && is_checked(new) && !is_same;
     out.first = !any_net_change && !(was.is_empty() && now.is_empty());
     if out.first && differs {
         let text = "The list has no net change, but the boards do not agree with the two \
@@ -115,7 +123,13 @@ pub(crate) fn board_lines(
         let shown = texts.into_iter().take(SHOWN).map(|text| ('!', text));
         out.lines.extend(labelled(label, shown.collect()));
         if more > 0 {
-            let text = format!("{label}: and {more} more. The JSON report has all of them.");
+            let text = format!("{label}: and {more} more, which the JSON report has.");
+            out.lines.push(('!', text));
+        }
+    }
+    for (label, left) in [("old", left), ("new", left_now)] {
+        if left > 0 {
+            let text = format!("{label}: and {left} more, which are only counted.");
             out.lines.push(('!', text));
         }
     }
@@ -219,31 +233,42 @@ fn are(number: usize, what: &str) -> String {
 
 /// The first names of a list, and how many more there are.
 fn few<T: ToString>(all: &[T]) -> String {
+    few_of(all, all.len())
+}
+
+/// The same for a list that has only the first of so many.
+fn few_of<T: ToString>(all: &[T], count: usize) -> String {
     let shown: Vec<String> = all
         .iter()
         .take(PINS)
         .map(|t| clean(&t.to_string()))
         .collect();
-    match all.len().saturating_sub(PINS) {
+    match count.saturating_sub(shown.len()) {
         0 => shown.join(", "),
         more => format!("{} and {more} more", shown.join(", ")),
     }
 }
 
+fn checks(boards: &[BoardResult]) -> impl Iterator<Item = &BoardCheck> {
+    boards.iter().filter_map(|board| match board {
+        BoardResult::Checked { check, .. } => Some(check),
+        BoardResult::NotChecked { .. } => None,
+    })
+}
+
 fn mismatches(boards: &[BoardResult], renumbered: &BTreeMap<&str, &str>) -> BTreeMap<Key, String> {
     let mut out = BTreeMap::new();
-    for board in boards {
-        let BoardResult::Checked { check, .. } = board else {
-            continue;
-        };
+    for check in checks(boards) {
         let now = |pin: &Pin| {
             let part = renumbered.get(pin.part.as_str()).copied();
             Pin::new(part.unwrap_or(&pin.part), &pin.number)
         };
         for (is_split, all) in [(true, &check.split), (false, &check.joined)] {
             for one in all {
-                let groups = one.groups.iter().map(|g| g.iter().map(now).collect());
-                out.insert((is_split, groups.collect()), text_of(is_split, one));
+                let groups = one.groups.iter();
+                let groups = groups.map(|g| g.pins.iter().map(now).collect());
+                let all = (!one.is_whole()).then_some(one.all);
+                out.insert((is_split, groups.collect(), all), text_of(is_split, one));
             }
         }
     }
@@ -251,19 +276,23 @@ fn mismatches(boards: &[BoardResult], renumbered: &BTreeMap<&str, &str>) -> BTre
 }
 
 fn text_of(is_split: bool, one: &Mismatch) -> String {
-    let groups: Vec<String> = one.groups.iter().take(GROUPS).map(|g| few(g)).collect();
+    let groups = one.groups.iter().take(GROUPS);
+    let groups: Vec<String> = groups.map(|g| few_of(&g.pins, g.pin_count)).collect();
     let mut groups = groups.join(" / ");
-    if one.groups.len() > GROUPS {
-        groups += &format!(" / and {} more groups", one.groups.len() - GROUPS);
+    if one.group_count > GROUPS {
+        groups += &format!(" / and {} more groups", one.group_count - GROUPS);
     }
-    let names = |nets: &[String]| {
+    let names = |nets: &[String], count: usize| {
         let named: Vec<&str> = nets
             .iter()
             .map(|net| if net.is_empty() { "(no net)" } else { net })
             .collect();
-        few(&named)
+        few_of(&named, count)
     };
-    let (schematic, board) = (names(&one.schematic_nets), names(&one.board_nets));
+    let (schematic, board) = (
+        names(&one.schematic_nets, one.schematic_net_count),
+        names(&one.board_nets, one.board_net_count),
+    );
     match is_split {
         true => format!(
             "joined on the schematic, apart on the board: {schematic} is {board} there ({groups})"

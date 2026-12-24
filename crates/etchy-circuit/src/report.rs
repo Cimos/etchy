@@ -1355,7 +1355,10 @@ No changes.
             (&board["result"], &board["board"]),
             (&"checked".into(), &"main.kicad_pcb".into())
         );
-        assert_eq!(board["check"]["split"][0]["groups"][0][0]["part"], "R3");
+        assert_eq!(
+            board["check"]["split"][0]["groups"][0]["pins"][0]["part"],
+            "R3"
+        );
         assert_eq!(json["any_changes"], false);
     }
 
@@ -1435,9 +1438,56 @@ No changes.
         );
         assert!(lines[0].1.contains("may be behind the schematic"));
         assert!(
-            lines[6].1.contains("and 5 more. The JSON report has all"),
+            lines[6].1.contains("and 5 more, which the JSON report has"),
             "{lines:?}"
         );
+    }
+
+    /// Two revisions whose mismatches only differ in what is not kept.
+    #[test]
+    fn a_difference_beyond_what_is_kept_still_counts() {
+        let c = circuit(vec![part("U1", "u", "", 400)], &[("A", &all_pins(1, 400))]);
+        // The last pins of the large group are on another net on one side.
+        let with = |odd: usize| {
+            let (one, two) = (all_pins(1, 200), all_pins(201, 400));
+            let two = two.replace(&format!("U1.{odd} "), "");
+            checked(
+                &c,
+                &[("A", &one), ("B", &two), ("C", &format!("U1.{odd} "))],
+            )
+        };
+        let r = with_boards((&c, &c), vec![with(399)], vec![with(399)]);
+        assert!(!r.summary().contains("may be missing"));
+        // The odd pin itself is kept, so only the hash knows of a pin that has no pad.
+        let (mut old, mut new) = (with(399), with(399));
+        for (board, all) in [(&mut old, 1), (&mut new, 2)] {
+            let BoardResult::Checked { check, .. } = board else {
+                panic!()
+            };
+            assert!(!check.split[0].is_whole());
+            check.split[0].all = all;
+        }
+        let r = with_boards((&c, &c), vec![old], vec![new]);
+        assert!(r.summary().contains("may be missing"), "{}", r.summary());
+        assert!(r.summary().contains(" and 195 more"), "{}", r.summary());
+
+        let (mut old, mut new) = (with(399), with(399));
+        for (board, all) in [(&mut old, 1), (&mut new, 2)] {
+            let BoardResult::Checked { check, .. } = board else {
+                panic!()
+            };
+            (check.split_count, check.all) = (1500, all);
+        }
+        let text = with_boards((&c, &c), vec![old], vec![new]).summary();
+        assert!(text.contains("may be missing"), "{text}");
+        assert!(
+            text.contains("! old: and 1499 more, which are only counted."),
+            "{text}"
+        );
+    }
+
+    fn all_pins(from: usize, to: usize) -> String {
+        (from..=to).map(|n| format!("U1.{n} ")).collect()
     }
 
     #[test]

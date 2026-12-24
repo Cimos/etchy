@@ -4,6 +4,7 @@
 //! the two is right.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::Serialize;
 
@@ -12,10 +13,13 @@ use crate::{Circuit, Pin, FIELD_ON_BOARD};
 /// How a schematic and one board agree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct BoardCheck {
-    /// One net on the schematic, and several on the board.
+    /// One net on the schematic, and several on the board. At most the first 1,000.
     pub split: Vec<Mismatch>,
-    /// One net on the board, and several on the schematic.
+    /// How many there are.
+    pub split_count: usize,
+    /// One net on the board, and several on the schematic. At most the first 1,000.
     pub joined: Vec<Mismatch>,
+    pub joined_count: usize,
     /// Parts that are not on the board, without those that are not meant to be.
     pub parts_missing: Vec<String>,
     /// Parts that are only on the board.
@@ -30,21 +34,55 @@ pub struct BoardCheck {
     pub pins_apart: usize,
     /// The pins of the schematic that could not be compared.
     pub pins_not_checked: usize,
+    /// Of all mismatches with all their pins, also those that are only counted.
+    #[serde(skip)]
+    pub(crate) all: u64,
 }
 
-/// One net that is several on the other side.
+/// What is kept of all mismatches of one kind, and of each. The rest is counted.
+const MOST: usize = 1000;
+const MOST_NETS: usize = 20;
+const MOST_PINS: usize = 50;
+
+/// One net that is several on the other side. Of large ones only the first nets and pins are
+/// kept, with the full numbers beside them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Mismatch {
     /// Empty text stands for no net.
     pub schematic_nets: Vec<String>,
+    pub schematic_net_count: usize,
     pub board_nets: Vec<String>,
+    pub board_net_count: usize,
     /// The pins that are together on both sides, the smallest group first.
-    pub groups: Vec<Vec<Pin>>,
+    pub groups: Vec<PinGroup>,
+    pub group_count: usize,
+    /// Of the whole of it. Two that look alike as far as they are kept can still differ.
+    #[serde(skip)]
+    pub(crate) all: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PinGroup {
+    pub pins: Vec<Pin>,
+    pub pin_count: usize,
+}
+
+impl Mismatch {
+    /// Whether all of its pins are kept.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.groups.len() == self.group_count
+            && self.groups.iter().all(|g| g.pins.len() == g.pin_count)
+    }
 }
 
 impl BoardCheck {
     pub fn agrees(&self) -> bool {
-        self.split.is_empty() && self.joined.is_empty()
+        self.split_count + self.joined_count == 0
+    }
+
+    /// How many mismatches are only counted.
+    pub(crate) fn only_counted(&self) -> usize {
+        self.split_count + self.joined_count - self.split.len() - self.joined.len()
     }
 }
 
@@ -111,24 +149,30 @@ pub fn check_board<E>(
     }
 
     let mut apart: BTreeSet<&Pin> = BTreeSet::new();
+    let mut all = DefaultHasher::new();
     let by_schematic = both.iter().map(|(pin, (own, other))| (pin, own, other));
     for (net, groups) in nets_with_groups(by_schematic, &count)? {
-        let board_nets = names(&groups);
-        check.split.push(Mismatch {
-            schematic_nets: vec![net.into()],
-            board_nets,
-            groups: pins_of(&groups, &mut apart),
-        });
+        count_apart(&groups, &mut apart);
+        let hash = hash_of(&groups);
+        (true, hash).hash(&mut all);
+        check.split_count += 1;
+        if check.split.len() < MOST {
+            let own = (vec![net.to_string()], 1);
+            check.split.push(kept(own, names(&groups), &groups, hash));
+        }
     }
     let by_board = both.iter().map(|(pin, (own, other))| (pin, other, own));
     for (net, groups) in nets_with_groups(by_board, &count)? {
-        let schematic_nets = names(&groups);
-        check.joined.push(Mismatch {
-            schematic_nets,
-            board_nets: vec![net.into()],
-            groups: pins_of(&groups, &mut apart),
-        });
+        count_apart(&groups, &mut apart);
+        let hash = hash_of(&groups);
+        (false, hash).hash(&mut all);
+        check.joined_count += 1;
+        if check.joined.len() < MOST {
+            let own = (vec![net.to_string()], 1);
+            check.joined.push(kept(names(&groups), own, &groups, hash));
+        }
     }
+    check.all = all.finish();
     check.pins_apart = apart.len();
     check.pins_checked = both.len();
     Ok(check)
@@ -220,17 +264,54 @@ fn groups_of<'a>(pins: &[(&'a Pin, &'a Nets<'a>)]) -> Vec<Group<'a>> {
     alone
 }
 
-fn names(groups: &[Group<'_>]) -> Vec<String> {
-    let nets = groups.iter().flat_map(|(nets, _)| match nets.is_empty() {
-        true => vec![""],
-        false => nets.iter().copied().collect(),
-    });
-    let nets: BTreeSet<&str> = nets.collect();
-    nets.into_iter().map(String::from).collect()
+/// The first names of the nets of all groups, and how many there are.
+fn names(groups: &[Group<'_>]) -> (Vec<String>, usize) {
+    let nets = groups.iter().flat_map(|(nets, _)| nets.iter().copied());
+    let none = groups.iter().any(|(nets, _)| nets.is_empty()).then_some("");
+    let nets: BTreeSet<&str> = nets.chain(none).collect();
+    let first = nets.iter().take(MOST_NETS).map(|net| net.to_string());
+    (first.collect(), nets.len())
 }
 
-/// The pins of the groups. All but those of the one largest group are counted as apart.
-fn pins_of<'a>(groups: &[Group<'a>], apart: &mut BTreeSet<&'a Pin>) -> Vec<Vec<Pin>> {
+fn hash_of(groups: &[Group<'_>]) -> u64 {
+    let pins: BTreeSet<&Vec<&Pin>> = groups.iter().map(|(_, pins)| pins).collect();
+    let mut hash = DefaultHasher::new();
+    pins.hash(&mut hash);
+    hash.finish()
+}
+
+fn kept(
+    (schematic_nets, schematic_net_count): (Vec<String>, usize),
+    (board_nets, board_net_count): (Vec<String>, usize),
+    groups: &[Group<'_>],
+    all: u64,
+) -> Mismatch {
+    let mut left = MOST_PINS;
+    let mut first = Vec::new();
+    for (_, pins) in groups {
+        if left == 0 {
+            break;
+        }
+        let own: Vec<Pin> = pins.iter().take(left).map(|pin| (*pin).clone()).collect();
+        left -= own.len();
+        first.push(PinGroup {
+            pins: own,
+            pin_count: pins.len(),
+        });
+    }
+    Mismatch {
+        schematic_nets,
+        schematic_net_count,
+        board_nets,
+        board_net_count,
+        groups: first,
+        group_count: groups.len(),
+        all,
+    }
+}
+
+/// All pins but those of the one largest group are counted as apart.
+fn count_apart<'a>(groups: &[Group<'a>], apart: &mut BTreeSet<&'a Pin>) {
     let largest = groups.last().map_or(0, |(_, pins)| pins.len());
     let is_one = groups.iter().filter(|(_, p)| p.len() == largest).count() == 1;
     for (_, pins) in groups {
@@ -238,8 +319,6 @@ fn pins_of<'a>(groups: &[Group<'a>], apart: &mut BTreeSet<&'a Pin>) -> Vec<Vec<P
             apart.extend(pins);
         }
     }
-    let own = |(_, pins): &Group<'a>| pins.iter().map(|pin| (*pin).clone()).collect();
-    groups.iter().map(own).collect()
 }
 
 #[cfg(test)]
@@ -296,7 +375,13 @@ mod tests {
     }
 
     fn groups(mismatch: &Mismatch) -> Vec<String> {
-        let text = |g: &Vec<Pin>| g.iter().map(Pin::to_string).collect::<Vec<_>>().join(" ");
+        let text = |g: &PinGroup| {
+            g.pins
+                .iter()
+                .map(Pin::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         mismatch.groups.iter().map(text).collect()
     }
 
@@ -433,6 +518,49 @@ mod tests {
         assert_eq!(ended, Err("limit"));
     }
 
+    /// Only so much is kept, and everything is counted.
+    #[test]
+    fn large_mismatches_are_counted_in_full() {
+        let parts = || vec![part("U1", "a", "", 3000)];
+        let pins_of = |from: usize, to: usize| -> String {
+            (from..=to).map(|n| format!("U1.{n} ")).collect()
+        };
+        // One net with 3,000 pins, and each on a net of its own.
+        let apart: Vec<(String, String)> = (1..=3000)
+            .map(|n| (format!("N{n:04}"), pins_of(n, n)))
+            .collect();
+        let apart: Vec<(&str, &str)> = apart.iter().map(|(n, p)| (&**n, &**p)).collect();
+        let one = circuit(parts(), &[("A", &pins_of(1, 3000))]);
+        let got = check_board(&one, &board(&apart), &BTreeSet::new());
+        let split = &got.split[0];
+        assert_eq!(
+            (split.board_nets.len(), split.board_net_count),
+            (MOST_NETS, 3000)
+        );
+        assert_eq!((split.groups.len(), split.group_count), (MOST_PINS, 3000));
+        assert!(!split.is_whole() && got.pins_apart == 3000);
+
+        // A large group after the odd pin.
+        let nets = [("A", pins_of(1, 2999)), ("B", pins_of(3000, 3000))];
+        let nets: Vec<(&str, &str)> = nets.iter().map(|(n, p)| (*n, &**p)).collect();
+        let got = check_board(&one, &board(&nets), &BTreeSet::new());
+        let groups = &got.split[0].groups;
+        assert_eq!(groups[0].pins, pins("U1.3000"));
+        assert_eq!(
+            (groups[1].pins.len(), groups[1].pin_count),
+            (MOST_PINS - 1, 2999)
+        );
+
+        // 1,500 nets, each of two pins that are apart.
+        let pairs: Vec<(String, String)> = (0..1500)
+            .map(|n| (format!("P{n:04}"), pins_of(2 * n + 1, 2 * n + 2)))
+            .collect();
+        let pairs: Vec<(&str, &str)> = pairs.iter().map(|(n, p)| (&**n, &**p)).collect();
+        let got = check_board(&circuit(parts(), &pairs), &board(&apart), &BTreeSet::new());
+        assert_eq!((got.split.len(), got.split_count), (MOST, 1500));
+        assert_eq!((got.only_counted(), got.pins_apart), (500, 3000));
+    }
+
     #[test]
     fn net_ties_and_jumpers_keep_their_nets_apart() {
         let parts = vec![part("NT1", "a", "", 2), part("R1", "b", "", 2)];
@@ -472,7 +600,7 @@ mod tests {
             let got = check_board(&circuit(parts(), &one), &board(&other), &BTreeSet::new());
             let moved = Pin::new("U1", (pin + 1).to_string());
             let all = got.split.iter().chain(&got.joined);
-            let is_named = |m: &Mismatch| m.groups.iter().any(|g| *g == [moved.clone()]);
+            let is_named = |m: &Mismatch| m.groups.iter().any(|g| g.pins == [moved.clone()]);
             prop_assert!(all.into_iter().any(is_named), "{got:?}");
             prop_assert!(got.pins_apart > 0);
         }
