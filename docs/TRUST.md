@@ -545,6 +545,9 @@ What backs it:
     same plot. Teardrops are taken as they were saved. A test
     changes everything that decides a fill, from text on copper and the gap of a pad to the
     net class of a net, and each has to be found.
+  - Measured with 250 random edits of Mad_RP2040, each filled again by the filler of KiCad
+    10's editor to see what is true: all 204 that made the copper out of date were reported,
+    and none of the other 46.
   - Where it could not be checked, that is said in the same places, and `--fail-on-stale-fill`
     exits 2: KiCad 9 can't fill zones from the command line, the clearances are missing when
     the `.kicad_pro` file is not beside the board, and KiCad gets five minutes for it.
@@ -608,7 +611,8 @@ warning. One that was never filled is an error. An item on a layer that is switc
 an error only if it would have been plotted.
 
 Files from before KiCad 6 are refused, and so are formats newer than KiCad 10. A large board
-takes much memory: KiCad's largest demo, of 85 MB, 2.4 GB when it is compared with itself.
+takes much memory: KiCad's largest demo, of 85 MB, 2.4 GB when it is compared with itself,
+and KiCad up to 3 GB beside that.
 
 ## Found a silent miss?
 
