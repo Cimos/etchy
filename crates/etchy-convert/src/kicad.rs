@@ -9,13 +9,15 @@ use std::{env, fs};
 
 use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
 
+use crate::altium_load::altium_files;
+use crate::kinds::{is_altium, same_kind};
 use crate::names::{changed_name, new_key, Names, Original, FOLDER};
 use crate::netlist::{major_version, read_with_hints, Hints, Netlist, MAX_NETLIST_BYTES};
 use crate::opening::{tidy, Opener};
 use crate::sheets::{
     has_extension, larger_design, read_sheets, schematic_root, Scope, SheetTree, Written,
 };
-use crate::tool::{first_words, is_inside, run, Cancel, Output, Tool};
+use crate::tool::{first_words, is_inside, run_apart, Cancel, Environment, Output, Tool};
 use crate::units::complete;
 use crate::variables::Variables;
 use crate::ConvertError;
@@ -58,6 +60,17 @@ pub fn load_schematic(
     tool: &Tool,
     cancel: &Cancel,
 ) -> Result<Schematic, ConvertError> {
+    load_kicad(path, tool, &[], cancel)
+}
+
+/// The same, with the folders of the other designs that are being compared. KiCad finds
+/// no program in them either.
+pub(crate) fn load_kicad(
+    path: &Path,
+    tool: &Tool,
+    forbidden: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Schematic, ConvertError> {
     let root = schematic_root(path)?;
     let tree = read_sheets(&root)?;
     let shown = path.display();
@@ -67,7 +80,8 @@ pub fn load_schematic(
     let files = files_of(&root, &tree);
     let folders = folders_of(&files);
     // Whoever chose the program may not have known every folder of the design.
-    if is_inside(&tool.path, &folders) {
+    let kept_out = [folders.as_slice(), forbidden].concat();
+    if is_inside(&tool.path, &kept_out) {
         return bad(format!(
             "{} is inside the design folder, so etchy will not run it",
             tool.path.display()
@@ -119,7 +133,8 @@ pub fn load_schematic(
     let mut args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     args.push(output.as_os_str());
     args.push(copy.root.as_os_str());
-    let out = run(tool, &args, EXPORT_LIMIT, cancel)?;
+    let most = Environment::Most;
+    let out = run_apart(tool, &args, EXPORT_LIMIT, cancel, most, &kept_out)?;
     if !out.ok {
         // KiCad does not say when a file is too new for it.
         if let Some((version, file)) = &tree.saved_by {
@@ -216,8 +231,11 @@ fn files_of(root: &Path, tree: &SheetTree) -> Vec<PathBuf> {
     tree.files.iter().cloned().chain(project).collect()
 }
 
-/// Every file that [`load_schematic`] would read, without running KiCad.
+/// Every file that reading the schematic takes, without running a program.
 pub fn design_files(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
+    if is_altium(path) {
+        return altium_files(path);
+    }
     let root = schematic_root(path)?;
     Ok(files_of(&root, &read_sheets(&root)?))
 }
@@ -243,28 +261,27 @@ pub fn design_folders(path: &Path) -> Result<Vec<PathBuf>, ConvertError> {
 
 /// Whether a path is named like a schematic that etchy can open.
 pub fn is_schematic(path: &Path) -> bool {
-    has_extension(path, "kicad_sch") || has_extension(path, "kicad_pro")
+    has_extension(path, "kicad_sch") || has_extension(path, "kicad_pro") || is_altium(path)
 }
 
 /// What to say about a design file that etchy can't open yet.
 pub fn not_supported_yet(path: &Path) -> Option<String> {
-    let what = if ["schdoc", "prjpcb", "pcbdoc"]
-        .iter()
-        .any(|e| has_extension(path, e))
-    {
-        "Altium files"
+    let what = if has_extension(path, "pcbdoc") {
+        "Altium boards"
     } else {
         return None;
     };
     Some(format!(
-        "this version can't open {what} yet: {}. Export Gerbers, or a PDF of the schematic, \
-         and compare those",
+        "this version can't open {what} yet: {}. Export Gerbers and compare those",
         path.display()
     ))
 }
 
 /// Compares two schematics that were read with the same tool.
 pub fn compare_schematics(old: &Schematic, new: &Schematic) -> Result<CircuitReport, ConvertError> {
+    if let [Some(old), Some(new)] = [&old.files.first(), &new.files.first()] {
+        same_kind(old, new)?;
+    }
     if old.read_with != new.read_with {
         return bad(format!(
             "the old schematic was read with {} and the new one with {}; \
@@ -374,7 +391,7 @@ fn without_paths(
 }
 
 /// The way from the folder of `from` to `to`, for a person to read.
-fn way_to(from: &Path, to: &Path) -> String {
+pub(crate) fn way_to(from: &Path, to: &Path) -> String {
     let folder = from.parent().unwrap_or(Path::new(""));
     let mut up = 0;
     let shared = folder.ancestors().find(|above| {

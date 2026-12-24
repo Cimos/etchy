@@ -1281,6 +1281,7 @@ fn read_all(folder: &Path, tool: &Tool) -> (usize, Vec<String>) {
                 assert!(e.contains("not filled: GND on B.Cu"), "{e}");
                 let options = BoardOptions {
                     allow_unfilled_zones: true,
+                    ..BoardOptions::default()
                 };
                 load_board(&path, tool, &options, &Cancel::default()).unwrap()
             }

@@ -211,15 +211,13 @@ fn design_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::path
     }
     let own = loaded.extension();
     let project = |p: &std::path::Path| {
-        p.extension() == own
-            && p.with_extension("") != loaded.with_extension("")
-            && match etchy_convert::is_board(p) {
-                true => is_file(p),
-                false => {
-                    is_file(&p.with_extension("kicad_pro"))
-                        && is_file(&p.with_extension("kicad_sch"))
-                }
+        let is_root = match etchy_convert::is_altium(p) || etchy_convert::is_board(p) {
+            true => is_file(p),
+            false => {
+                is_file(&p.with_extension("kicad_pro")) && is_file(&p.with_extension("kicad_sch"))
             }
+        };
+        p.extension() == own && p.with_extension("") != loaded.with_extension("") && is_root
     };
     let near = nearest_names(&file, names(&folder, &project), for_side, SIBLINGS_MAX);
     out.extend(near.into_iter().map(|n| folder.join(n)));
@@ -934,7 +932,8 @@ pub(crate) enum PickerAction {
 /// What the file dialog accepts, in its title and on the Browse button.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BROWSE_HINT: &str =
-    "pick a .zip, a PDF, a KiCad board or schematic, or any file in the Gerber folder";
+    "pick a .zip, a PDF, a KiCad board or schematic, an Altium project, or any file in the \
+     Gerber folder";
 #[cfg(target_arch = "wasm32")]
 pub(crate) const BROWSE_HINT: &str = "pick a .zip, a PDF, or all the layer files";
 
@@ -960,7 +959,8 @@ pub(crate) fn picker_drop_hint(web: bool) -> &'static str {
     if web {
         "Drop a .zip, a PDF or layer files. Drop two zips to fill both sides."
     } else {
-        "Drop a folder, a .zip, a PDF, or a KiCad board or schematic. Drop two to fill both sides."
+        "Drop a folder, a .zip, a PDF, a KiCad board or schematic, or an Altium project. Drop \
+         two to fill both sides."
     }
 }
 
@@ -1046,6 +1046,25 @@ mod tests {
         );
         let found = find_siblings(&root.join("rev1/main.kicad_pcb"), RevSide::New);
         let expected = ["rev2/main.kicad_pcb", "rev1/panel.kicad_pcb"];
+        assert_eq!(found, expected.map(|p| root.join(p)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn siblings_offer_altium_projects() {
+        let root = folder(
+            "prj-near",
+            &[
+                "rev1/main.PrjPcb",
+                "rev1/main.SchDoc",
+                "rev1/other.PrjPcb",
+                "rev2/main.PrjPcb",
+                "rev3/other.PrjPcb",
+            ],
+        );
+        let found = find_siblings(&root.join("rev1/main.PrjPcb"), RevSide::New);
+        let expected = ["rev2/main.PrjPcb", "rev1/other.PrjPcb"];
         assert_eq!(found, expected.map(|p| root.join(p)));
         std::fs::remove_dir_all(&root).unwrap();
     }

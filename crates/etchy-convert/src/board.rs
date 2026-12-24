@@ -26,8 +26,10 @@ use crate::ConvertError;
 const MAX_FILE: u64 = 100 * 1024 * 1024;
 const MAX_ALL: u64 = 500 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BoardOptions {
+    /// The folders of all designs being compared: nothing that runs is loaded from them.
+    pub forbidden: Vec<PathBuf>,
     /// Read a board although a zone has no saved copper, with a warning.
     pub allow_unfilled_zones: bool,
 }
@@ -180,8 +182,9 @@ pub fn load_board(
         rules,
     } = read_design(path)?;
     let folders = folders_of(&sources);
+    let forbidden = [&folders[..], &options.forbidden].concat();
     // Whoever chose the program may not have known every folder of the design.
-    if is_inside(&tool.path, &folders) {
+    if is_inside(&tool.path, &forbidden) {
         return bad(format!(
             "{} is inside the design folder, so etchy will not run it",
             tool.path.display()
@@ -324,6 +327,8 @@ pub fn load_board(
         let bounds = Bounds {
             folders: &[("KICAD_CACHE_HOME", &at.cache)],
             output: Some((&at.output, MAX_ALL)),
+            forbidden: &forbidden,
+            ..Bounds::default()
         };
         let mut out = run_within(tool, &args, limit, cancel, &bounds)?;
         for text in [&mut out.stdout, &mut out.stderr] {

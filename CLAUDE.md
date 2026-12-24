@@ -48,7 +48,7 @@ values and nets, and KiCad boards, through installed tools.
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; uses pure-Rust `hayro`). |
 | `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (for the later built-in board reader). |
 | `etchy-circuit` | parts and nets: model, comparison, rebuild check, reports (0.5.0 work in progress). **Pure logic**: no files, processes or printing. |
-| `etchy-convert` | finds and runs the user's KiCad, and checks what it returns (0.5.0 work in progress). Native only, never in the web build. |
+| `etchy-convert` | finds and runs the user's KiCad or altium_monkey, and checks what it returns (0.5.0 work in progress). Native only, never in the web build. |
 
 ## Conventions
 
@@ -64,6 +64,6 @@ values and nets, and KiCad boards, through installed tools.
 
 See `docs/ROADMAP.md` "Where we are" and `docs/REQUIREMENTS.md` for statuses.
 Current front: comparing KiCad and Altium designs (0.5.0,
-`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). KiCad schematics
-and boards are built; Altium projects are next. WSLg clicks (#203).
+`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). KiCad schematics,
+KiCad boards and Altium projects are built. WSLg clicks (#203).
 v0.4.0 is released (2026-12-24); the container is on ghcr and the repo is public.

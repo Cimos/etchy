@@ -429,6 +429,7 @@ fn allowing_unfilled_zones_warns_and_names_them() {
     unfilled(&bench);
     let options = BoardOptions {
         allow_unfilled_zones: true,
+        ..BoardOptions::default()
     };
     let board = bench.load_with("10.0.9", PLOT, options).unwrap();
     assert_eq!(board.warnings.len(), 1);

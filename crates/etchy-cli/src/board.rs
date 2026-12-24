@@ -133,9 +133,11 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     let in_new = || format!("loading new revision {}", cli.new.display());
     let mut forbidden = board_folders(&cli.old).with_context(in_old)?;
     forbidden.extend(board_folders(&cli.new).with_context(in_new)?);
-    let (kicad, cancel) = start_kicad(forbidden)?;
+    let (kicad, found) = start_kicad(forbidden)?;
+    let cancel = found.cancel;
 
     let options = BoardOptions {
+        forbidden: found.forbidden,
         allow_unfilled_zones: cli.allow_unfilled_zones,
     };
     // Both sides always use the same KiCad.

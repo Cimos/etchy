@@ -24,15 +24,22 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   KiCad 10 etchy also says when filling the zones again would change the copper, on which
   layers and by how much, since a change can be hidden under an old fill.
   `--fail-on-stale-fill` makes that exit 1.
+- Compare two Altium projects (`.PrjPcb`) the same way, variants included. Needs
+  Python 3 with the package altium_monkey; set `ETCHY_ALTIUM_PYTHON` if it isn't
+  found. etchy reads the sheets itself as well, and stops if altium_monkey left
+  out a sheet, a part, a pin or a plain connection.
+  Buses and signal harnesses are compared where altium_monkey is known to join
+  them, and refused by name and place where it is not; `docs/TRUST.md` has the
+  list.
 - The desktop viewer shows the same schematic comparison as a list with search,
   folding, and a net's pins on both sides. It reloads when any sheet changes.
-  Settings has a field for the `kicad-cli` to use.
+  Settings has fields for the `kicad-cli` and the Python to use.
 - The desktop viewer opens KiCad boards directly, with every tool working on them. If
   there are Gerbers in the board's folder, it offers those too. Picking a `.kicad_pcb` in
   Browse used to open its folder.
 
 ### Changed
-- Altium files given as input now say that etchy can't open them yet, instead of
+- Altium boards given as input now say that etchy can't open them yet, instead of
   "not a directory".
 
 ## [0.4.0] - 2026-12-24

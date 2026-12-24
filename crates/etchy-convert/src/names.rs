@@ -50,6 +50,8 @@ pub(crate) struct Names {
     before: Vec<String>,
     /// In the order of their numbers, from 1.
     files: Vec<Original>,
+    /// The ending of every copied sheet.
+    ending: &'static str,
     /// How much more may be put in.
     left: Cell<usize>,
 }
@@ -71,8 +73,14 @@ impl Names {
             key,
             before,
             files,
+            ending: ".kicad_sch",
             left: Cell::new(MAX_TEXT),
         }
+    }
+
+    /// For the sheets of another tool than KiCad.
+    pub fn with_ending(self, ending: &'static str) -> Self {
+        Self { ending, ..self }
     }
 
     /// The name of a copied file without its ending. `n` counts from 1.
@@ -111,7 +119,7 @@ impl Names {
             let (put, rest) = match before {
                 Some(_) => self.after_folder(&text[at + self.key.len()..]),
                 None => match self.file(&text[at..]) {
-                    Some((file, rest)) => match rest.strip_prefix(".kicad_sch") {
+                    Some((file, rest)) => match rest.strip_prefix(self.ending) {
                         Some(rest) => (file.name.as_str(), rest),
                         None => (file.stem.as_str(), rest),
                     },
@@ -138,7 +146,7 @@ impl Names {
             return (".", text);
         };
         match self.file(inside) {
-            Some((file, rest)) => match rest.strip_prefix(".kicad_sch") {
+            Some((file, rest)) => match rest.strip_prefix(self.ending) {
                 Some(rest) => (&file.way, rest),
                 None => (&file.stem, rest),
             },

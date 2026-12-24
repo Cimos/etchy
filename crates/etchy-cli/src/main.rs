@@ -65,9 +65,11 @@ impl From<Exit> for ExitCode {
 )]
 struct Cli {
     /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad board
-    /// (`.kicad_pcb`), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), or a git
-    /// ref (see `--git` / the optional [SUBDIR] argument). KiCad files need KiCad 9
-    /// or 10 installed; ETCHY_KICAD_CLI names its kicad-cli if etchy can't find it.
+    /// (`.kicad_pcb`), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), an Altium
+    /// project (`.PrjPcb`), or a git ref (see `--git` / the optional [SUBDIR] argument).
+    /// KiCad files need KiCad 9 or 10 installed; ETCHY_KICAD_CLI names its kicad-cli if
+    /// etchy can't find it. Altium projects need the Python package altium_monkey;
+    /// ETCHY_ALTIUM_PYTHON names the Python that has it.
     old: PathBuf,
     /// New revision: the same kind of input as OLD.
     new: PathBuf,

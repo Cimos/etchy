@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -113,23 +113,23 @@ pub fn find_kicad_in(options: &FindOptions, places: &Places) -> Result<Tool, Con
         if in_design(&path) {
             return refuse("that is inside the design folder, so etchy will not run it");
         }
-        return kicad_at(path, &options.cancel);
+        return kicad_at(path, options);
     }
 
     let name = format!("kicad-cli{}", env::consts::EXE_SUFFIX);
-    let current = places.current.as_deref().map(real_path);
     let mut looked: Vec<String> = Vec::new();
     let on_path = places.path.iter().flat_map(env::split_paths);
     for folder in on_path.chain(places.folders.iter().flat_map(|f| versions_of(f))) {
         // A relative entry depends on the current folder, which may be a design.
-        if !folder.is_absolute() || Some(real_path(&folder)) == current {
+        let current = places.current.as_deref();
+        if !folder.is_absolute() || current.is_some_and(|c| is_same(c, &folder)) {
             continue;
         }
         let path = folder.join(&name);
         let shown = folder.display().to_string();
         if is_program(&path) {
             if !in_design(&path) {
-                return kicad_at(path, &options.cancel);
+                return kicad_at(path, options);
             }
             looked.push(format!("{shown} (skipped, it is in the design folder)"));
         } else if !looked.contains(&shown) {
@@ -171,23 +171,119 @@ fn versions_of(folder: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
-/// Whether a program is in one of these folders or below it, either where it is
-/// named or where a link leads.
-pub(crate) fn is_inside(program: &Path, folders: &[PathBuf]) -> bool {
-    let named = program.parent().map(real_path);
-    let real = real_path(program);
-    folders.iter().any(|folder| {
-        let folder = real_path(folder);
-        real.starts_with(&folder) || named.as_ref().is_some_and(|n| n.starts_with(&folder))
-    })
+/// Links that one path may lead through.
+const MAX_LINKS: usize = 40;
+
+/// Passes every place on the way to a full path, from the top: the folders as they are
+/// named, and those that links lead to. Stops when `found` says so, before anything
+/// further is looked at. A path whose links have no end counts as found.
+fn on_the_way(path: &Path, mut found: impl FnMut(&Path) -> bool) -> bool {
+    let mut path = path.to_path_buf();
+    let mut links = 0;
+    'again: loop {
+        // Nothing in `at` is a link, so its parent is where `..` really leads.
+        let mut at = PathBuf::new();
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            if part == Component::ParentDir {
+                at.pop();
+                continue;
+            }
+            at.push(part);
+            if found(&at) {
+                return true;
+            }
+            if let Ok(target) = fs::read_link(&at) {
+                links += 1;
+                if links > MAX_LINKS {
+                    return true;
+                }
+                let next = at.parent().unwrap_or(Path::new("")).join(target);
+                path = next.join(parts.as_path());
+                continue 'again;
+            }
+        }
+        return false;
+    }
+}
+
+/// What a file or folder is, whatever it is called: its text can differ in case, be a
+/// short name or have a prefix, and still be the same one.
+#[cfg(unix)]
+type Identity = (u64, u64);
+/// Windows gives the one real name of a path, with its own case and in full.
+#[cfg(not(unix))]
+type Identity = PathBuf;
+
+/// `None` only if nothing is there. Any other problem is an error, which never counts as
+/// "not in a design".
+fn identity(path: &Path) -> std::io::Result<Option<Identity>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    #[cfg(unix)]
+    let found = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).map(|found| (found.dev(), found.ino()))
+    };
+    #[cfg(not(unix))]
+    let found = fs::canonicalize(path);
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether two paths are one file or folder, or could be.
+pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
+    match (identity(a), identity(b)) {
+        (Ok(a), Ok(b)) => a.is_some() && a == b,
+        _ => true,
+    }
+}
+
+/// Whether a path is in one of these folders or below it: where it is named, where it
+/// really is, or at any link between. Whoever can change a link on the way decides where
+/// it leads. This is the only rule for what belongs to a design, and it compares folders
+/// and not the text of paths. What can't be told is taken to be in a design.
+pub(crate) fn is_inside(path: &Path, folders: &[PathBuf]) -> bool {
+    is_inside_by(path, folders, identity)
+}
+
+fn is_inside_by(
+    path: &Path,
+    folders: &[PathBuf],
+    identity: impl Fn(&Path) -> std::io::Result<Option<Identity>>,
+) -> bool {
+    let Ok(path) = std::path::absolute(path) else {
+        return true;
+    };
+    let folders = folders.iter().map(|folder| identity(folder));
+    let Ok(folders) = folders.collect::<Result<Vec<_>, _>>() else {
+        return true;
+    };
+    let is_design = |place: &Path| match identity(place) {
+        Ok(None) => false,
+        Ok(place) => folders.contains(&place),
+        Err(_) => true,
+    };
+    // Every folder above a place is a place on the way as well.
+    if on_the_way(&path, is_design) {
+        return true;
+    }
+    // A drive letter can stand for a folder, and then the folders above that are not on
+    // the way.
+    match fs::canonicalize(&path) {
+        Ok(real) => real.ancestors().any(is_design),
+        Err(_) => identity(&path).is_err(),
+    }
 }
 
 /// With links followed, so that one folder can't pass under two names.
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     let Ok(found) = fs::metadata(path) else {
         return false;
     };
@@ -199,14 +295,16 @@ fn is_program(path: &Path) -> bool {
 }
 
 /// Asks the program for its version, which also shows that it runs.
-fn kicad_at(path: PathBuf, cancel: &Cancel) -> Result<Tool, ConvertError> {
+fn kicad_at(path: PathBuf, options: &FindOptions) -> Result<Tool, ConvertError> {
     let mut tool = Tool {
         path,
         name: "KiCad".into(),
         version: String::new(),
     };
     let args = [OsStr::new("version")];
-    let out = run(&tool, &args, VERSION_LIMIT, cancel)?;
+    let (cancel, forbidden) = (&options.cancel, &options.forbidden);
+    let most = Environment::Most;
+    let out = run_apart(&tool, &args, VERSION_LIMIT, cancel, most, forbidden)?;
     let version = out.stdout.split_whitespace().next().unwrap_or_default();
     if !out.ok || !version.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(ConvertError::Tool(format!(
@@ -255,6 +353,74 @@ pub(crate) fn first_words(out: &Output) -> String {
     text.chars().take(500).collect()
 }
 
+/// What a program gets of etchy's own environment.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Environment {
+    /// All but the settings for Python. KiCad finds its own settings through it.
+    #[default]
+    Most,
+    /// Only the language and what Windows itself needs.
+    Least,
+}
+
+/// The variables of [`Environment::Least`], with `PATH`.
+const NEEDED: [&str; 7] = [
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "NUMBER_OF_PROCESSORS",
+];
+
+/// A real path the way it is written in `PATH`: without the `\\?\` that Windows puts before
+/// it.
+fn without_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}").into(),
+            None => rest.into(),
+        },
+        None => path,
+    }
+}
+
+/// `PATH` without what a design could put a program in: its folders, also behind a link,
+/// and entries that depend on the current folder. What is left has no links that could
+/// change meanwhile.
+fn safe_path(path: &OsStr, forbidden: &[PathBuf]) -> OsString {
+    let safe = env::split_paths(path).filter_map(|folder| {
+        if !folder.is_absolute() || is_inside(&folder, forbidden) {
+            return None;
+        }
+        // One that is not there could be made while the tool runs.
+        let real = without_prefix(fs::canonicalize(folder).ok()?);
+        // The real name can have the character that parts a list, and then it can't be
+        // in one.
+        env::join_paths([&real]).is_ok().then_some(real)
+    });
+    env::join_paths(safe).unwrap_or_default()
+}
+
+fn set_environment(command: &mut Command, environment: Environment, forbidden: &[PathBuf]) {
+    let is_python = |name: &OsStr| name.to_string_lossy().to_uppercase().starts_with("PYTHON");
+    let needed = |name: &OsStr| NEEDED.iter().any(|n| name.eq_ignore_ascii_case(n));
+    let kept = env::vars_os().filter(|(name, _)| match environment {
+        Environment::Most => !is_python(name),
+        Environment::Least => needed(name),
+    });
+    let kept: Vec<_> = kept
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("PATH"))
+        .collect();
+    let path = env::var_os("PATH").unwrap_or_default();
+    command
+        .env_clear()
+        .envs(kept)
+        .env("PATH", safe_path(&path, forbidden));
+}
+
 /// Runs the tool directly, not through a shell, in an empty temporary folder. It
 /// is stopped, with every program it started, when `limit` has passed or `cancel` is
 /// set.
@@ -267,9 +433,29 @@ pub fn run(
     run_within(tool, args, limit, cancel, &Bounds::default())
 }
 
-/// More limits on a tool that writes files.
+/// The same, with no program on its `PATH` that is in one of these folders.
+pub(crate) fn run_apart(
+    tool: &Tool,
+    args: &[&OsStr],
+    limit: Duration,
+    cancel: &Cancel,
+    environment: Environment,
+    forbidden: &[PathBuf],
+) -> Result<Output, ConvertError> {
+    let bounds = Bounds {
+        environment,
+        forbidden,
+        ..Bounds::default()
+    };
+    run_within(tool, args, limit, cancel, &bounds)
+}
+
+/// What a tool gets, and more limits on it.
 #[derive(Default)]
 pub(crate) struct Bounds<'a> {
+    pub environment: Environment,
+    /// No program in one of these is on its `PATH`.
+    pub forbidden: &'a [PathBuf],
     /// Variables to set, each to a folder.
     pub folders: &'a [(&'a str, &'a Path)],
     /// A folder the tool writes to, and how many bytes it may come to.
@@ -300,10 +486,16 @@ pub(crate) fn run_within(
     command
         .args(args)
         .current_dir(folder.path())
-        .envs(bounds.folders.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    set_environment(&mut command, bounds.environment, bounds.forbidden);
+    command.envs(bounds.folders.iter().copied());
+    // KiCad has a lock file in the temporary folder, and complains in several ways when two
+    // of it start or stop at once, as etchy's do. With a folder of its own it is alone.
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        command.env(name, folder.path());
+    }
     let mut command = CommandWrap::from(command);
     // `kicad-cli` can be a script that starts the real program, so everything it
     // starts has to stop with it. In a group of its own it no longer gets the
@@ -399,4 +591,146 @@ fn collect(pipe: &Receiver<Vec<u8>>) -> String {
         bytes.extend(part);
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_can_not_be_told_counts_as_inside() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name);
+        for name in ["design", "tools"] {
+            fs::create_dir(at(name)).unwrap();
+        }
+        let refuse = |name: &'static str| {
+            move |path: &Path| match path.ends_with(name) {
+                true => Err(std::io::ErrorKind::PermissionDenied.into()),
+                false => identity(path),
+            }
+        };
+        let inside = |failing| is_inside_by(&at("tools/x"), &[at("design")], refuse(failing));
+        assert!(!inside("nothing"));
+        assert!(inside("design"), "the design's own folder");
+        assert!(inside("tools"), "a folder on the way");
+        // Only a folder that is not there is nothing.
+        assert!(!is_inside(&at("tools/x"), &[at("gone")]));
+        assert!(!is_same(&at("gone"), &at("gone")));
+        assert!(is_same(&at("tools"), &at("design/../tools")));
+    }
+
+    /// `subst` gives a folder a drive letter of its own.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_letter_for_a_folder_of_a_design_is_inside() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("design").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let subst = |args: &[&OsStr]| {
+            let done = Command::new("subst").args(args).status();
+            done.is_ok_and(|s| s.success())
+        };
+        let drive = ["Q:", "R:", "V:", "W:"]
+            .into_iter()
+            .find(|d| !Path::new(&format!(r"{d}\")).exists() && subst(&[d.as_ref(), bin.as_ref()]))
+            .expect("a free drive letter");
+        let found = is_inside(
+            Path::new(&format!(r"{drive}\x.exe")),
+            &[t.path().join("design")],
+        );
+        subst(&[drive.as_ref(), "/D".as_ref()]);
+        assert!(found);
+    }
+
+    /// On Windows and macOS `DESIGN` is `design`. Elsewhere it is another folder, and
+    /// there is nothing to test.
+    #[test]
+    fn another_way_to_write_a_folder_is_the_same_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name);
+        fs::create_dir_all(at("design/bin")).unwrap();
+        if !at("DESIGN").exists() {
+            return;
+        }
+        for path in ["DESIGN/bin/x", "Design", "design/BIN"] {
+            assert!(is_inside(&at(path), &[at("design")]), "{path}");
+        }
+        assert!(is_inside(&at("design/bin"), &[at("DESIGN")]));
+        let path = env::join_paths([at("DESIGN/Bin")]).unwrap();
+        assert_eq!(safe_path(&path, &[at("design")]), "");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(at("DESIGN/BIN"), at("link")).unwrap();
+            assert!(is_inside(&at("link/x"), &[at("design")]));
+        }
+        #[cfg(windows)]
+        {
+            let long = format!(r"\\?\{}", at("DESIGN").display());
+            assert!(is_inside(Path::new(&long), &[at("design")]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_design_has_no_place_on_path() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name);
+        fs::create_dir_all(at("design/bin")).unwrap();
+        fs::create_dir_all(at("tools")).unwrap();
+        let link = |to: &str, from: &str| std::os::unix::fs::symlink(at(to), at(from)).unwrap();
+        link("design/bin", "link");
+        // Now it leads to a good place, but the design decides that.
+        link("tools", "design/out");
+        link("design/out", "through");
+        link("design", "alias");
+        link("tools", "good");
+        link("round", "round");
+        let list = [
+            at("design"),
+            "".into(),
+            at("design/bin"),
+            ".".into(),
+            at("tools"),
+            at("link"),
+            "tools".into(),
+            at("tools/../design"),
+            at("not-there"),
+            at("design/out"),
+            at("through"),
+            at("alias/out"),
+            at("round"),
+        ];
+        let path = env::join_paths(list).unwrap();
+        let kept = safe_path(&path, &[at("design")]);
+        let tools = fs::canonicalize(at("tools")).unwrap();
+        assert_eq!(kept, tools);
+        // The folder of the design can be given through a link too, and a good link is
+        // passed on as where it leads.
+        for design in ["design", "alias"] {
+            let path = env::join_paths(["design/out", "through", "alias/out", "good"].map(at));
+            let kept = safe_path(&path.unwrap(), &[at(design)]);
+            assert_eq!(kept, tools, "{design}");
+        }
+        for name in [
+            "design/out/x",
+            "through/x",
+            "alias/out/x",
+            "round/x",
+            "link",
+            "alias",
+        ] {
+            assert!(is_inside(&at(name), &[at("design")]), "{name}");
+        }
+        assert!(!is_inside(&at("good/x"), &[at("design")]));
+        // Folders of a similar name are others.
+        fs::create_dir(at("design2")).unwrap();
+        assert!(!is_inside(&at("design2/x"), &[at("design")]));
+        assert!(!is_inside(&at("tools"), &[at("not-there")]));
+        assert_eq!(safe_path(OsStr::new(""), &[]), "");
+        let plain = |p: &str| without_prefix(p.into());
+        assert_eq!(plain(r"\\?\C:\x"), Path::new(r"C:\x"));
+        assert_eq!(plain(r"\\?\UNC\s\x"), Path::new(r"\\s\x"));
+        assert_eq!(plain("/usr/bin"), Path::new("/usr/bin"));
+    }
 }

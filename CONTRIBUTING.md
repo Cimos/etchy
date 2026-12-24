@@ -67,8 +67,9 @@ cargo clippy --workspace --all-targets --features $FEATURES -- -D warnings
 cargo test  --workspace --features $FEATURES
 ```
 
-`test-tools` builds a stand-in for `kicad-cli` that fails in chosen ways. Tests that
-use it are left out without the feature.
+`test-tools` builds a stand-in for `kicad-cli` that fails in chosen ways, and one for
+altium_monkey, which needs Python 3 with its `venv` module. Tests that use them are left
+out without the feature.
 
 Changes to schematics or KiCad boards also need a run against real KiCad. This one runs KiCad 9 and 10 in
 their own container images, as CI does:
@@ -84,6 +85,28 @@ program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every sche
 and board in it too. `ETCHY_KICAD_TEMPLATES` names its templates if they are not in
 `/usr/share/kicad/template`. The cases are described in
 [`corpus/native/kicad/schematics/README.md`](corpus/native/kicad/schematics/README.md).
+
+Altium changes need a run against the real altium_monkey, on the example projects of a
+checkout of it. That does not run in CI, and nothing from it may be added here (it is
+AGPL):
+
+```bash
+ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python ETCHY_TEST_ALTIUM=~/altium_monkey \
+  cargo test -p etchy-convert --features test-tools --test real_altium
+```
+
+One of these tests draws every two things that a bus or harness can meet and compares what
+altium_monkey joins with `crates/etchy-convert/src/altium_joins.txt`, which is the list that
+etchy goes by. For a new version of altium_monkey, or a new drawing in
+`src/testing/joins.rs`, set `ETCHY_WRITE_JOINS=1` to write the list anew, and then once more
+with `cargo test -p etchy-convert --lib altium_joins` to write the table in `docs/TRUST.md`.
+Look at every line that changes.
+
+Another one draws random designs, works out which pins belong together from how each was
+made, and compares that with altium_monkey for every design that etchy accepts. After a
+change to `src/altium_rule.rs`, run more of them, such as
+`ETCHY_RANDOM_DESIGNS=1000..6000`. A design is drawn from its number, so one that fails can
+be drawn again.
 
 `committed_corpus_matches_ground_truth` skips unless the gitignored golden
 corpus is generated; CI generates it and sets `ETCHY_REQUIRE_CORPUS=1` so it

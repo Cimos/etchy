@@ -30,6 +30,8 @@ pub enum ConvertError {
     Cancelled,
     #[error("the netlist from KiCad can't be read: {0}")]
     Netlist(String),
+    #[error("the answer from altium_monkey can't be read: {0}")]
+    Altium(String),
     #[error("{0}")]
     Circuit(#[from] CircuitError),
     #[error("{0}")]

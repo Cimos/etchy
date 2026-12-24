@@ -26,8 +26,12 @@ required-features = ["test-tools"]
 name = "board_cli"
 required-features = ["test-tools"]
 
+[[test]]
+name = "altium_cli"
+required-features = ["test-tools"]
+
 [features]
-test-tools = []
+test-tools = ["etchy-convert/test-tools"]
 # Off by default: the schematic-PDF pixel-diff path (etchy-pdf/hayro) stays out
 # of the default build so the geometric-diff binary keeps its lean dep tree and
 # low MSRV. Turn on with `--features pdf` (release binaries ship it on).

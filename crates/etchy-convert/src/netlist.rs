@@ -33,15 +33,15 @@ pub struct Netlist {
     pub warnings: Vec<Warning>,
 }
 
-struct Limits {
-    bytes: usize,
-    parts: usize,
-    pins: usize,
+pub(crate) struct Limits {
+    pub bytes: usize,
+    pub parts: usize,
+    pub pins: usize,
 }
 
 pub(crate) const MAX_NETLIST_BYTES: usize = 200_000_000;
 
-const LIMITS: Limits = Limits {
+pub(crate) const LIMITS: Limits = Limits {
     bytes: MAX_NETLIST_BYTES,
     parts: 200_000,
     pins: 2_000_000,
@@ -453,21 +453,7 @@ impl Content {
             });
         }
 
-        let mut nets_of: BTreeMap<&Pin, BTreeSet<&str>> = BTreeMap::new();
-        for net in &nets {
-            for pin in &net.pins {
-                nets_of.entry(pin).or_default().insert(&net.name);
-            }
-        }
-        for (pin, on) in nets_of.into_iter().filter(|(_, on)| on.len() > 1) {
-            let on: Vec<&str> = on.into_iter().collect();
-            let text = format!("pin {pin} is on {} nets: {}", on.len(), on.join(", "));
-            warnings.push(Warning::new(
-                WarningKind::PinOnSeveralNets,
-                pin.to_string(),
-                text,
-            ));
-        }
+        warnings.extend(pins_on_several(&nets));
 
         Ok(Netlist {
             circuit: Circuit::new(parts, nets)?.with_variants(variants)?,
@@ -478,6 +464,23 @@ impl Content {
             warnings,
         })
     }
+}
+
+/// A warning for each pin that is on more than one net.
+pub(crate) fn pins_on_several(nets: &[Net]) -> Vec<Warning> {
+    let mut nets_of: BTreeMap<&Pin, BTreeSet<&str>> = BTreeMap::new();
+    for net in nets {
+        for pin in &net.pins {
+            nets_of.entry(pin).or_default().insert(&net.name);
+        }
+    }
+    let several = nets_of.into_iter().filter(|(_, on)| on.len() > 1);
+    let warning = |(pin, on): (&Pin, BTreeSet<&str>)| {
+        let on: Vec<&str> = on.into_iter().collect();
+        let text = format!("pin {pin} is on {} nets: {}", on.len(), on.join(", "));
+        Warning::new(WarningKind::PinOnSeveralNets, pin.to_string(), text)
+    };
+    several.map(warning).collect()
 }
 
 /// `exclude_from_bom` becomes `exclude from bom`.

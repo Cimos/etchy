@@ -17,7 +17,7 @@
 //! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
 //!   INPUT, its folder in place of FOLDER, and in place of COPY what the names of all
 //!   copied sheets start with, before their number. `complain` fills these in too
-//! - `record FILE`: writes the arguments and the current folder to FILE
+//! - `record FILE`: writes the arguments, the current folder and the temporary folder to FILE
 //! - `litter FILE`: writes FILE beside the input, as KiCad does
 //! - `plots FOLDER`: copies the files in FOLDER/gerbers, FOLDER/refilled or FOLDER/drill
 //!   to the folder after `--output`, depending on what is asked for
@@ -113,7 +113,9 @@ fn main() {
             }
             "record" => {
                 let folder = env::current_dir().expect("current folder");
-                let text = format!("{}\n{}\n", args.join("\n"), folder.display());
+                let temp = env::temp_dir();
+                let (folder, temp) = (folder.display(), temp.display());
+                let text = format!("{}\n{folder}\n{temp}\n", args.join("\n"));
                 fs::write(value, text).expect("record");
             }
             "plots" | "plots-if" => {
