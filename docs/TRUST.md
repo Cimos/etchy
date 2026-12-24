@@ -231,6 +231,10 @@ What backs it:
   - the board's edge changed at a zone, or something that copper went around is gone, and the
     copper is the same, or a pad of the zone's own net is new or changed and its copper is not.
 
+  The check has a limit on its work, so that a made-up board can't keep etchy busy for ever.
+  KiCad's largest demos need less than a fifth of it. If it is reached, the same places say
+  that the check was not done to its end.
+
   The exit code does not change for this, as for any warning. On KiCad's demos it speaks up
   for 2 of 18 boards, and filling those again in KiCad does change that copper. It was also
   measured with 250 random edits of Mad_RP2040, each filled again by KiCad 10 to see what is
@@ -283,6 +287,10 @@ What is not compared:
   `${FILENAME}` and `${PROJECTNAME}` are drawn with the real name, also with a warning.
 - **Text in a font you don't have.** KiCad takes another one and etchy shows its message.
   Both sides are drawn the same way, but not as on a computer with the font.
+
+Text whose variables only come to be when others are filled in, such as `${${A}}`, or that has
+KiCad's signs for brackets (`{dollar}`, `{brace}`) written twice over, is refused: KiCad could
+draw something there that etchy did not check.
 
 A zone that was filled and has no copper on a layer, as where another zone covers it, is a
 warning. One that was never filled is an error. An item on a layer that is switched off is

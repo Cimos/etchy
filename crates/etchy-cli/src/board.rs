@@ -144,7 +144,7 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     let mut old = old.with_context(in_old)?;
     let mut new = new.with_context(in_new)?;
     match_drills(&mut old, &mut new);
-    let notes = compare_designs(&old.design, &new.design);
+    let notes = compare_designs(&old.design, &new.design, &cancel);
     let native = Native {
         read_with: old.read_with.clone(),
         old: Side {

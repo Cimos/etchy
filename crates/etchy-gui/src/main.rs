@@ -3728,7 +3728,7 @@ fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<Boa
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let (Some(o), Some(n)) = (&old.native, &new.native) {
-        let notes = etchy_convert::compare_designs(&o.design, &n.design);
+        let notes = etchy_convert::compare_designs(&o.design, &n.design, &Default::default());
         let between = &notes.stale_fills;
         // What can hide a change comes first.
         let mut first = etchy_convert::all_stale_fills(&o.stale_fills, &n.stale_fills, between);

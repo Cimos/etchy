@@ -144,7 +144,7 @@ fn mad_rp2040_boards() {
     // that release: KiCad drew them later than it filled the zones.
     assert_eq!(old.stale_fills.len(), 3, "{:?}", old.stale_fills);
     assert_eq!(new.stale_fills, [""; 0]);
-    let notes = compare_designs(&old.design, &new.design);
+    let notes = compare_designs(&old.design, &new.design, &Cancel::default());
     assert_eq!(notes.stale_fills, [""; 0]);
     let diff = compare(&old, &new);
     assert_eq!(diff.report.layers.len(), 13);
@@ -514,7 +514,7 @@ fn stale_fills_are_said_where_the_plots_are_silent() {
             !changed.iter().any(|c| copper.contains(&c.as_str())),
             "{what}: {changed:?}"
         );
-        let notes = compare_designs(&before.design, &new.design);
+        let notes = compare_designs(&before.design, &new.design, &Cancel::default());
         let said = all_stale_fills(&before.stale_fills, &new.stale_fills, &notes.stale_fills);
         let said = said.join("\n");
         assert_eq!(said.is_empty(), part.is_empty(), "{what}: {said}");
@@ -534,7 +534,8 @@ fn stale_fills_are_found_in_a_board_saved_again() {
     let args = [&args[..], &[path.as_os_str()]].concat();
     let limit = Duration::from_secs(120);
     assert!(run(&tool, &args, limit, &Cancel::default()).unwrap().ok);
-    let text = fs::read_to_string(&path).unwrap();
+    // On Windows KiCad ends lines in another way.
+    let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
     let before = load(&path, &tool).unwrap();
     assert_eq!(before.stale_fills, [""; 0]);
 
@@ -559,7 +560,7 @@ fn stale_fills_are_found_in_a_board_saved_again() {
     for (edited, part) in edits {
         assert_ne!(edited, text);
         let new = load_text(&edited, &tool).unwrap();
-        let notes = compare_designs(&before.design, &new.design);
+        let notes = compare_designs(&before.design, &new.design, &Cancel::default());
         let said = notes.stale_fills.join("\n");
         assert!(said.contains(part), "{part}: {said}");
     }
@@ -637,7 +638,7 @@ fn switched_off_layers_and_saved_plot_settings() {
         "{:?}",
         new.warnings
     );
-    let notes = compare_designs(&before.design, &new.design);
+    let notes = compare_designs(&before.design, &new.design, &Cancel::default());
     assert!(notes.warnings[0].contains("subtractmaskfromsilk"));
     let out = tempfile::tempdir().unwrap();
     let args = ["gerbers", "--layers", "B.SilkS", "--board-plot-params"];
@@ -865,8 +866,12 @@ impl Texts {
         fs::write(self.folder.path().join(name), text).unwrap();
     }
 
+    fn try_load(&self, tool: &Tool) -> Result<NativeBoard, String> {
+        load(&self.folder.path().join("board-v1.kicad_pcb"), tool)
+    }
+
     fn load(&self, tool: &Tool) -> NativeBoard {
-        load(&self.folder.path().join("board-v1.kicad_pcb"), tool).unwrap()
+        self.try_load(tool).unwrap()
     }
 }
 
@@ -910,6 +915,38 @@ fn text_variables_are_compared_as_plotted() {
         assert_eq!(drawn, plain(stands_for), "{text}");
         assert_ne!(drawn, plain("other"), "{text}");
     }
+    // Written twice or more, KiCad would draw the signs, or fill in what etchy did not see
+    // if etchy wrote them once less.
+    let signs = |t: &str| t.replace('{', "{brace}").replace('$', "{dollar}");
+    let twice = signs(&signs("${FILEPATH}"));
+    for text in [
+        twice.clone(),
+        signs(&twice),
+        ["${FILENAME} ", &twice].concat(),
+        ["${FILENAME} ", &signs(&twice)].concat(),
+    ] {
+        let e = Texts::new(&text).try_load(&tool).unwrap_err();
+        assert!(e.contains("signs for brackets"), "{text}: {e}");
+    }
+    let slash = plain("${FILENAME} {brace}slash} {slash}");
+    assert_eq!(slash, plain("board-v1.kicad_pcb {brace}slash} /"));
+    assert_ne!(slash, plain("board-v1.kicad_pcb / /"));
+    // KiCad 10 finds variables that others are the parts of.
+    for (text, part) in [
+        ("${${A}}", "FILEPATH"),
+        ("${A}{FILEPATH}", "$"),
+        ("$${A}", "{FILEPATH}"),
+        ("${A}PATH}", "${FILE"),
+    ] {
+        let board = Texts::new(text);
+        let project = format!(r#"{{ "text_variables": {{ "A": "{part}" }} }}"#);
+        board.write("board-v1.kicad_pro", &project);
+        let e = board.try_load(&tool).unwrap_err();
+        assert!(e.contains("made of parts"), "{text}: {e}");
+    }
+    // Without an end the rest is the name.
+    assert_eq!(plain("a ${FILEPATH"), plain("a FILEPATH"));
+
     if is_ten(&tool) {
         for text in ["@{now()}", "@{random()}", "@{vcsidentifier()}"] {
             let board = Texts::new(text);

@@ -1,7 +1,7 @@
 //! One KiCad board to the Gerber and drill files KiCad makes of it, checked against the
 //! board file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -88,7 +88,7 @@ pub fn all_stale_fills(old: &[String], new: &[String], between: &[String]) -> Ve
 
 /// Whether a warning is one of those that say a fill may be out of date.
 pub fn is_about_stale_fill(warning: &str) -> bool {
-    warning.contains("the copper fill") && warning.contains("may be out of date")
+    warning.contains("the copper fill") && warning.contains("be out of date")
 }
 
 /// What to say beside a result when there are stale fills.
@@ -98,7 +98,7 @@ pub const STALE_RESULT: &str =
 
 /// Compares what is not in the plots: zones that changed while their copper did not, and
 /// the plot settings.
-pub fn compare_designs(old: &DesignFacts, new: &DesignFacts) -> DesignNotes {
+pub fn compare_designs(old: &DesignFacts, new: &DesignFacts, cancel: &Cancel) -> DesignNotes {
     let (o, n) = (&old.plot_settings, &new.plot_settings);
     let names: BTreeSet<&String> = o.keys().chain(n.keys()).collect();
     let names = names
@@ -117,7 +117,7 @@ pub fn compare_designs(old: &DesignFacts, new: &DesignFacts) -> DesignNotes {
         ));
     }
     DesignNotes {
-        stale_fills: stale_between(&old.fills, &new.fills),
+        stale_fills: stale_between(&old.fills, &new.fills, cancel),
         warnings,
     }
 }
@@ -273,7 +273,7 @@ pub fn load_board(
         ));
     }
     let facts = Layers::read(&root).map(|layers| DesignFacts {
-        fills: Fills::read(&root, &layers, project.as_ref(), rules.as_deref()),
+        fills: Fills::read(&root, &layers, project.as_ref(), rules.as_deref(), cancel),
         plot_settings: plan.plot_settings.clone(),
     });
     let facts = Arc::new(facts.map_err(|e| about(path, e))?);
@@ -371,6 +371,7 @@ pub fn load_board(
     let files = check(&plan, written)
         .map_err(|e| ConvertError::Tool(format!("{what} {e}, for {shown}")))?;
 
+    let mut said_already: HashSet<String> = warnings.iter().cloned().collect();
     for (n, out) in said.iter().enumerate() {
         // The drill files come second.
         let printed = without_progress(&out.stdout, n == 1);
@@ -381,10 +382,14 @@ pub fn load_board(
             }
             let line = format!("{}: {line}", tool.name);
             // Both runs read the board and complain about the same things.
-            if !warnings.contains(&line) {
+            if said_already.insert(line.clone()) {
                 warnings.push(line);
             }
         }
+    }
+    let stale_fills = facts.fills.problems(cancel);
+    if cancel.is_cancelled() {
+        return Err(ConvertError::Cancelled);
     }
     Ok(NativeBoard {
         files,
@@ -393,7 +398,7 @@ pub fn load_board(
         sources,
         folders,
         left_out: plan.left_out,
-        stale_fills: facts.fills.problems(),
+        stale_fills,
         warnings,
         design: facts,
     })

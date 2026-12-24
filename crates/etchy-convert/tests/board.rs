@@ -499,10 +499,10 @@ fn stale_fills_are_found() {
         "(xy 9 0) (xy 9 12)",
     );
     let new = bench.load().unwrap();
-    let notes = compare_designs(&old.design, &new.design);
+    let notes = compare_designs(&old.design, &new.design, &Cancel::default());
     assert!(notes.stale_fills[0].contains("outline"), "{notes:?}");
     assert_eq!(
-        compare_designs(&old.design, &old.design).stale_fills,
+        compare_designs(&old.design, &old.design, &Cancel::default()).stale_fills,
         [""; 0]
     );
 }
@@ -519,7 +519,7 @@ fn saved_plot_settings_are_listed() {
     );
     let new = bench.load().unwrap();
     assert!(new.warnings[0].contains("subtractmaskfromsilk yes"));
-    let notes = compare_designs(&old.design, &new.design);
+    let notes = compare_designs(&old.design, &new.design, &Cancel::default());
     assert!(notes.warnings[0].contains("subtractmaskfromsilk: old not set, new yes"));
 }
 

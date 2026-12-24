@@ -4,7 +4,7 @@
 //! or the place of the file. The copy keeps what is drawn and nothing that would make
 //! KiCad open or write another file.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -52,14 +52,18 @@ pub(crate) fn copy_board(
         name,
         stem: name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         left: Cell::new(MAX_ALL_TEXT),
+        refused: RefCell::default(),
     };
     let texts = Texts::read(&root, project, plotted, &fill);
     texts.check_size()?;
     let mut changes = Changes::default();
-    changes.collect(&root, &fill)?;
+    changes.collect(&root, &fill, Signs::Read)?;
     let project = project.map(|project| only_what_is_drawn(project, &fill));
     if fill.left.get() == 0 {
         return bad("uses the name of its file so often that etchy does not read it");
+    }
+    if let Some(why) = fill.refused.take() {
+        return bad(why);
     }
     let notes = texts.notes(&root);
     // Two of these for a large board are more than is needed.
@@ -74,7 +78,15 @@ pub(crate) fn copy_board(
         from = place.end;
     }
     board.extend_from_slice(&bytes[from..]);
-    changes.check(&board)?;
+    // What KiCad will read has to pass, not what etchy was given.
+    let root = changes.check(&board)?;
+    let written: Option<Value> = match &project {
+        Some(bytes) => serde_json::from_slice(bytes).ok(),
+        None => None,
+    };
+    let texts = Texts::read(&root, written.as_ref(), plotted, &fill);
+    texts.check_size()?;
+    texts.check_parts()?;
     Ok(Copied {
         board,
         project,
@@ -196,9 +208,9 @@ impl Changes {
         self.list.push((place, change));
     }
 
-    fn collect(&mut self, node: &Node, fill: &Fill) -> Result<(), ConvertError> {
+    fn collect(&mut self, node: &Node, fill: &Fill, signs: Signs) -> Result<(), ConvertError> {
         if let Some(text) = node.text() {
-            let settled = fill.settle(text);
+            let settled = fill.settle(text, signs);
             if settled == text {
                 self.nodes += 1;
             } else {
@@ -220,19 +232,23 @@ impl Changes {
                 // KiCad names each plot after the user's name for the layer. Only the
                 // table of the board has rows.
                 let is_table = name == Some("layers");
+                let signs = match name {
+                    Some("title_block") => Signs::Keep,
+                    _ => signs,
+                };
                 for child in children {
                     match child.as_list().filter(|_| is_table) {
                         Some(row) => {
                             self.nodes += 1;
                             for (at, word) in row.iter().enumerate() {
                                 if at < 3 {
-                                    self.collect(word, fill)?;
+                                    self.collect(word, fill, signs)?;
                                 } else {
                                     self.add(word, Change::Nothing);
                                 }
                             }
                         }
-                        None => self.collect(child, fill)?,
+                        None => self.collect(child, fill, signs)?,
                     }
                 }
             }
@@ -286,7 +302,7 @@ impl Changes {
 
     /// Reads the copy as KiCad will and looks for anything that etchy did not mean to
     /// write.
-    fn check(&self, board: &[u8]) -> Result<(), ConvertError> {
+    fn check(&self, board: &[u8]) -> Result<Node, ConvertError> {
         let (root, nodes) = read_counted(board)?;
         let wrong = |what: &str| bad(format!("can't be copied safely: {what}"));
         if nodes != self.nodes {
@@ -323,7 +339,7 @@ impl Changes {
         }
         match meant.next() {
             Some(_) => wrong("the copy lacks a font"),
-            None => Ok(()),
+            None => Ok(root),
         }
     }
 }
@@ -386,7 +402,7 @@ fn only_what_is_drawn(project: &Value, fill: &Fill) -> Vec<u8> {
     }
     let variables = project["text_variables"].as_object().into_iter().flatten();
     let variables = variables.filter_map(|(name, text)| {
-        let text = fill.settle(text.as_str()?);
+        let text = fill.settle(text.as_str()?, Signs::Keep);
         Some((name.clone(), Value::from(text)))
     });
     copy["text_variables"] = Value::Object(variables.collect());
@@ -462,11 +478,27 @@ fn last_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-/// `(before, kind, inside, after)` for the first `${...}` or `@{...}` of a text.
-fn first_variable(text: &str) -> Option<(&str, char, &str, &str)> {
+/// A `${...}` or `@{...}` in a text.
+struct Variable<'a> {
+    before: &'a str,
+    kind: char,
+    inside: &'a str,
+    after: &'a str,
+    /// KiCad takes all the rest as the name if there is no last bracket.
+    closed: bool,
+}
+
+fn first_variable(text: &str) -> Option<Variable<'_>> {
     let mut start = None;
     let mut open = 0usize;
     let bytes = text.as_bytes();
+    let variable = |from: usize, end: Option<usize>| Variable {
+        before: &text[..from],
+        kind: char::from(bytes[from]),
+        inside: &text[from + 2..end.unwrap_or(text.len())],
+        after: end.map_or("", |end| &text[end + 1..]),
+        closed: end.is_some(),
+    };
     for (at, byte) in bytes.iter().enumerate() {
         match (start, byte) {
             (None, b'$' | b'@') if bytes.get(at + 1) == Some(&b'{') => start = Some(at),
@@ -474,27 +506,58 @@ fn first_variable(text: &str) -> Option<(&str, char, &str, &str)> {
             (Some(from), b'}') => {
                 open -= 1;
                 if open == 0 {
-                    let kind = char::from(bytes[from]);
-                    let inside = &text[from + 2..at];
-                    return Some((&text[..from], kind, inside, &text[at + 1..]));
+                    return Some(variable(from, Some(at)));
                 }
             }
             _ => {}
         }
     }
-    None
+    start.map(|from| variable(from, None))
 }
 
+/// KiCad's signs for characters that have a meaning of their own, as `{slash}`.
+const SIGNS: [(&str, &str); 14] = [
+    ("dblquote", "\""),
+    ("quote", "'"),
+    ("lt", "<"),
+    ("gt", ">"),
+    ("backslash", "\\"),
+    ("slash", "/"),
+    ("bar", "|"),
+    ("comma", ","),
+    ("colon", ":"),
+    ("space", " "),
+    ("dollar", "$"),
+    ("tab", "\t"),
+    ("return", "\n"),
+    ("brace", "{"),
+];
+
+/// Whether KiCad reads the signs in a text. In the text of an item it does, once. The
+/// title block and the text variables of the project it takes as they are.
+#[derive(Clone, Copy, PartialEq)]
+enum Signs {
+    Read,
+    Keep,
+}
+
+/// What KiCad 10 writes for itself in place of `\\${` while it fills in a text.
+const MARKERS: [&str; 2] = ["<<<ESC_DOLLAR:", "<<<ESC_AT:"];
+
 /// Text as KiCad draws it: `{slash}` is `/` there, and `{dollar}{brace}X}` is `${X}`,
-/// which it then fills in.
-fn unescaped(text: &str) -> String {
+/// which it then fills in. Nothing if there are brackets in brackets beyond what etchy
+/// follows.
+fn unescaped(text: &str) -> Option<String> {
     unescaped_to(text, 0)
 }
 
-fn unescaped_to(text: &str, level: usize) -> String {
+fn unescaped_to(text: &str, level: usize) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('{') {
+        if level > MAX_LEVELS {
+            return None;
+        }
         out.push_str(before);
         let mut open = 1;
         let end = after.bytes().position(|b| {
@@ -502,34 +565,14 @@ fn unescaped_to(text: &str, level: usize) -> String {
             open == 0
         });
         let inside = &after[..end.unwrap_or(after.len())];
-        // One of these signs before the bracket gives it another meaning.
-        let is_kept = before.ends_with(['$', '~', '^', '_']);
-        let put = match inside {
-            _ if is_kept || end.is_none() => None,
-            "dblquote" => Some("\""),
-            "quote" => Some("'"),
-            "lt" => Some("<"),
-            "gt" => Some(">"),
-            "backslash" => Some("\\"),
-            "slash" => Some("/"),
-            "bar" => Some("|"),
-            "comma" => Some(","),
-            "colon" => Some(":"),
-            "space" => Some(" "),
-            "dollar" => Some("$"),
-            "tab" => Some("\t"),
-            "return" => Some("\n"),
-            "brace" => Some("{"),
-            _ => None,
-        };
-        match put {
-            Some(put) => out.push_str(put),
+        // One of these before the bracket gives it another meaning.
+        let is_kept = before.ends_with(['$', '~', '^', '_']) || end.is_none();
+        let sign = SIGNS.iter().find(|(name, _)| *name == inside && !is_kept);
+        match sign {
+            Some((_, put)) => out.push_str(put),
             None => {
                 out.push('{');
-                match level < MAX_LEVELS {
-                    true => out.push_str(&unescaped_to(inside, level + 1)),
-                    false => out.push_str(inside),
-                }
+                out.push_str(&unescaped_to(inside, level + 1)?);
                 if end.is_some() {
                     out.push('}');
                 }
@@ -538,7 +581,19 @@ fn unescaped_to(text: &str, level: usize) -> String {
         rest = end.map_or("", |end| &after[end + 1..]);
     }
     out.push_str(rest);
-    out
+    Some(out)
+}
+
+/// Text that KiCad reads as the given one.
+fn escaped(text: &str) -> Option<String> {
+    let mut out = text.to_string();
+    if unescaped(text)? != text {
+        // The last one is in what is written here, and no text with it gets this far.
+        for (name, _) in SIGNS.iter().filter(|(name, _)| *name != "brace") {
+            out = out.replace(&format!("{{{name}}}"), &format!("{{brace}}{name}}}"));
+        }
+    }
+    (unescaped(&out)? == text).then_some(out)
 }
 
 /// Fills in what KiCad would take from the computer and not from the design.
@@ -548,22 +603,50 @@ struct Fill<'a> {
     /// How much may still be written in place of variables. A short one in a small file
     /// can stand for a long name, and be there very many times.
     left: Cell<usize>,
+    /// Why the board can't be copied, if there is a text that etchy can't settle.
+    refused: RefCell<Option<String>>,
 }
 
 impl Fill<'_> {
     /// The date, the time, a path and git's state become their own names, which are the
     /// same on both sides. The name of the file is filled in as it is.
-    fn settle(&self, text: &str) -> String {
-        if !may_have_variables(text) {
+    fn settle(&self, text: &str, signs: Signs) -> String {
+        if !may_have_variables(text) && !MARKERS.iter().any(|m| text.contains(m)) {
             return text.into();
         }
-        let shown = unescaped(text);
-        let settled = self.settle_to(&shown, 0);
+        self.settled(text, signs).unwrap_or_else(|| {
+            self.refused.borrow_mut().get_or_insert_with(|| {
+                format!(
+                    "has text with KiCad's signs for brackets in a way that etchy can't be \
+                     sure of: \"{}\"",
+                    start_of(text)
+                )
+            });
+            text.into()
+        })
+    }
+
+    /// Nothing if KiCad could read something else than what is checked here.
+    fn settled(&self, text: &str, signs: Signs) -> Option<String> {
+        let shown = match signs {
+            Signs::Read => unescaped(text)?,
+            Signs::Keep => text.into(),
+        };
+        let settled = self.settle_to(&shown, 0)?;
+        let left = ["{dollar}", "{brace}"].iter().chain(&MARKERS);
+        if left.into_iter().any(|part| settled.contains(part)) {
+            return None;
+        }
         // Text that stays the same is left as it was written.
         if settled == shown {
-            text.into()
-        } else {
-            settled
+            return Some(text.into());
+        }
+        if self.settle_to(&settled, 0)? != settled {
+            return None;
+        }
+        match signs {
+            Signs::Read => escaped(&settled),
+            Signs::Keep => Some(settled),
         }
     }
 
@@ -575,18 +658,17 @@ impl Fill<'_> {
         }
     }
 
-    fn settle_to(&self, text: &str, level: usize) -> String {
+    fn settle_to(&self, text: &str, level: usize) -> Option<String> {
         let mut out = String::new();
         let mut rest = text;
-        while let Some((before, kind, inside, after)) = first_variable(rest) {
-            out.push_str(before);
-            let inside = if level < MAX_LEVELS {
-                self.settle_to(inside, level + 1)
-            } else {
-                inside.to_string()
-            };
+        while let Some(found) = first_variable(rest) {
+            if level > MAX_LEVELS {
+                return None;
+            }
+            out.push_str(found.before);
+            let inside = self.settle_to(found.inside, level + 1)?;
             let name = last_name(&inside);
-            match kind {
+            match found.kind {
                 '$' if name == "FILENAME" => self.write(&mut out, self.name),
                 '$' if name == "PROJECTNAME" => self.write(&mut out, self.stem),
                 '$' if FROM_OUTSIDE.contains(&name) => out.push_str(name),
@@ -594,14 +676,44 @@ impl Fill<'_> {
                 kind => {
                     out.extend([kind, '{']);
                     out.push_str(&inside);
-                    out.push('}');
+                    if found.closed {
+                        out.push('}');
+                    }
                 }
             }
-            rest = after;
+            rest = found.after;
         }
         out.push_str(rest);
-        out
+        Some(out)
     }
+}
+
+fn start_of(text: &str) -> String {
+    text.chars().take(40).collect()
+}
+
+/// Whether a name can end in one of the variables from outside. In place of each `\0` of
+/// the name anything can be.
+fn may_be_from_outside(name: &str) -> bool {
+    let name = last_name(name);
+    let mut parts = name.split('\0');
+    let first = parts.next().unwrap_or_default();
+    let parts: Vec<&str> = parts.collect();
+    FROM_OUTSIDE.iter().chain(&FROM_NAME).any(|outside| {
+        let Some(mut rest) = outside.strip_prefix(first) else {
+            return false;
+        };
+        let Some((last, between)) = parts.split_last() else {
+            return rest.is_empty();
+        };
+        for part in between {
+            match rest.split_once(part) {
+                Some((_, after)) => rest = after,
+                None => return false,
+            }
+        }
+        rest.ends_with(last)
+    })
 }
 
 /// The texts of a board and what the variables in them can stand for.
@@ -618,21 +730,21 @@ impl Texts {
             shown: Vec::new(),
             values: BTreeMap::new(),
         };
-        texts.add("FILENAME", fill.name);
-        texts.add("PROJECTNAME", fill.stem);
+        texts.add_as_is("FILENAME", fill.name);
+        texts.add_as_is("PROJECTNAME", fill.stem);
         let project = project.and_then(|p| p["text_variables"].as_object());
         for (name, text) in project.into_iter().flatten() {
-            texts.add(name, text.as_str().unwrap_or_default());
+            texts.add_as_is(name, text.as_str().unwrap_or_default());
         }
         for line in lists(root, "title_block").flat_map(|n| n.as_list().unwrap_or_default()) {
             let words = line.as_list().unwrap_or_default();
             let word = |n: usize| words.get(n).and_then(Node::text).unwrap_or_default();
             match word(0) {
-                "title" => texts.add("TITLE", word(1)),
-                "date" => texts.add("ISSUE_DATE", word(1)),
-                "rev" => texts.add("REVISION", word(1)),
-                "company" => texts.add("COMPANY", word(1)),
-                "comment" => texts.add(&format!("COMMENT{}", word(1)), word(2)),
+                "title" => texts.add_as_is("TITLE", word(1)),
+                "date" => texts.add_as_is("ISSUE_DATE", word(1)),
+                "rev" => texts.add_as_is("REVISION", word(1)),
+                "company" => texts.add_as_is("COMPANY", word(1)),
+                "comment" => texts.add_as_is(&format!("COMMENT{}", word(1)), word(2)),
                 _ => {}
             }
         }
@@ -641,8 +753,14 @@ impl Texts {
     }
 
     fn add(&mut self, name: &str, text: &str) {
-        let shown = may_have_variables(text).then(|| unescaped(text));
-        let text = shown.as_deref().unwrap_or(text);
+        // Also signs that are no variable yet can become a part of one.
+        match text.contains('{').then(|| unescaped(text)).flatten() {
+            Some(shown) => self.add_as_is(name, &shown),
+            None => self.add_as_is(name, text),
+        }
+    }
+
+    fn add_as_is(&mut self, name: &str, text: &str) {
         let values = self.values.entry(name.to_ascii_lowercase()).or_default();
         if !values.contains(text) {
             values.insert(text.into());
@@ -676,7 +794,7 @@ impl Texts {
                 }
                 _ => None,
             };
-            let text = text.filter(|t| may_have_variables(t)).map(unescaped);
+            let text = text.filter(|t| may_have_variables(t)).and_then(unescaped);
             if let Some(text) = text.filter(|t| has_variables(t)) {
                 let mut layers = lists(child, "layer").chain(lists(node, "layer"));
                 let layer = layers.next().and_then(|l| l.as_list()?.get(1)?.text());
@@ -694,7 +812,13 @@ impl Texts {
         let mut queue: Vec<(&str, usize)> = plotted.map(|(text, _)| (text.as_str(), 0)).collect();
         while let Some((text, level)) = queue.pop() {
             let mut rest = text;
-            while let Some((_, kind, inside, after)) = first_variable(rest) {
+            while let Some(found_one) = first_variable(rest) {
+                let Variable {
+                    kind,
+                    inside,
+                    after,
+                    ..
+                } = found_one;
                 rest = after;
                 if level < MAX_LEVELS {
                     queue.push((inside, level + 1));
@@ -725,7 +849,7 @@ impl Texts {
             let size = self.size(text, 0, &mut known);
             all = all.saturating_add(size);
             if size > MAX_TEXT || all > MAX_ALL_TEXT {
-                let start: String = text.chars().take(40).collect();
+                let start = start_of(text);
                 return bad(format!(
                     "has text that comes to more than etchy reads with its variables filled \
                      in: \"{start}\""
@@ -743,7 +867,13 @@ impl Texts {
     ) -> usize {
         let mut size = text.len();
         let mut rest = text;
-        while let Some((_, kind, inside, after)) = first_variable(rest) {
+        while let Some(found) = first_variable(rest) {
+            let Variable {
+                kind,
+                inside,
+                after,
+                ..
+            } = found;
             rest = after;
             if level >= MAX_LEVELS {
                 break;
@@ -767,6 +897,99 @@ impl Texts {
             size = size.saturating_add(value);
         }
         size
+    }
+
+    /// Refuses variables that only come to be when others are filled in: KiCad 10 looks
+    /// for them again, and could then draw where the copy is, or the time.
+    fn check_parts(&self) -> Result<(), ConvertError> {
+        let values = || self.values.values().flatten();
+        let ends = values().any(|v| v.ends_with(['$', '@']));
+        let begins = values().any(|v| v.starts_with('{'));
+        let open = values().find(|v| {
+            let mut rest = v.as_str();
+            while let Some(found) = first_variable(rest) {
+                if !found.closed {
+                    return true;
+                }
+                rest = found.after;
+            }
+            false
+        });
+        let texts = self.shown.iter().map(|(text, _)| text);
+        let texts = texts.chain(values().filter(|v| has_variables(v)));
+        let made = texts.chain(open).find(|text| {
+            open == Some(text) || self.is_made_of_parts(text, (ends, begins), 0).is_none()
+        });
+        match made {
+            Some(text) => bad(format!(
+                "has text with a variable that is made of parts, which etchy does not follow: \
+                 \"{}\"",
+                start_of(text)
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The text with `\0` in place of its variables, or nothing if they or what is around
+    /// them can come to be another variable. `ends` and `begins` say whether there is a
+    /// value that ends or begins like one.
+    fn is_made_of_parts(
+        &self,
+        text: &str,
+        (ends, begins): (bool, bool),
+        level: usize,
+    ) -> Option<String> {
+        if level > MAX_LEVELS {
+            return None;
+        }
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(found) = first_variable(rest) {
+            let (before, after) = (found.before, found.after);
+            let follows = before.is_empty() && !out.is_empty();
+            let joined = begins && (before.ends_with(['$', '@']) || (follows && ends))
+                || ends && after.starts_with('{');
+            let name = self.is_made_of_parts(found.inside, (ends, begins), level + 1)?;
+            let has_parts = name.contains('\0');
+            let wrong = match found.kind {
+                '$' if has_parts => match self.only_part(found.inside) {
+                    Some(names) => names.iter().any(|name| may_be_from_outside(name)),
+                    None => may_be_from_outside(&name),
+                },
+                '$' => false,
+                _ => {
+                    let sign = name.contains(['$', '@']) || (has_parts && ends);
+                    let bracket =
+                        name.contains('{') || (has_parts && begins) || after.starts_with('{');
+                    sign && bracket
+                }
+            };
+            if joined || wrong {
+                return None;
+            }
+            out.push_str(before);
+            out.push('\0');
+            rest = after;
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
+    /// Everything that a name with one simple variable in it can be.
+    fn only_part(&self, inside: &str) -> Option<Vec<String>> {
+        let found = first_variable(inside)?;
+        let simple = found.kind == '$' && found.closed && !has_variables(found.inside);
+        if !simple || has_variables(found.after) {
+            return None;
+        }
+        let values = self
+            .values
+            .get(&last_name(found.inside).to_ascii_lowercase())?;
+        // This is done for every such name, so only for a few short values.
+        let short = |v: &String| v.len() < 200 && !has_variables(v);
+        let plain = values.len() < 20 && inside.len() < 200 && values.iter().all(short);
+        let name = |v: &String| [found.before, v.as_str(), found.after].concat();
+        plain.then(|| values.iter().map(name).collect())
     }
 
     fn notes(&self, root: &Node) -> Vec<String> {
@@ -989,9 +1212,10 @@ mod tests {
             name: "x",
             stem: "x",
             left: Cell::new(100),
+            refused: RefCell::default(),
         };
         let mut changes = Changes::default();
-        changes.collect(&root, &fill).unwrap();
+        changes.collect(&root, &fill, Signs::Read).unwrap();
         changes.check(text.as_bytes()).unwrap();
         let edits = [
             ("(net 1 \"a\")", "(net 1 \"a\") (net 2 \"b\")"),
@@ -1070,6 +1294,82 @@ mod tests {
         }
     }
 
+    /// KiCad reads its signs for brackets once more in what etchy writes.
+    #[test]
+    fn what_kicad_reads_is_what_was_checked() {
+        let silk = |t: &str| format!("(gr_text \"{t}\" (layer \"F.SilkS\"))");
+        let read = |t: &str| copy(&silk(t), None);
+        let signs = |t: &str| t.replace('{', "{brace}").replace('$', "{dollar}");
+        let once = signs("${FILEPATH}");
+        let (twice, thrice) = (signs(&once), signs(&signs(&once)));
+        for text in [&twice, &thrice] {
+            for text in [text.clone(), ["${FILENAME} ", text].concat()] {
+                let e = read(&text).unwrap_err();
+                assert!(e.contains("signs for brackets"), "{text}: {e}");
+            }
+        }
+        // Another sign is written so that KiCad reads it as before.
+        let (board, _, _) = read("${FILENAME} {brace}slash} {slash}").unwrap();
+        assert!(board.contains("my.v1.kicad_pcb {brace}slash} /"), "{board}");
+        // Without an end KiCad takes the rest as the name.
+        let (board, _, notes) = read("a ${FILEPATH").unwrap();
+        assert!(board.contains("\"a FILEPATH\""), "{board}");
+        assert_eq!(notes.len(), 1);
+        assert!(read("<<<ESC_DOLLAR:FILEPATH}").is_err());
+        // One bracket in another without an end.
+        assert!(read(&format!("{}FILEPATH{}", "${".repeat(40), "}".repeat(40))).is_err());
+    }
+
+    /// KiCad 10 looks for variables again in what it has filled in.
+    #[test]
+    fn a_variable_made_of_parts_is_refused() {
+        let read = |text: &str, a: &str, b: &str| {
+            let project = json!({ "text_variables": { "A": a, "B": b } });
+            copy(
+                &format!("(gr_text \"{text}\" (layer \"F.SilkS\"))"),
+                Some(project),
+            )
+        };
+        for (text, a, b) in [
+            ("${${A}}", "FILEPATH", ""),
+            ("${FILE${A}}", "PATH", ""),
+            ("${FILE${A}${B}}", "PA", "TH"),
+            ("${${A}}", "${B}", "FILEPATH"),
+            ("${A}{FILEPATH}", "$", ""),
+            ("$${A}", "{FILEPATH}", ""),
+            ("${A}${B}", "$", "{FILEPATH}"),
+            ("${A}PATH}", "${FILE", ""),
+            ("${B}", "$", "${A}{FILEPATH}"),
+            ("@{'$' + '{FILEPATH}'}", "", ""),
+            ("@{'${A}' + '${B}'}", "$", "{FILEPATH}"),
+            ("${@{'FILE' + 'PATH'}}", "", ""),
+        ] {
+            let e = read(text, a, b).unwrap_err();
+            assert!(e.contains("made of parts"), "{text} {a} {b}: {e}");
+        }
+        for (text, a, b) in [
+            ("${A}${B}", "x", "y"),
+            ("${J1:UNIT(${A})}", "FILEPATH", ""),
+            ("${${A}}", "B", "y"),
+            ("cost ${A}", "5 $", ""),
+            ("${A} {x}", "5 $", ""),
+            ("@{'$' + 5}", "", ""),
+            ("@{${A} + 1}", "2", ""),
+        ] {
+            assert!(read(text, a, b).is_ok(), "{text} {a} {b}");
+        }
+    }
+
+    /// Its text variables and title block KiCad takes as they are written.
+    #[test]
+    fn signs_in_values_are_not_read() {
+        let project = json!({ "text_variables": { "A": "x{slash}${FILENAME}" } });
+        let body = r#"(title_block (title "x{slash}${FILENAME}"))"#;
+        let (board, project, _) = copy(body, Some(project)).unwrap();
+        assert!(board.contains("x{slash}my.v1.kicad_pcb"), "{board}");
+        assert!(project.contains("x{slash}my.v1.kicad_pcb"), "{project}");
+    }
+
     #[test]
     fn notes_are_about_plotted_text_only() {
         let title = r#"(title_block (date "${CURRENT_DATE}"))"#;
@@ -1118,12 +1418,15 @@ mod tests {
         // The same behind KiCad's signs for brackets.
         assert!(read(&text(&"{dollar}{brace}B}".repeat(2))).is_err());
         let _ = read(&text(&"{".repeat(1_000_000)));
+        // A name with a part that has a long value, very many times.
+        let long = json!({ "text_variables": { "L": "x".repeat(900_000) } });
+        let _ = copy(&text(&"${a${L}}".repeat(50_000)), Some(long));
         // One inside another, and none that ends.
         let deep = format!("{}{}", "${".repeat(300_000), "}".repeat(300_000));
         // It is not of use what these give, only that they end.
         let _ = read(&text(&deep));
         let _ = read(&text(&"${".repeat(1_000_000)));
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 
     #[test]

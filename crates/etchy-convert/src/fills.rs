@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;
 use std::hash::{Hash, Hasher};
 
@@ -15,6 +15,7 @@ use etchy_kicad::Node;
 
 use crate::board_plan::{LayerSet, Layers};
 use crate::sheets::{head, lists, value, version};
+use crate::Cancel;
 
 /// In nm. KiCad's own numbers have the same range.
 type Point = (i32, i32);
@@ -29,6 +30,12 @@ const OUTSIDE: f64 = 15_000.0;
 /// Pairs of lines compared for one board. More is not a design but an attempt to keep
 /// etchy busy.
 const MAX_WORK: u64 = 300_000_000;
+
+/// Points in the outlines and filled areas of one board, with those that arcs become.
+const MAX_POINTS: usize = 20_000_000;
+/// Past so many points from arcs, each further arc gets only a few.
+const MANY_ARC_POINTS: usize = 4_000_000;
+const FEW_STEPS: u32 = 16;
 
 /// Zones named in the warnings.
 const MAX_NAMED: usize = 10;
@@ -100,6 +107,8 @@ pub struct Fills {
     format: u64,
     /// The rules and net classes, for all zones.
     rules: String,
+    /// There was too much to read, so nothing of it is kept.
+    too_big: bool,
 }
 
 fn to_nm(mm: f64) -> i32 {
@@ -145,8 +154,63 @@ impl Place {
     }
 }
 
-/// Points on the arc from `a` through `m` to `b`, at most 2 microns off, without `a`.
-fn arc(a: (f64, f64), m: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+/// Counts the points that a board comes to. A short arc in the file can be many.
+#[derive(Default)]
+struct Points {
+    all: Cell<usize>,
+    of_arcs: Cell<usize>,
+}
+
+impl Points {
+    fn add(&self, count: usize) {
+        self.all.set(self.all.get().saturating_add(count));
+    }
+
+    fn is_too_much(&self) -> bool {
+        self.all.get() > MAX_POINTS
+    }
+
+    /// Points on an arc, see [`arc`].
+    fn arc(&self, a: (f64, f64), m: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+        let most = match self.of_arcs.get() {
+            0..MANY_ARC_POINTS => 512,
+            _ => FEW_STEPS,
+        };
+        let points = arc(a, m, b, most);
+        self.add(points.len());
+        self.of_arcs.set(self.of_arcs.get() + points.len());
+        points
+    }
+
+    /// `(pts (xy 0 0) (arc (start ..) (mid ..) (end ..)))`
+    fn outline(&self, node: &Node) -> Vec<(f64, f64)> {
+        let mut points = Vec::new();
+        for part in lists(node, "pts").flat_map(|p| p.as_list().unwrap_or_default()) {
+            if self.is_too_much() {
+                break;
+            }
+            match head(part) {
+                Some("xy") => {
+                    self.add(1);
+                    points.extend(point_at(part));
+                }
+                Some("arc") => {
+                    let ends = (point(part, "start"), point(part, "mid"), point(part, "end"));
+                    if let (Some(a), Some(m), Some(b)) = ends {
+                        points.push(a);
+                        points.extend(self.arc(a, m, b));
+                    }
+                }
+                _ => {}
+            }
+        }
+        points
+    }
+}
+
+/// Points on the arc from `a` through `m` to `b`, at most 2 microns off if `most` steps
+/// allow that, without `a`.
+fn arc(a: (f64, f64), m: (f64, f64), b: (f64, f64), most: u32) -> Vec<(f64, f64)> {
     let d = 2.0 * (a.0 * (m.1 - b.1) + m.0 * (b.1 - a.1) + b.0 * (a.1 - m.1));
     if d.abs() < 1e-9 {
         return vec![b];
@@ -165,29 +229,12 @@ fn arc(a: (f64, f64), m: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
         sweep -= 2.0 * PI;
     }
     let step = 2.0 * (1.0 - (0.002 / radius).min(1.0)).acos();
-    let steps = (sweep.abs() / step.max(1e-3)).ceil().clamp(1.0, 512.0) as u32;
+    let steps = (sweep.abs() / step.max(1e-3))
+        .ceil()
+        .clamp(1.0, f64::from(most)) as u32;
     let along = (1..steps).map(|n| from + sweep * f64::from(n) / f64::from(steps));
     let along = along.map(|t| (centre.0 + radius * t.cos(), centre.1 + radius * t.sin()));
     along.chain([b]).collect()
-}
-
-/// `(pts (xy 0 0) (arc (start ..) (mid ..) (end ..)))`
-fn outline(node: &Node) -> Vec<(f64, f64)> {
-    let mut points = Vec::new();
-    for part in lists(node, "pts").flat_map(|p| p.as_list().unwrap_or_default()) {
-        match head(part) {
-            Some("xy") => points.extend(point_at(part)),
-            Some("arc") => {
-                let ends = (point(part, "start"), point(part, "mid"), point(part, "end"));
-                if let (Some(a), Some(m), Some(b)) = ends {
-                    points.push(a);
-                    points.extend(arc(a, m, b));
-                }
-            }
-            _ => {}
-        }
-    }
-    points
 }
 
 /// Reads a board that [`crate::plan_board`] accepts.
@@ -195,7 +242,10 @@ struct Reader<'a> {
     layers: &'a Layers,
     out: Fills,
     /// The nets by the number or name that items have.
-    nets: BTreeMap<String, u32>,
+    nets: HashMap<String, u32>,
+    /// The nets by name. Two numbers with one name are one net.
+    names: HashMap<String, u32>,
+    points: Points,
 }
 
 impl Reader<'_> {
@@ -211,12 +261,21 @@ impl Reader<'_> {
             None => {
                 // From KiCad 10 the name itself is there.
                 let name = net.get(2).and_then(Node::text).unwrap_or(key);
-                let at = self.out.nets.len() as u32;
-                self.out.nets.push(name.into());
+                let at = self.net_named(name);
                 self.nets.insert(key.into(), at);
                 at
             }
         }
+    }
+
+    fn net_named(&mut self, name: &str) -> u32 {
+        if let Some(at) = self.names.get(name) {
+            return *at;
+        }
+        let at = self.out.nets.len() as u32;
+        self.out.nets.push(name.into());
+        self.names.insert(name.into(), at);
+        at
     }
 
     fn put(&mut self, mut item: Item) {
@@ -242,7 +301,7 @@ impl Reader<'_> {
         let points = match kind {
             "line" => own("start").into_iter().chain(own("end")).collect(),
             "arc" => match (own("start"), own("mid"), own("end")) {
-                (Some(a), Some(m), Some(b)) => [vec![a], arc(a, m, b)].concat(),
+                (Some(a), Some(m), Some(b)) => [vec![a], self.points.arc(a, m, b)].concat(),
                 _ => return,
             },
             "circle" => match (own("center"), own("end")) {
@@ -250,7 +309,10 @@ impl Reader<'_> {
                     let r = (c.0 - e.0).hypot(c.1 - e.1);
                     closed = true;
                     let at = |t: f64| (c.0 + r * t.cos(), c.1 + r * t.sin());
-                    let half = |from: f64| arc(at(from), at(from + PI / 2.0), at(from + PI));
+                    let half = |from: f64| {
+                        self.points
+                            .arc(at(from), at(from + PI / 2.0), at(from + PI))
+                    };
                     [half(0.0), half(PI)].concat()
                 }
                 _ => return,
@@ -264,7 +326,7 @@ impl Reader<'_> {
             },
             "poly" => {
                 closed = true;
-                outline(node)
+                self.points.outline(node)
             }
             _ => return,
         };
@@ -367,7 +429,7 @@ impl Reader<'_> {
                             points.push(b);
                         } else {
                             let d = by * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
-                            points.extend(arc(a, (x * (w2 - d), y * (h2 - d)), b));
+                            points.extend(self.points.arc(a, (x * (w2 - d), y * (h2 - d)), b));
                         }
                     }
                     let points = points.iter().map(|(x, y)| (x + offset.0, y + offset.1));
@@ -427,7 +489,7 @@ impl Reader<'_> {
                 .map(|(x, y)| (to_nm(x), to_nm(y)))
                 .collect()
         };
-        let polygons = lists(node, "polygon").map(|p| nm(outline(p)));
+        let polygons = lists(node, "polygon").map(|p| nm(self.points.outline(p)));
         let polygons: Vec<Vec<Point>> = polygons.filter(|p| p.len() > 2).collect();
         if let Some(keepout) = lists(node, "keepout").next() {
             if value(keepout, "copperpour") == Some("not_allowed") {
@@ -466,7 +528,7 @@ impl Reader<'_> {
             let own = self.layers.set_of(area).and(self.layers.all_copper());
             let own = if own.is_empty() { on } else { own };
             on = on.with(own);
-            let points = nm(outline(area));
+            let points = nm(self.points.outline(area));
             for at in (0..self.out.layers.len()).filter(|at| own.has(*at)).take(1) {
                 if points.len() > 2 {
                     fills.entry(at).or_default().push(points.clone());
@@ -481,8 +543,7 @@ impl Reader<'_> {
         if let Some(name) = value(node, "net_name") {
             // The number can be one that the list of nets does not have.
             if self.out.nets.get(net as usize).map(String::as_str) != Some(name) {
-                net = self.out.nets.len() as u32;
-                self.out.nets.push(name.into());
+                net = self.net_named(name);
             }
         }
         self.out.zones.push(Zone {
@@ -513,7 +574,7 @@ impl Reader<'_> {
                 let (Some(a), Some(b)) = ends else { return };
                 let mut points = vec![a];
                 match point(node, "mid").filter(|_| name == "arc") {
-                    Some(m) => points.extend(arc(a, m, b)),
+                    Some(m) => points.extend(self.points.arc(a, m, b)),
                     None => points.push(b),
                 }
                 let shape = Shape {
@@ -546,6 +607,9 @@ impl Reader<'_> {
                 let clearance = length(node, "clearance");
                 let in_net_tie = lists(node, "net_tie_pad_groups").next().is_some();
                 for child in node.as_list().unwrap_or_default() {
+                    if self.points.is_too_much() {
+                        break;
+                    }
                     match head(child) {
                         Some("pad") => self.pad(child, place, clearance),
                         Some("zone") => self.zone(child),
@@ -642,6 +706,7 @@ impl Fills {
         layers: &Layers,
         project: Option<&serde_json::Value>,
         rules: Option<&[u8]>,
+        cancel: &Cancel,
     ) -> Self {
         let own_rules = rules.is_some_and(|r| String::from_utf8_lossy(r).contains("clearance"));
         let mut reader = Reader {
@@ -656,12 +721,22 @@ impl Fills {
                 ..Fills::default()
             },
             nets: [("0".to_string(), 0), (String::new(), 0)].into(),
+            names: [(String::new(), 0)].into(),
+            points: Points::default(),
         };
         for net in lists(root, "net") {
             reader.net_of_table(net);
         }
         for node in root.as_list().unwrap_or_default() {
+            if reader.points.is_too_much() || cancel.is_cancelled() {
+                break;
+            }
             reader.item(node);
+        }
+        if reader.points.is_too_much() {
+            reader.out.zones.clear();
+            reader.out.items.clear();
+            reader.out.too_big = true;
         }
         reader.out
     }
@@ -674,8 +749,7 @@ impl Reader<'_> {
         let word = |n: usize| words.get(n).and_then(Node::text);
         if let (Some(number), Some(name)) = (word(1), word(2)) {
             if !name.is_empty() {
-                let at = self.out.nets.len() as u32;
-                self.out.nets.push(name.into());
+                let at = self.net_named(name);
                 self.nets.insert(number.into(), at);
             }
         }
@@ -712,9 +786,10 @@ fn box_of(points: impl Iterator<Item = Point>) -> Option<[i64; 4]> {
 }
 
 impl Edges {
-    fn new(areas: &[Vec<Point>]) -> Option<Self> {
+    fn new(areas: &[Vec<Point>], work: &Work) -> Option<Self> {
         let lines: Vec<Line> = areas.iter().flat_map(|a| lines_of(a)).collect();
         let [left, top, right, bottom] = box_of(lines.iter().flat_map(|(a, b)| [*a, *b]))?;
+        work.add(lines.len());
         let size = (right - left).max(bottom - top).max(1);
         let mut cell = (size / ((lines.len() as f64).sqrt() as i64 + 1)).max(100_000);
         loop {
@@ -729,15 +804,20 @@ impl Edges {
                 inside: vec![],
             };
             let mut counts = vec![0u32; (edges.columns * edges.rows) as usize + 1];
+            // Long lines are in many cells.
+            let most = 8 * lines.len() as u64 + 1_000_000;
             let mut all = 0u64;
             for line in &lines {
                 edges.cells(line, 0, |cell| {
                     counts[cell] += 1;
                     all += 1;
+                    all <= most
                 });
+                if all > most {
+                    break;
+                }
             }
-            // Long lines are in many cells.
-            if all > 8 * lines.len() as u64 + 1_000_000 {
+            if all > most {
                 cell *= 2;
                 continue;
             }
@@ -752,6 +832,7 @@ impl Edges {
                 edges.cells(line, 0, |cell| {
                     inside[counts[cell] as usize] = n as u32;
                     counts[cell] += 1;
+                    true
                 });
             }
             (edges.lines, edges.ends, edges.inside) = (lines, counts, inside);
@@ -759,8 +840,8 @@ impl Edges {
         }
     }
 
-    /// The cells of the box around a line, made larger by `more`.
-    fn cells(&self, (a, b): &Line, more: i64, mut each: impl FnMut(usize)) {
+    /// The cells of the box around a line, made larger by `more`, until `each` says stop.
+    fn cells(&self, (a, b): &Line, more: i64, mut each: impl FnMut(usize) -> bool) {
         let range = |a: i32, b: i32, from: i64, count: i64| {
             let (a, b) = (i64::from(a.min(b)) - more, i64::from(a.max(b)) + more);
             let at = |v: i64| (v - from).div_euclid(self.cell);
@@ -770,7 +851,9 @@ impl Edges {
         let (r0, r1) = range(a.1, b.1, self.from.1, self.rows);
         for row in r0..=r1 {
             for column in c0..=c1 {
-                each((row * self.columns + column) as usize);
+                if !each((row * self.columns + column) as usize) {
+                    return;
+                }
             }
         }
     }
@@ -791,7 +874,7 @@ impl Edges {
     /// the hole is an area of its own; both come out right by counting lines.
     fn has(&self, (x, y): Point, work: &Work) -> bool {
         let (px, py) = (i64::from(x), i64::from(y));
-        if !self.touches([px, py, px, py], 0) {
+        if !work.add(1) || !self.touches([px, py, px, py], 0) {
             return false;
         }
         let row = (py - self.from.1) / self.cell;
@@ -800,7 +883,9 @@ impl Edges {
         for column in first..self.columns {
             let cell = (row * self.columns + column) as usize;
             let lines = self.in_cell(cell);
-            work.add(lines.len());
+            if !work.add(lines.len()) {
+                break;
+            }
             for n in lines {
                 let (a, b) = self.lines[*n as usize];
                 if (a.1 > y) == (b.1 > y) {
@@ -835,33 +920,58 @@ impl Edges {
             let part = (at(n), at(n + 1));
             self.cells(&part, most.max(0.0).ceil() as i64, |cell| {
                 let lines = self.in_cell(cell);
-                work.add(lines.len());
+                if !work.add(lines.len()) {
+                    return false;
+                }
                 for n in lines {
                     let d = between(part, self.lines[*n as usize]);
                     if d < most && found.is_none_or(|f| d < f) {
                         found = Some(d);
                     }
                 }
+                true
             });
+            if work.is_too_much() {
+                break;
+            }
         }
         found
     }
 }
 
-/// Counts what has been done, so that a crafted board can't keep etchy busy for hours.
-struct Work(Cell<u64>);
+/// Counts what has been done, so that a crafted board can't keep etchy busy for hours, and
+/// stops when the user does.
+struct Work<'a> {
+    left: Cell<u64>,
+    /// When to look at `cancel` again.
+    look: Cell<u64>,
+    cancel: &'a Cancel,
+}
 
-impl Work {
-    fn new() -> Self {
-        Self(Cell::new(MAX_WORK))
+impl<'a> Work<'a> {
+    fn new(most: u64, cancel: &'a Cancel) -> Self {
+        Self {
+            left: Cell::new(most),
+            look: Cell::new(most),
+            cancel,
+        }
     }
 
-    fn add(&self, lines: usize) {
-        self.0.set(self.0.get().saturating_sub(lines as u64 + 1));
+    /// Whether to go on. Every loop over something of the design adds what it looks at.
+    fn add(&self, count: usize) -> bool {
+        let mut left = self.left.get().saturating_sub(count as u64 + 1);
+        if left < self.look.get() {
+            self.look.set(left.saturating_sub(100_000));
+            if self.cancel.is_cancelled() {
+                left = 0;
+            }
+        }
+        self.left.set(left);
+        left > 0
     }
 
     fn is_too_much(&self) -> bool {
-        self.0.get() == 0
+        self.left.get() == 0
     }
 }
 
@@ -964,15 +1074,20 @@ struct Stale {
 const EDGE_REACH: f64 = 1e6;
 
 const TOO_MUCH: &str =
-    "the copper fills may be out of date: the board has too much copper for etchy to tell";
+    "the check of the copper fills was not done to its end, because the board has too much in \
+     it, so they may be out of date";
 
 const WHAT_TO_DO: &str = "refill all zones in KiCad (B), save and compare again";
 
 fn as_warnings(stale: Vec<Stale>) -> Vec<String> {
     // One line for each zone and reason, with all its layers.
     let mut lines: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut known: HashMap<(String, String), usize> = HashMap::new();
     for s in stale {
-        match lines.iter_mut().find(|l| l.0 == s.zone && l.1 == s.why) {
+        let at = *known
+            .entry((s.zone.clone(), s.why.clone()))
+            .or_insert(lines.len());
+        match lines.get_mut(at) {
             Some(line) => line.2.push(s.layer),
             None => lines.push((s.zone, s.why, vec![s.layer])),
         }
@@ -1003,13 +1118,21 @@ fn mm(p: Point) -> String {
     )
 }
 
+/// Enough of a name to know it. Messages are made for every zone.
+fn short(name: &str) -> &str {
+    match name.char_indices().nth(80) {
+        Some((end, _)) => &name[..end],
+        None => name,
+    }
+}
+
 impl Fills {
     fn net(&self, net: u32) -> &str {
         self.nets.get(net as usize).map_or("", String::as_str)
     }
 
     fn label(&self, zone: &Zone) -> String {
-        match (zone.name.as_str(), self.net(zone.net)) {
+        match (short(&zone.name), short(self.net(zone.net))) {
             ("", "") => "the zone with no net".into(),
             ("", net) => format!("the zone {net}"),
             (name, "") => format!("the zone {name}"),
@@ -1027,7 +1150,7 @@ impl Fills {
             Kind::Edge => "the board's edge",
             Kind::Keepout => "a keepout area",
         };
-        let net = match self.net(item.net) {
+        let net = match short(self.net(item.net)) {
             "" => String::new(),
             net => format!(" of {net}"),
         };
@@ -1045,57 +1168,106 @@ impl Fills {
     }
 
     /// What does not fit in this board by itself.
-    pub fn problems(&self) -> Vec<String> {
-        self.problems_within(&Work::new())
+    pub fn problems(&self, cancel: &Cancel) -> Vec<String> {
+        if self.too_big {
+            return vec![TOO_MUCH.into()];
+        }
+        self.problems_within(&Work::new(MAX_WORK, cancel))
     }
 
     fn problems_within(&self, work: &Work) -> Vec<String> {
         let mut stale = Vec::new();
-        let bounds: Vec<Option<[i64; 4]>> = self.items.iter().map(|i| i.shape.bounds()).collect();
+        // Everything that does not depend on two things is worked out once.
+        let items: Vec<(&Item, [i64; 4], Option<Edges>)> = self
+            .items
+            .iter()
+            .filter_map(|item| {
+                let area = std::slice::from_ref(&item.shape.points);
+                let edges = match item.kind {
+                    Kind::Keepout => Edges::new(area, work),
+                    _ => None,
+                };
+                Some((item, item.shape.bounds()?, edges))
+            })
+            .collect();
+        // The box of each area, and of all areas of a layer.
+        type Boxes = (Option<[i64; 4]>, Vec<Option<[i64; 4]>>);
+        let boxes: Vec<BTreeMap<usize, Boxes>> = self
+            .zones
+            .iter()
+            .map(|zone| {
+                let fills = zone.fills.iter().map(|(layer, areas)| {
+                    let each = areas.iter().map(|a| box_of(a.iter().copied())).collect();
+                    (*layer, (box_of(areas.iter().flatten().copied()), each))
+                });
+                fills.collect()
+            })
+            .collect();
         for (n, zone) in self.zones.iter().enumerate().filter(|(_, z)| !z.teardrop) {
-            let outline = Edges::new(&zone.outline);
+            if !work.add(1) {
+                break;
+            }
+            let outline = Edges::new(&zone.outline, work);
             for (layer, areas) in &zone.fills {
-                let Some(fill) = Edges::new(areas) else {
+                let Some(fill) = Edges::new(areas, work) else {
                     continue;
                 };
-                let mut found: Vec<String> = Vec::new();
-                for (item, bounds) in self.items.iter().zip(&bounds) {
-                    let near = bounds.is_some_and(|b| {
-                        fill.touches(b, i64::from(item.shape.radius) + i64::from(zone.clearance))
-                    });
-                    if near
+                // The first, and how many.
+                let mut first: Option<String> = None;
+                let mut count = 0;
+                let mut found = |what: &dyn Fn() -> String| {
+                    first.get_or_insert_with(what);
+                    count += 1;
+                };
+                for (item, bounds, edges) in &items {
+                    if !work.add(0) {
+                        break;
+                    }
+                    let reach = i64::from(item.shape.radius) + i64::from(zone.clearance);
+                    if fill.touches(*bounds, reach)
                         && item.layers.has(*layer)
                         && !Self::is_same_net(zone, item)
-                        && self.is_too_near(zone, item, &fill, work)
+                        && self.is_too_near(zone, item, edges.as_ref(), &fill, work)
                     {
-                        found.push(self.describe(item));
+                        found(&|| self.describe(item));
                     }
                 }
-                for other in self.zones.iter().skip(n + 1).filter(|z| !z.teardrop) {
+                for (other, boxes) in self.zones.iter().zip(&boxes).skip(n + 1) {
+                    if !work.add(0) {
+                        break;
+                    }
                     let same = zone.net != 0 && zone.net == other.net;
-                    if let Some(areas) = other.fills.get(layer).filter(|_| !same) {
-                        let most = zone.clearance.min(other.clearance);
-                        if self.overlap(areas, &fill, most, work) {
-                            found.push(self.label(other));
-                        }
+                    let (Some(areas), Some((all, each))) =
+                        (other.fills.get(layer), boxes.get(layer))
+                    else {
+                        continue;
+                    };
+                    let most = zone.clearance.min(other.clearance);
+                    if !same
+                        && !other.teardrop
+                        && all.is_some_and(|b| fill.touches(b, most.into()))
+                        && self.overlap(areas, each, &fill, most, work)
+                    {
+                        found(&|| self.label(other));
                     }
                 }
-                let why = match (&found[..], &outline) {
-                    ([one], _) => format!("{one} is in it or too close"),
-                    ([one, more @ ..], _) => {
-                        format!("{one} is in it or too close, and {} more", more.len())
+                let why = match (first, &outline) {
+                    (Some(one), _) if count == 1 => format!("{one} is in it or too close"),
+                    (Some(one), _) => {
+                        format!("{one} is in it or too close, and {} more", count - 1)
                     }
-                    ([], Some(outline)) => {
+                    (None, Some(outline)) => {
                         let off = |p: &&Point| {
                             !outline.has(**p, work)
                                 && outline.nearest((**p, **p), OUTSIDE, work).is_none()
+                                && !work.is_too_much()
                         };
                         match areas.iter().flatten().find(off) {
                             Some(p) => format!("it is outside of the zone at {}", mm(*p)),
                             None => continue,
                         }
                     }
-                    ([], None) => continue,
+                    (None, None) => continue,
                 };
                 stale.push(Stale {
                     zone: self.label(zone),
@@ -1106,27 +1278,37 @@ impl Fills {
         }
         let mut out = as_warnings(stale);
         if work.is_too_much() {
-            out.push(TOO_MUCH.into());
+            out.insert(0, TOO_MUCH.into());
         }
         out
     }
 
-    fn is_too_near(&self, zone: &Zone, item: &Item, fill: &Edges, work: &Work) -> bool {
-        if work.is_too_much() {
-            return false;
-        }
+    /// `area` is that of a keepout.
+    fn is_too_near(
+        &self,
+        zone: &Zone,
+        item: &Item,
+        area: Option<&Edges>,
+        fill: &Edges,
+        work: &Work,
+    ) -> bool {
         let radius = f64::from(item.shape.radius);
         let deep =
             |p: &Point| fill.has(*p, work) && fill.nearest((*p, *p), TOLERANCE, work).is_none();
-        match item.kind {
+        // A shape is looked at along all of its lines.
+        work.add(item.shape.points.len());
+        // What was asked after the work ran out has no true answer.
+        let found = match item.kind {
             // These have no width, and copper may go right up to them.
             Kind::Edge => item.shape.samples(500_000.0).iter().any(deep),
             Kind::Keepout => {
                 item.shape.samples(500_000.0).iter().any(deep)
-                    || Edges::new(std::slice::from_ref(&item.shape.points)).is_some_and(|area| {
+                    || area.is_some_and(|area| {
                         let ends = fill.lines.iter().map(|(a, _)| *a);
                         ends.into_iter().any(|p| {
-                            area.has(p, work) && area.nearest((p, p), TOLERANCE, work).is_none()
+                            work.add(0)
+                                && area.has(p, work)
+                                && area.nearest((p, p), TOLERANCE, work).is_none()
                         })
                     })
             }
@@ -1145,69 +1327,193 @@ impl Fills {
                 let near = |line: &Line| fill.nearest(*line, most, work).is_some();
                 item.shape.lines().iter().any(near) || deep(&item.shape.points[0])
             }
-        }
+        };
+        found && !work.is_too_much()
     }
 
-    fn overlap(&self, areas: &[Vec<Point>], fill: &Edges, clearance: i32, work: &Work) -> bool {
+    fn overlap(
+        &self,
+        areas: &[Vec<Point>],
+        boxes: &[Option<[i64; 4]>],
+        fill: &Edges,
+        clearance: i32,
+        work: &Work,
+    ) -> bool {
         let clearance = if self.own_rules { 0 } else { clearance };
         let most = f64::from(clearance) - TOLERANCE;
-        areas.iter().any(|area| {
-            let near = box_of(area.iter().copied());
-            if work.is_too_much() || !near.is_some_and(|b| fill.touches(b, clearance.into())) {
+        let found = areas.iter().zip(boxes).any(|(area, near)| {
+            if !work.add(0) || !near.is_some_and(|b| fill.touches(b, clearance.into())) {
                 return false;
             }
             lines_of(area).any(|line| {
                 let b = box_of([line.0, line.1].into_iter());
-                b.is_some_and(|b| fill.touches(b, clearance.into()))
+                work.add(0)
+                    && b.is_some_and(|b| fill.touches(b, clearance.into()))
                     && (most > 0.0 && fill.nearest(line, most, work).is_some()
                         || (fill.has(line.0, work)
                             && fill.nearest((line.0, line.0), TOLERANCE, work).is_none()))
             })
-        })
+        });
+        found && !work.is_too_much()
     }
 
     /// Something that stands for the item and is the same in every board that has it.
-    fn key(&self, item: &Item, layer: &str) -> u64 {
+    fn key(&self, item: &Item) -> u64 {
         let mut hash = DefaultHasher::new();
         let shape = &item.shape;
-        (item.kind, self.net(item.net), layer).hash(&mut hash);
+        (item.kind, self.net(item.net)).hash(&mut hash);
         (&shape.points, shape.radius, shape.closed).hash(&mut hash);
         hash.finish()
     }
 }
 
+/// A board with what both sides are compared by, worked out once for each.
+struct Side<'a> {
+    fills: &'a Fills,
+    bounds: Vec<Option<[i64; 4]>>,
+    keys: Vec<u64>,
+    /// The nets by numbers that are the same on both sides.
+    nets: Vec<u32>,
+}
+
+impl<'a> Side<'a> {
+    fn new(fills: &'a Fills, names: &mut HashMap<&'a str, u32>) -> Self {
+        let nets = fills.nets.iter().map(|name| {
+            let next = names.len() as u32;
+            *names.entry(name).or_insert(next)
+        });
+        Self {
+            fills,
+            nets: nets.collect(),
+            bounds: fills.items.iter().map(|i| i.shape.bounds()).collect(),
+            keys: fills.items.iter().map(|i| fills.key(i)).collect(),
+        }
+    }
+
+    fn net(&self, net: u32) -> u32 {
+        self.nets.get(net as usize).copied().unwrap_or(0)
+    }
+
+    /// The items on a layer that are near something, with their keys.
+    fn on(&self, layer: usize, near: &Edges, reach: i64, work: &Work) -> Vec<(&'a Item, u64)> {
+        let all = self.fills.items.iter().zip(&self.bounds).zip(&self.keys);
+        let all = all.take_while(|_| work.add(0));
+        let found = all.filter(|((item, bounds), _)| {
+            item.layers.has(layer)
+                && bounds.is_some_and(|b| near.touches(b, reach + i64::from(item.shape.radius)))
+        });
+        found.map(|((item, _), key)| (item, *key)).collect()
+    }
+}
+
+/// Takes the first of the zones with this key that has no partner yet.
+fn first_free<K: Hash + Eq>(
+    zones: &mut HashMap<K, Vec<usize>>,
+    key: &K,
+    used: &[bool],
+) -> Option<usize> {
+    // The first is last in the list.
+    let list = zones.get_mut(key)?;
+    while let Some(n) = list.pop() {
+        if !used[n] {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// For each zone of the new board the one it was before: by its id, or by its copper if it
+/// was drawn again, or by its net and name.
+fn partners(old: &Side, new: &Side) -> Vec<Option<usize>> {
+    let areas_key = |fills: &Fills, layer: usize, areas: &Vec<Vec<Point>>| {
+        let mut hash = DefaultHasher::new();
+        (fills.layers.get(layer), areas).hash(&mut hash);
+        hash.finish()
+    };
+    let mut by_id: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_fill: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut by_net: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
+    for (n, zone) in old.fills.zones.iter().enumerate().rev() {
+        if zone.teardrop {
+            continue;
+        }
+        match zone.id.as_str() {
+            "" => {
+                let key = (old.net(zone.net), zone.name.as_str());
+                by_net.entry(key).or_default().push(n);
+            }
+            id => by_id.entry(id).or_default().push(n),
+        }
+        for (layer, areas) in &zone.fills {
+            let key = areas_key(old.fills, *layer, areas);
+            by_fill.entry(key).or_default().push(n);
+        }
+    }
+    let zones = &new.fills.zones;
+    let mut used = vec![false; old.fills.zones.len()];
+    let mut found = vec![None; zones.len()];
+    for step in 0..3 {
+        for (zone, found) in zones.iter().zip(&mut found) {
+            if zone.teardrop || found.is_some() {
+                continue;
+            }
+            *found = match step {
+                0 if zone.id.is_empty() => None,
+                0 => first_free(&mut by_id, &zone.id.as_str(), &used),
+                1 => zone.fills.iter().find_map(|(layer, areas)| {
+                    first_free(&mut by_fill, &areas_key(new.fills, *layer, areas), &used)
+                }),
+                _ => first_free(&mut by_net, &(new.net(zone.net), &zone.name), &used),
+            };
+            if let Some(n) = found {
+                used[*n] = true;
+            }
+        }
+    }
+    found
+}
+
 /// Zones that were changed, or have other things around them than before, but have the
 /// same copper.
-pub fn stale_between(old: &Fills, new: &Fills) -> Vec<String> {
-    let work = Work::new();
+pub fn stale_between(old: &Fills, new: &Fills, cancel: &Cancel) -> Vec<String> {
+    // Each board says that by itself.
+    if old.too_big || new.too_big {
+        return Vec::new();
+    }
+    stale_within(old, new, &Work::new(MAX_WORK, cancel))
+}
+
+fn stale_within(old: &Fills, new: &Fills, work: &Work) -> Vec<String> {
+    let mut names = HashMap::from([("", 0)]);
+    let (old_side, new_side) = (Side::new(old, &mut names), Side::new(new, &mut names));
+    let partners = partners(&old_side, &new_side);
+    let outlines = new.zones.iter().map(|z| Edges::new(&z.outline, work));
+    let outlines: Vec<Option<Edges>> = outlines.collect();
+    let shape_of = |z: &Zone| {
+        let mut hash = DefaultHasher::new();
+        (&z.id, &z.outline).hash(&mut hash);
+        hash.finish()
+    };
+    let still: HashSet<u64> = new.zones.iter().map(shape_of).collect();
+    let still: Vec<bool> = old
+        .zones
+        .iter()
+        .map(|z| still.contains(&shape_of(z)))
+        .collect();
+
     let mut stale = Vec::new();
     let mut same = 0;
     let mut filled = 0;
-    let mut used = BTreeSet::new();
-    for zone in new.zones.iter().filter(|z| !z.teardrop) {
-        // By its id, or by its net and name, or by its copper if it was drawn again.
-        let of_net = |o: &Zone| (new.net(zone.net), &zone.name) == (old.net(o.net), &o.name);
-        let same_fill = |o: &Zone| {
-            zone.fills.iter().any(|(layer, areas)| {
-                let name = new.layers.get(*layer);
-                let at = old.layers.iter().position(|l| Some(l) == name);
-                !areas.is_empty() && at.and_then(|at| o.fills.get(&at)) == Some(areas)
-            })
-        };
-        let free = || {
-            let all = old.zones.iter().enumerate();
-            all.filter(|(n, o)| !o.teardrop && !used.contains(n))
-        };
-        let found = free()
-            .find(|(_, o)| !o.id.is_empty() && o.id == zone.id)
-            .or_else(|| free().find(|(_, o)| same_fill(o)))
-            .or_else(|| free().find(|(_, o)| o.id.is_empty() && of_net(o)));
-        let Some((n, before)) = found else {
+    for (at, zone) in new.zones.iter().enumerate() {
+        let Some(before_at) = partners[at] else {
             continue;
         };
-        used.insert(n);
+        if !work.add(1) {
+            break;
+        }
+        let before = &old.zones[before_at];
         let mut changed: Vec<String> = Vec::new();
-        if old.net(before.net) != new.net(zone.net) {
+        if old_side.net(before.net) != new_side.net(zone.net) {
             changed.push("net".into());
         }
         if before.outline != zone.outline {
@@ -1218,8 +1524,8 @@ pub fn stale_between(old: &Fills, new: &Fills) -> Vec<String> {
             let values = (before.settings.get(name), zone.settings.get(name));
             // Another KiCad writes other settings down.
             let known = old.format == new.format || (values.0.is_some() && values.1.is_some());
-            if known && values.0 != values.1 {
-                changed.push(name.clone());
+            if known && values.0 != values.1 && changed.len() < 5 {
+                changed.push(short(name).into());
             }
         }
         for (layer, areas) in &zone.fills {
@@ -1237,8 +1543,17 @@ pub fn stale_between(old: &Fills, new: &Fills) -> Vec<String> {
                     changed.join(" and ")
                 ))
             } else {
-                let at = (old_layer.unwrap_or(*layer), *layer);
-                left_behind((old, before), (new, zone), areas, at, &work)
+                let pair = Pair {
+                    old: &old_side,
+                    new: &new_side,
+                    outlines: &outlines,
+                    still: &still,
+                    before: before_at,
+                    zone: at,
+                    old_layer: old_layer.unwrap_or(*layer),
+                    layer: *layer,
+                };
+                left_behind(&pair, areas, work)
             };
             if let Some(why) = why {
                 stale.push(Stale {
@@ -1251,7 +1566,7 @@ pub fn stale_between(old: &Fills, new: &Fills) -> Vec<String> {
     }
     let mut out = as_warnings(stale);
     if work.is_too_much() {
-        out.push(TOO_MUCH.into());
+        out.insert(0, TOO_MUCH.into());
     }
     if out.is_empty() && old.rules != new.rules && same > 0 && same == filled {
         out.push(format!(
@@ -1262,34 +1577,40 @@ pub fn stale_between(old: &Fills, new: &Fills) -> Vec<String> {
     out
 }
 
+/// A zone with the same copper on a layer in both boards.
+struct Pair<'a> {
+    old: &'a Side<'a>,
+    new: &'a Side<'a>,
+    /// Of the new zones.
+    outlines: &'a [Option<Edges>],
+    /// Whether each old zone is in the new board as it was.
+    still: &'a [bool],
+    before: usize,
+    zone: usize,
+    old_layer: usize,
+    layer: usize,
+}
+
 /// Something that was in the way of the copper and is gone, while the copper still goes
 /// around it.
-fn left_behind(
-    (old, before): (&Fills, &Zone),
-    (new, zone): (&Fills, &Zone),
-    areas: &[Vec<Point>],
-    (old_layer, layer): (usize, usize),
-    work: &Work,
-) -> Option<String> {
-    let outline = Edges::new(&zone.outline)?;
-    let fill = Edges::new(areas)?;
-    let name = new.layers.get(layer)?;
+fn left_behind(pair: &Pair, areas: &[Vec<Point>], work: &Work) -> Option<String> {
+    let found = left_behind_within(pair, areas, work);
+    // What was asked after the work ran out has no true answer.
+    found.filter(|_| !work.is_too_much())
+}
+
+fn left_behind_within(pair: &Pair, areas: &[Vec<Point>], work: &Work) -> Option<String> {
+    let (old, new) = (pair.old, pair.new);
+    let zone = &new.fills.zones[pair.zone];
+    let outline = pair.outlines[pair.zone].as_ref()?;
+    let fill = Edges::new(areas, work)?;
     let reach = (i64::from(zone.clearance) + i64::from(zone.min_width)).max(EDGE_REACH as i64);
-    let on = |fills: &Fills, layer: usize| -> Vec<Item> {
-        let items = fills.items.iter().filter(|i| i.layers.has(layer));
-        let near = |i: &&Item| {
-            let bounds = i.shape.bounds();
-            bounds.is_some_and(|b| outline.touches(b, reach + i64::from(i.shape.radius)))
-        };
-        items.filter(near).cloned().collect()
-    };
-    let (then, now) = (on(old, old_layer), on(new, layer));
-    let keys = |fills: &Fills, items: &[Item]| -> HashSet<u64> {
-        items.iter().map(|i| fills.key(i, name)).collect()
-    };
-    let new_keys = keys(new, &now);
-    let is_own =
-        |fills: &Fills, item: &Item| zone.net != 0 && fills.net(item.net) == new.net(zone.net);
+    let then = old.on(pair.old_layer, outline, reach, work);
+    let now = new.on(pair.layer, outline, reach, work);
+    let keys = |items: &[(&Item, u64)]| items.iter().map(|(_, k)| *k).collect::<HashSet<u64>>();
+    let (old_keys, new_keys) = (keys(&then), keys(&now));
+    let net = new.net(zone.net);
+    let is_own = |side: &Side, item: &Item| net != 0 && side.net(item.net) == net;
 
     // A pad of the zone's own net gets a gap and spokes, unless they are joined. How its
     // corners are rounded makes no difference worth a word.
@@ -1299,10 +1620,11 @@ fn left_behind(
             let by = i64::from(i.shape.radius);
             (l - by, t - by, r + by, b + by)
         };
-        let pads = |fills: &Fills, items: &[Item]| -> Vec<Item> {
-            let own = |i: &&Item| i.kind == Kind::Pad && i.spokes && is_own(fills, i);
-            let inside = |i: &&Item| outline.has(i.shape.middle(), work);
-            items.iter().filter(own).filter(inside).cloned().collect()
+        let pads = |side: &Side, items: &[(&Item, u64)]| {
+            let own = |i: &Item| i.kind == Kind::Pad && i.spokes && is_own(side, i);
+            let own = items.iter().filter(|(i, _)| own(i));
+            let inside = own.filter(|(i, _)| outline.has(i.shape.middle(), work));
+            inside.map(|(i, _)| (*i).clone()).collect::<Vec<Item>>()
         };
         let (then, now) = (pads(old, &then), pads(new, &now));
         let sizes = |pads: &[Item]| pads.iter().map(size).collect::<HashSet<_>>();
@@ -1310,64 +1632,53 @@ fn left_behind(
         if let Some(pad) = now.iter().find(|i| !then_sizes.contains(&size(i))) {
             return Some(format!(
                 "{} is new or changed, but the copper is not",
-                new.describe(pad)
+                new.fills.describe(pad)
             ));
         }
         if let Some(pad) = then.iter().find(|i| !now_sizes.contains(&size(i))) {
             return Some(format!(
                 "{} is gone or changed, but the copper is not",
-                old.describe(pad)
+                old.fills.describe(pad)
             ));
         }
     }
 
     // The board's edge decides where all copper ends. If it is open, nothing is certain.
-    let old_keys = keys(old, &then);
     let is_near =
         |p: &Point| outline.has(*p, work) || outline.nearest((*p, *p), EDGE_REACH, work).is_some();
-    let edge_changed = |fills: &Fills, items: &[Item], other: &HashSet<u64>| {
-        let edges = items.iter().filter(|i| i.kind == Kind::Edge);
-        let mut changed = edges.filter(|i| !other.contains(&fills.key(i, name)));
-        changed.any(|i| i.shape.samples(500_000.0).iter().any(is_near))
+    let edge_changed = |items: &[(&Item, u64)], other: &HashSet<u64>| {
+        let edges = items.iter().filter(|(i, _)| i.kind == Kind::Edge);
+        let mut changed = edges.filter(|(_, key)| !other.contains(key));
+        changed.any(|(i, _)| !work.is_too_much() && i.shape.samples(500_000.0).iter().any(is_near))
     };
-    if edge_changed(old, &then, &new_keys) || edge_changed(new, &now, &old_keys) {
+    if edge_changed(&then, &new_keys) || edge_changed(&now, &old_keys) {
         return Some("the board's edge changed there, but the copper did not".into());
     }
 
-    let others: Vec<Edges> = new
-        .zones
-        .iter()
-        .filter(|z| !std::ptr::eq(*z, zone) && z.layers.has(layer))
-        .filter(|z| z.priority >= zone.priority)
-        .filter_map(|z| Edges::new(&z.outline))
+    let all = new.fills.zones.iter().zip(pair.outlines).enumerate();
+    let all = all.take_while(|_| work.add(0));
+    let others: Vec<&Edges> = all
+        .filter(|(n, (z, _))| *n != pair.zone && z.layers.has(pair.layer))
+        .filter(|(_, (z, _))| z.priority >= zone.priority)
+        .filter_map(|(_, (_, outline))| outline.as_ref())
         .collect();
-    let in_the_way: Vec<&Item> = now.iter().filter(|i| !is_own(new, i)).collect();
-    let mut gone: Vec<Item> = then
+    let in_the_way = now.iter().filter(|(i, _)| !is_own(new, i));
+    let in_the_way: Vec<&Item> = in_the_way.map(|(i, _)| *i).collect();
+    let gone = then
         .iter()
-        .filter(|i| !is_own(old, i) && !new_keys.contains(&old.key(i, name)))
-        .cloned()
-        .collect();
-    let mut zones_gone = Vec::new();
-    let others_then = old.zones.iter().filter(|z| !std::ptr::eq(*z, before));
-    for z in others_then.filter(|z| !z.teardrop) {
-        let still = new
-            .zones
-            .iter()
-            .any(|n| n.id == z.id && n.outline == z.outline);
-        if let Some(areas) = z.fills.get(&old_layer).filter(|_| !still) {
-            for points in areas {
-                zones_gone.push((old.label(z), points.clone()));
-            }
-        }
-    }
+        .filter(|(i, key)| !is_own(old, i) && !new_keys.contains(key));
+
     // How far the copper keeps away from an item: what its net class asks for, or more if
     // the nearest copper is that far away for another reason.
     let half = f64::from(zone.min_width) / 2.0 + TOLERANCE;
     let kept = |item: &Item| {
         let radius = f64::from(item.shape.radius);
-        let widest = new.widest.map(|w| w.max(item.clearance.unwrap_or(0)));
+        let widest = new.fills.widest.map(|w| w.max(item.clearance.unwrap_or(0)));
         let mut kept = widest.map_or(5e6, f64::from);
         for p in item.shape.samples(500_000.0) {
+            if work.is_too_much() {
+                break;
+            }
             if let Some(d) = fill.nearest((p, p), radius + kept, work) {
                 kept = kept.min(d - radius);
             }
@@ -1375,40 +1686,48 @@ fn left_behind(
         kept.max(f64::from(zone.clearance))
     };
     let is_free = |p: Point, margin: f64| {
-        !fill.has(p, work)
+        !work.is_too_much()
+            && !fill.has(p, work)
             && outline.has(p, work)
             && outline.nearest((p, p), half, work).is_none()
-            && !others.iter().any(|o| o.has(p, work))
+            && !others.iter().any(|o| work.add(0) && o.has(p, work))
             && in_the_way.iter().all(|i| {
-                work.add(i.shape.points.len());
+                if !work.add(i.shape.points.len()) {
+                    return false;
+                }
                 let away = i.shape.distance(p);
                 away > margin && (away > 5e6 || away > kept(i) + half)
             })
     };
-    for item in gone.drain(..) {
+    let margin = f64::from(zone.clearance) + half;
+    for (item, _) in gone {
         if work.is_too_much() {
             return None;
         }
-        let margin = f64::from(zone.clearance) + half;
-        if item
-            .shape
-            .samples(250_000.0)
-            .iter()
-            .any(|p| is_free(*p, margin))
-        {
+        let along = item.shape.samples(250_000.0);
+        if along.iter().any(|p| is_free(*p, margin)) {
             return Some(format!(
                 "{} is gone or moved, but the copper still goes around it",
-                old.describe(&item)
+                old.fills.describe(item)
             ));
         }
     }
-    for (label, points) in zones_gone {
-        let step = (points.len() / 50).max(1);
-        let margin = f64::from(zone.clearance) + half;
-        if points.iter().step_by(step).any(|p| is_free(*p, margin)) {
-            return Some(format!(
-                "{label} is gone or changed, but the copper still goes around it"
-            ));
+    for (n, z) in old.fills.zones.iter().enumerate() {
+        if !work.add(0) {
+            return None;
+        }
+        if n == pair.before || z.teardrop || pair.still[n] {
+            continue;
+        }
+        for points in z.fills.get(&pair.old_layer).into_iter().flatten() {
+            let step = (points.len() / 50).max(1);
+            let mut some = points.iter().step_by(step);
+            if work.add(0) && some.any(|p| is_free(*p, margin)) {
+                return Some(format!(
+                    "{} is gone or changed, but the copper still goes around it",
+                    old.fills.label(z)
+                ));
+            }
         }
     }
     None
@@ -1422,7 +1741,13 @@ mod tests {
 
     fn fills_with(text: &[u8], rules: Option<&[u8]>) -> Fills {
         let root = read_tree(text).unwrap();
-        Fills::read(&root, &Layers::read(&root).unwrap(), None, rules)
+        Fills::read(
+            &root,
+            &Layers::read(&root).unwrap(),
+            None,
+            rules,
+            &Cancel::default(),
+        )
     }
 
     fn fills(body: &str) -> Fills {
@@ -1453,7 +1778,9 @@ mod tests {
     }
 
     fn problems(more: &str) -> String {
-        fills(&(zone("") + more)).problems().join("\n")
+        fills(&(zone("") + more))
+            .problems(&Cancel::default())
+            .join("\n")
     }
 
     #[test]
@@ -1522,7 +1849,11 @@ mod tests {
         let text = format!(
             "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) {body})"
         );
-        let with = |rules: Option<&[u8]>| fills_with(text.as_bytes(), rules).problems().len();
+        let with = |rules: Option<&[u8]>| {
+            fills_with(text.as_bytes(), rules)
+                .problems(&Cancel::default())
+                .len()
+        };
         assert_eq!(with(None), 1);
         assert_eq!(
             with(Some(b"(rule x (constraint clearance (min 0.1mm)))")),
@@ -1533,12 +1864,12 @@ mod tests {
     #[test]
     fn a_fill_outside_of_its_zone_is_found() {
         let smaller = zone("").replace("(xy 20 20) (xy 0 20)", "(xy 20 18) (xy 0 18)");
-        let found = fills(&smaller).problems().join("\n");
+        let found = fills(&smaller).problems(&Cancel::default()).join("\n");
         assert!(found.contains("outside of the zone"), "{found}");
     }
 
     fn between(old: &str, new: &str) -> String {
-        stale_between(&fills(old), &fills(new)).join("\n")
+        stale_between(&fills(old), &fills(new), &Cancel::default()).join("\n")
     }
 
     #[test]
@@ -1670,10 +2001,17 @@ mod tests {
                 "net_settings": {"classes": [{"name": "Default", "clearance": clearance}]}
             });
             let root = read_tree(text(held).as_bytes()).unwrap();
-            Fills::read(&root, &Layers::read(&root).unwrap(), Some(&project), None)
+            Fills::read(
+                &root,
+                &Layers::read(&root).unwrap(),
+                Some(&project),
+                None,
+                &Cancel::default(),
+            )
         };
         let held = track(2, 9.5, 10.0);
-        let between = |c: f64| stale_between(&read(&held, c), &read("", c)).join("\n");
+        let between =
+            |c: f64| stale_between(&read(&held, c), &read("", c), &Cancel::default()).join("\n");
         assert!(
             between(0.2).contains("still goes around it"),
             "{}",
@@ -1729,9 +2067,9 @@ mod tests {
             .to_string()
             + &zone("") + ")";
         let with = |rules: &str| fills_with(text.as_bytes(), Some(rules.as_bytes()));
-        let same = stale_between(&with("a"), &with("a"));
+        let same = stale_between(&with("a"), &with("a"), &Cancel::default());
         assert_eq!(same, [""; 0]);
-        let found = stale_between(&with("a"), &with("b"));
+        let found = stale_between(&with("a"), &with("b"), &Cancel::default());
         assert!(found[0].contains("design rules"), "{found:?}");
     }
 
@@ -1754,10 +2092,104 @@ mod tests {
                 )
             })
             .collect();
-        let few = Work(Cell::new(5_000_000));
-        let found = fills(&(zone + &tracks)).problems_within(&few);
-        assert_eq!(found.last().unwrap(), TOO_MUCH);
+        let cancel = Cancel::default();
+        let few = Work::new(5_000_000, &cancel);
+        let crafted = fills(&(zone + &tracks));
+        assert_eq!(crafted.problems_within(&few)[0], TOO_MUCH);
+        // Someone who stops it does not have to wait.
+        cancel.cancel();
+        let stopping = std::time::Instant::now();
+        crafted.problems(&cancel);
+        assert!(stopping.elapsed().as_secs() < 5, "{:?}", stopping.elapsed());
         assert!(start.elapsed().as_secs() < 100, "{:?}", start.elapsed());
+    }
+
+    /// Whatever there is much of, the check ends, and says so if it is not complete.
+    #[test]
+    fn many_of_everything_ends() {
+        let start = std::time::Instant::now();
+        let many = |count: usize, one: &dyn Fn(usize) -> String| -> String {
+            (0..count).map(one).collect()
+        };
+        let square = "(polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20)))";
+        let zones = |id: &'static str, more: &'static str| {
+            move |n: usize| {
+                let id = id.replace('N', &n.to_string());
+                format!(
+                    "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (uuid \"{id}\") {more} {square} \
+                     (filled_polygon (layer \"F.Cu\") (pts (xy 1 1) (xy 9 1) (xy 9 9.{n}))))"
+                )
+            }
+        };
+        let tracks = many(20_000, &|n| track(2, 30.0, n as f64));
+        let shapes = [
+            many(20_000, &zones("N", "")),
+            many(20_000, &zones("same", "")),
+            many(20_000, &zones("", "")),
+            many(3_000, &zones("N", "(net 0)")) + &tracks,
+            many(3_000, &|n| {
+                format!(
+                    "(zone (net 0) (layer \"F.Cu\") (uuid \"k{n}\") (keepout (copperpour not_allowed)) \
+                     {square})"
+                )
+            }) + &many(3_000, &zones("N", "")),
+        ];
+        for text in &shapes {
+            let board = fills(text);
+            let moved = fills(&text.replace("(xy 20 20)", "(xy 20 21)"));
+            let cancel = Cancel::default();
+            board.problems_within(&Work::new(20_000_000, &cancel));
+            stale_within(&board, &board, &Work::new(20_000_000, &cancel));
+            stale_within(&board, &moved, &Work::new(20_000_000, &cancel));
+        }
+        assert!(start.elapsed().as_secs() < 100, "{:?}", start.elapsed());
+        // A little work left over is no reason to say nothing.
+        let cancel = Cancel::default();
+        let found = stale_within(
+            &fills(&shapes[0]),
+            &fills(&shapes[0]),
+            &Work::new(1_000, &cancel),
+        );
+        assert_eq!(found, [TOO_MUCH]);
+    }
+
+    /// Long lines all over the board, each of which is in every part of it.
+    #[test]
+    fn lines_across_each_other_are_sorted_in_time() {
+        let start = std::time::Instant::now();
+        let mm = 1_000_000;
+        let ends = |n: i32| match n % 2 {
+            0 => (n, 0),
+            _ => (200 * mm - n, 200 * mm),
+        };
+        let area: Vec<Point> = (0..300_000).map(ends).collect();
+        let cancel = Cancel::default();
+        assert!(Edges::new(&[area], &Work::new(MAX_WORK, &cancel)).is_some());
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn arcs_do_not_grow_without_end() {
+        let start = std::time::Instant::now();
+        let arcs = "(arc (start 0 0) (mid 5000 5000) (end 0 9000))".repeat(60_000);
+        let zone = format!(
+            "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (uuid \"a\") (polygon (pts {arcs})))"
+        );
+        let board = fills(&zone);
+        assert!(!board.too_big);
+        let points: usize = board.zones[0].outline.iter().map(Vec::len).sum();
+        let few = 60_000 * (FEW_STEPS as usize + 1);
+        assert!(points < MANY_ARC_POINTS + few + 1000, "{points}");
+        // Past the end nothing is kept, and that is said.
+        let points = Points::default();
+        points.add(MAX_POINTS + 1);
+        assert!(points.is_too_much());
+        let full = Fills {
+            too_big: true,
+            ..fills(&zone)
+        };
+        assert_eq!(full.problems(&Cancel::default()), [TOO_MUCH]);
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 
     fn boards_in(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -1778,7 +2210,13 @@ mod tests {
         let project = project.and_then(|p| serde_json::from_slice(&p).ok());
         let rules = std::fs::read(path.with_extension("kicad_dru")).ok();
         let layers = Layers::read(&root).unwrap();
-        Fills::read(&root, &layers, project.as_ref(), rules.as_deref())
+        Fills::read(
+            &root,
+            &layers,
+            project.as_ref(),
+            rules.as_deref(),
+            &Cancel::default(),
+        )
     }
 
     /// The boards in KiCad's demos were filled and saved, all but two of them: their pads
@@ -1798,14 +2236,24 @@ mod tests {
             let start = std::time::Instant::now();
             let fills = design(&path);
             let read = start.elapsed();
-            let mut problems = fills.problems();
+            let cancel = Cancel::default();
+            let work = Work::new(MAX_WORK, &cancel);
+            let mut problems = fills.problems_within(&work);
+            let spent = MAX_WORK - work.left.get();
+            // Against itself it has the most that is the same.
+            let work = Work::new(MAX_WORK, &cancel);
+            problems.extend(stale_within(&fills, &fills, &work));
+            let pair = MAX_WORK - work.left.get();
+            let points = fills.zones.iter().flat_map(|z| z.fills.values().flatten());
+            let points: usize = points.map(Vec::len).sum();
+            eprintln!("work {spent} and {pair}, points {points}");
             let checked = start.elapsed() - read;
             let before = old
                 .as_ref()
                 .map(|o| o.join(path.strip_prefix(&demos).unwrap()));
             let is_whole = |b: &PathBuf| std::fs::read(b).is_ok_and(|b| read_tree(&b).is_ok());
             if let Some(before) = before.filter(is_whole) {
-                let pair = stale_between(&design(&before), &fills);
+                let pair = stale_between(&design(&before), &fills, &Cancel::default());
                 eprintln!("a pair with {}", before.display());
                 problems.extend(pair.into_iter().map(|p| format!("PAIR {p}")));
             }
