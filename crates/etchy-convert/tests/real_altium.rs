@@ -12,7 +12,8 @@ use etchy_convert::altium_joins::{cell, table, Row, TABLE};
 use etchy_convert::testing::joins::{accepts, cases, forms, longer_ways, threes, Case, Project};
 use etchy_convert::testing::random;
 use etchy_convert::{
-    compare_schematics, find_altium_python, load_altium, Cancel, FindOptions, Schematic, Tool,
+    altium_board_nets, compare_schematics, find_altium_python, load_altium, Cancel, FindOptions,
+    Schematic, Tool,
 };
 
 fn setup() -> Option<(Tool, PathBuf)> {
@@ -605,4 +606,49 @@ fn random_designs_are_joined_as_meant_or_refused() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// What etchy's copy of a board gives is what altium_monkey reads in the whole board.
+#[test]
+fn boards_are_read_whole_from_the_copy() {
+    let Some((tool, folder)) = setup() else {
+        return;
+    };
+    let mut boards = Vec::new();
+    for project in projects(&folder) {
+        for entry in fs::read_dir(project.parent().unwrap()).unwrap() {
+            let path = entry.unwrap().path();
+            let extension = path.extension().unwrap_or_default();
+            if extension.eq_ignore_ascii_case("PcbDoc") {
+                boards.push(path);
+            }
+        }
+    }
+    assert!(boards.len() >= 5, "{boards:?}");
+    let read = altium_board_nets(&boards, &tool, &[], &Cancel::default()).unwrap();
+    for (path, board) in boards.iter().zip(read) {
+        let board = board.unwrap();
+        assert!(board.warnings.is_empty(), "{:?}", board.warnings);
+        let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for pad in python(&tool, BOARD, &[path]).lines() {
+            let [part, number, net] = pad.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("{pad}")
+            };
+            if !number.is_empty() {
+                let nets = wanted.entry(format!("{part}.{number}")).or_default();
+                nets.extend(Some(net.to_string()).filter(|net| !net.is_empty()));
+            }
+        }
+        let alone = board
+            .unconnected
+            .iter()
+            .map(|pin| (pin.to_string(), BTreeSet::new()));
+        let pins = board
+            .pins
+            .iter()
+            .map(|(pin, nets)| (pin.to_string(), nets.clone()));
+        let got: BTreeMap<_, _> = pins.chain(alone).collect();
+        eprintln!("{}: {} pins", path.display(), got.len());
+        assert_eq!(got, wanted);
+    }
 }

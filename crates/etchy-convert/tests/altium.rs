@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use etchy_circuit::WarningKind;
-use etchy_convert::testing::{fake_python, write_project, Drawing};
+use etchy_convert::testing::{fake_python, pcb_doc, write_project, Drawing};
 use etchy_convert::{
-    compare_schematics, design_files, design_folders, find_altium_python, find_altium_python_in,
-    load_altium, Cancel, ConvertError, FindOptions, Places, Schematic, Tool,
+    altium_board_nets, compare_schematics, design_files, design_folders, find_altium_python,
+    find_altium_python_in, load_altium, Cancel, ConvertError, FindOptions, Places, Schematic, Tool,
 };
 
 const VERSION: &str = "2026.11.26";
@@ -1409,4 +1409,50 @@ fn messages_have_the_designs_own_names() {
     );
     let s = b.load(&[("main.SchDoc", &drawing())], "");
     assert_eq!(s.warnings[0].text, "altium_monkey: skipping main.SchDoc");
+}
+
+#[test]
+fn several_boards_are_read_and_one_can_fail() {
+    let b = Bench::with(
+        "own = AltiumPcbDoc.from_file.__func__\n\
+         def from_file(cls, path):\n    board = own(cls, path)\n    \
+         assert not any(n.name == 'FAIL' for n in board.nets), 'no good'\n    return board\n\
+         AltiumPcbDoc.from_file = classmethod(from_file)",
+    );
+    let write = |name: &str, bytes: Vec<u8>| {
+        fs::write(b.at(name), bytes).unwrap();
+        b.at(name)
+    };
+    let parts = ["|SOURCEDESIGNATOR=R1", "|SOURCEDESIGNATOR=U1"];
+    let good = pcb_doc(
+        &parts,
+        &["|NAME=A", "|NAME=GND"],
+        &["0,1,0", "0,2,1", "1,7,1", "1,8,", ",1,1"],
+    );
+    let files = [
+        write("one.PcbDoc", good.clone()),
+        write("text.PcbDoc", b"not a board".to_vec()),
+        write("fails.PcbDoc", pcb_doc(&parts, &["|NAME=FAIL"], &[])),
+        b.at("gone.PcbDoc"),
+        write("two.PcbDoc", good),
+    ];
+    let read = |cancel: &Cancel| altium_board_nets(&files, &b.tool, &[], cancel);
+    let boards = read(&Cancel::default()).unwrap();
+    for n in [0, 4] {
+        let board = boards[n].as_ref().unwrap();
+        assert_eq!(board.file, files[n]);
+        let pins: Vec<String> = board.pins.keys().map(|p| p.to_string()).collect();
+        assert_eq!(pins, ["R1.1", "R1.2", "U1.7"]);
+        assert_eq!(board.unconnected.len(), 1);
+    }
+    let errors: Vec<&str> = boards
+        .iter()
+        .filter_map(|b| b.as_ref().err().map(String::as_str))
+        .collect();
+    assert_eq!(errors[0], "it is not an Altium board");
+    assert!(errors[1].contains("AssertionError: no good"), "{errors:?}");
+    assert!(errors[2].contains("no such file"), "{errors:?}");
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert!(matches!(read(&cancel), Err(ConvertError::Cancelled)));
 }
