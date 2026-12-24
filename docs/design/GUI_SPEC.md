@@ -291,6 +291,9 @@ Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad, or tw
 - **Order:** nets, renamed nets, parts, variants, renumbered parts, then the
   totals, what was read, the tool's version and any warnings. The rows are the
   command line's, so both always say the same.
+- **Checked against the board:** how both schematics agree with their boards, below the
+  lists and above the totals. It has no count and does not fold, since it is not a list of
+  changes. If a net change may be missing from the lists, it is above them.
 - **Folding and search:** each heading has its count and folds its rows. The
   search matches part numbers, nets and values, and a heading then says how many
   rows it shows ("1 of 5 rows"). Nothing is hidden without a sign. Ctrl+F goes to

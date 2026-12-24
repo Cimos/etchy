@@ -445,6 +445,14 @@ impl Tree {
         Ok(())
     }
 
+    /// The boards that the project lists and that are there.
+    fn boards(&self) -> Vec<PathBuf> {
+        let opener = Opener::new(&self.project.root);
+        let boards = self.project.boards.iter();
+        let boards = boards.filter(|board| opener.is_file(board).unwrap_or(false));
+        boards.cloned().collect()
+    }
+
     /// Every file that was read, the project first.
     pub fn files(&self) -> Vec<PathBuf> {
         let annotation = self.annotation.as_ref().map(|(file, _)| file.clone());
@@ -452,6 +460,7 @@ impl Tree {
             .into_iter()
             .chain(self.project.sheets.iter().cloned())
             .chain(annotation)
+            .chain(self.boards())
             .collect()
     }
 }

@@ -3,6 +3,7 @@ what it says as JSON. All comparing and checking is done by etchy.
 
     python -I -S -X utf8 -c <this file> version [folder ...]
     python -I -S -X utf8 -c <this file> read <project> <output> [folder ...]
+    python -I -S -X utf8 -c <this file> boards <folder> <output> [folder ...]
 
 The folders are those of both designs. Nothing is loaded from them. With -S Python does
 not look at its packages by itself, since a .pth file among them can lead anywhere and
@@ -366,6 +367,35 @@ def read(project, output, folders):
         json.dump(result, output)
 
 
+def boards(folder, output):
+    """The parts, pads and nets that boards store, one after another."""
+    from altium_monkey import AltiumPcbDoc
+
+    files = sorted(os.listdir(folder))
+    output = open(output, "w", encoding="utf-8")
+    guard(folder)
+    answers = []
+    for name in files:
+        try:
+            answers.append(board(AltiumPcbDoc.from_file(os.path.join(folder, name))))
+        except Exception as problem:
+            answers.append({"problem": f"{type(problem).__name__}: {problem}"[:500]})
+    with output:
+        json.dump({"boards": answers}, output)
+
+
+def board(read):
+    shown = {}
+    for text in read.texts:
+        if text.is_designator:
+            shown.setdefault(text.component_index, []).append(text.text_content)
+    return {
+        "parts": [{"stored": c.designator, "shown": shown.get(n, [])} for n, c in enumerate(read.components)],
+        "nets": [net.name for net in read.nets],
+        "pads": [[pad.component_index, pad.designator, pad.net_index] for pad in read.pads],
+    }
+
+
 def version():
     from importlib.metadata import version
 
@@ -373,12 +403,13 @@ def version():
 
 
 def main(command, *args):
-    folders = args[2 if command == "read" else 0 :]
+    reads = command in ("read", "boards")
+    folders = args[2 if reads else 0 :]
     try:
         folders = {identity(f) for f in folders} - {None}
     except OSError as problem:
         sys.exit(f"etchy can't tell what is in the folder of a design: {problem}")
-    own = {identity(os.path.dirname(args[1]))} if command == "read" else set()
+    own = {identity(os.path.dirname(args[1]))} if reads else set()
     add_packages(folders)
     keep_out(folders, own)
     try:
@@ -390,9 +421,13 @@ def main(command, *args):
     except ImportError as problem:
         print(problem, file=sys.stderr)
         sys.exit(NO_MODULE)
-    if command == "read":
+    if reads:
         check_modules(folders)
+    if command == "read":
         read(*args[:2], folders)
+    elif command == "boards":
+        boards(*args[:2])
+        check_modules(folders)
 
 
 main(*sys.argv[1:])

@@ -3,6 +3,8 @@
 //! This crate is pure logic. It reads no files, starts no programs and prints
 //! nothing.
 
+mod board_check;
+mod board_report;
 mod model;
 mod nets;
 mod parts;
@@ -13,6 +15,8 @@ mod testing;
 mod variants;
 mod warnings;
 
+pub use board_check::{check_board, BoardCheck, BoardNet, BoardPins, Mismatch, PinGroup};
+pub use board_report::{BoardLines, BoardResult};
 pub use model::{
     Circuit, CircuitError, Net, Part, Pin, Variant, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD,
     FIELD_SYMBOL, FIELD_VALUE,

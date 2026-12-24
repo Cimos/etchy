@@ -18,6 +18,7 @@ mod altium_text;
 mod altium_tree;
 mod board;
 mod board_copy;
+mod board_nets;
 mod board_plan;
 mod error;
 mod kicad;
@@ -43,6 +44,7 @@ pub use board::{
     board_and_settings, board_files, board_folders, compare_designs, how_read, is_board,
     load_board, match_drills, missing_drills, BoardOptions, DesignFacts, NativeBoard,
 };
+pub use board_nets::{altium_board_nets, kicad_board_nets, BoardNets};
 pub use board_plan::{plan_board, BoardPlan, UnfilledZone};
 pub use error::ConvertError;
 pub use kicad::{

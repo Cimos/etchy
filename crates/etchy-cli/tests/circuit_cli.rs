@@ -179,6 +179,57 @@ fn the_old_side_is_reported_first() {
     );
 }
 
+/// The board beside a schematic is a second answer to what is connected. It never decides
+/// whether the two revisions differ.
+#[test]
+fn a_board_beside_the_schematic_is_checked() {
+    let b = Bench::new();
+    let board = |second: &str| {
+        format!(
+            r#"(kicad_pcb (version 20241229) (net 0 "") (net 1 "X") (net 2 "Y")
+            (footprint "R" (property "Reference" "R1")
+              (pad "1" smd rect (net 1 "X")) (pad "2" smd rect {second})))"#
+        )
+    };
+    let write = |side: &str, text: &str| b.write(&format!("{side}/main.kicad_pcb"), text);
+    let sides = ["old/main.kicad_sch", "new/main.kicad_sch"];
+    for side in ["old", "new"] {
+        write(side, &board(r#"(net 1 "X")"#));
+    }
+    let ran = b.etchy(&sides);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let same = "  both: 2 pins agree with main.kicad_pcb.";
+    assert!(ran.stdout.contains(same), "{ran:?}");
+
+    write("new", &board(r#"(net 2 "Y")"#));
+    let ran = b.etchy(&sides);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let mut lines = ran.stdout.lines();
+    assert_eq!(lines.next(), Some("CHECKED AGAINST THE BOARD"), "{ran:?}");
+    assert!(lines
+        .next()
+        .unwrap()
+        .starts_with("! The boards of the two revisions do not agree"));
+    assert!(ran
+        .stdout
+        .contains("new: joined on the schematic, apart on the board: A is X, Y"));
+    assert!(ran.stdout.contains("(R1.1 / R1.2)"), "{ran:?}");
+    let json = b.etchy(&["--json", sides[0], sides[1]]);
+    let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(json["new"]["boards"][0]["check"]["pins_apart"], 2);
+    assert_eq!(json["any_changes"], false);
+
+    // A board that can't be read stops nothing.
+    write("new", "(kicad_pcb (footprint");
+    let ran = b.etchy(&sides);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert!(
+        ran.stdout.contains("new: main.kicad_pcb not checked:"),
+        "{ran:?}"
+    );
+    assert!(ran.stdout.contains("can't be read"), "{ran:?}");
+}
+
 #[test]
 fn schematic_against_a_folder_exits_2() {
     let _one = one_at_a_time();

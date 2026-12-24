@@ -15,11 +15,28 @@ fn tiny_limits() -> Limits {
 
 #[test]
 fn parses_syntax_whitespace_comments_and_escapes() {
-    let parsed = parse(board("# note\n(foo bare \"a\\\"b\\\\c\\n\")").as_bytes()).unwrap();
+    let parsed = parse(board("\n  # note ) \"\n(foo bare \"a\\\"b\\\\c\\n\")").as_bytes()).unwrap();
     assert_eq!(parsed.header.version, "20240108");
     let foo = &parsed.root.as_list().unwrap()[2];
     assert_eq!(foo.as_list().unwrap()[2].text(), Some("a\"b\\c\n"));
-    assert_eq!(foo.span.start.line, 2);
+    assert_eq!(foo.span.start.line, 3);
+}
+
+/// KiCad 5 puts a word in quotes only if it starts with `#` or a quote, or has a blank or
+/// a bracket.
+#[test]
+fn a_hash_or_quote_inside_a_word_belongs_to_it() {
+    let parsed = parse(board("(net 1 /CS#) (net 2 A\"B) (net 3 #C) # (net 4 D)").as_bytes());
+    let root = parsed.unwrap().root;
+    let nets = root.as_list().unwrap()[2..].iter();
+    let names: Vec<_> = nets
+        .map(|net| {
+            net.as_list()
+                .map_or(net.text(), |net| net[2].text())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(names, ["/CS#", "A\"B", "#C", "#", "D"]);
 }
 
 #[test]

@@ -32,7 +32,11 @@ test "$(wc -w <<<"$programs")" = 2
 for image in "${IMAGES[@]}"; do
   for program in $programs; do
     echo "== $image $(basename "$program")"
-    docker run --rm --network none \
+    demos=()
+    # The demo boards take minutes, and their schematics do not.
+    [[ $program == *real_kicad_boards* ]] ||
+      demos=(-e ETCHY_KICAD_DEMOS=/usr/share/kicad/demos)
+    docker run --rm --network none "${demos[@]}" \
       -e ETCHY_TEST_KICAD=1 -e ETCHY_CORPUS=/kicad/schematics -e ETCHY_BOARDS=/kicad \
       -v "$PWD/corpus/native/kicad:/kicad:ro" \
       -v "$program:/test_program:ro" \

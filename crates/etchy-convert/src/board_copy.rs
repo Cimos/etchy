@@ -1007,6 +1007,25 @@ mod tests {
         }
     }
 
+    /// A `#` can start a comment, and KiCad and etchy have to agree where. Boards have it in
+    /// quotes only, and etchy writes no word without them.
+    #[test]
+    fn a_hash_is_only_read_in_quotes() {
+        let (board, ..) = copy(
+            r##"(net 1 "/CS#") (net 2 "# x") (gr_text "${FILENAME}#")"##,
+            None,
+        )
+        .unwrap();
+        assert!(
+            board.contains(r##"(net 1 "/CS#") (net 2 "# x")"##),
+            "{board}"
+        );
+        assert!(board.contains(r##""my.v1.kicad_pcb#""##), "{board}");
+        for bad in ["(net 1 /CS#)", "(net 1 #C)", "\n# (net 2 x)\n(net 1 y)"] {
+            assert!(copy(bad, None).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn the_copy_for_a_refill_has_no_copper_in_its_zones() {
         let area = r#"(filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1)))"#;

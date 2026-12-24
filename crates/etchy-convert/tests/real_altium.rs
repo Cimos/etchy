@@ -8,11 +8,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
+use etchy_circuit::BoardNet;
 use etchy_convert::altium_joins::{cell, table, Row, TABLE};
 use etchy_convert::testing::joins::{accepts, cases, forms, longer_ways, threes, Case, Project};
 use etchy_convert::testing::random;
 use etchy_convert::{
-    compare_schematics, find_altium_python, load_altium, Cancel, FindOptions, Schematic, Tool,
+    altium_board_nets, compare_schematics, find_altium_python, load_altium, Cancel, FindOptions,
+    Schematic, Tool,
 };
 
 fn setup() -> Option<(Tool, PathBuf)> {
@@ -605,4 +607,85 @@ fn random_designs_are_joined_as_meant_or_refused() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// What etchy's copy of a board gives is what altium_monkey reads in the whole board.
+#[test]
+fn boards_are_read_whole_from_the_copy() {
+    let Some((tool, folder)) = setup() else {
+        return;
+    };
+    let mut boards = Vec::new();
+    for project in projects(&folder) {
+        for entry in fs::read_dir(project.parent().unwrap()).unwrap() {
+            let path = entry.unwrap().path();
+            let extension = path.extension().unwrap_or_default();
+            if extension.eq_ignore_ascii_case("PcbDoc") {
+                boards.push(path);
+            }
+        }
+    }
+    assert!(boards.len() >= 5, "{boards:?}");
+    let read = altium_board_nets(&boards, &tool, &[], &Cancel::default()).unwrap();
+    for (path, board) in boards.iter().zip(read) {
+        let board = board.unwrap();
+        assert!(board.warnings.is_empty(), "{:?}", board.warnings);
+        let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for pad in python(&tool, BOARD, &[path]).lines() {
+            let [part, number, net] = pad.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("{pad}")
+            };
+            if !number.is_empty() {
+                let nets = wanted.entry(format!("{part}.{number}")).or_default();
+                nets.insert(net.to_string());
+            }
+        }
+        let name = |net: &Option<BoardNet>| net.as_ref().map_or(String::new(), |n| n.name.clone());
+        let pins = board.pins.iter();
+        let got: BTreeMap<_, _> = pins
+            .map(|(pin, nets)| (pin.to_string(), nets.iter().map(name).collect()))
+            .collect();
+        eprintln!("{}: {} pins", path.display(), got.len());
+        assert_eq!(got, wanted);
+    }
+}
+
+/// The boards of the examples agree with their schematics, apart from the two nets of
+/// Hydroscope. A connection that is broken on the schematic is named.
+#[test]
+fn a_broken_connection_is_named_by_the_board() {
+    let Some((tool, folder)) = setup() else {
+        return;
+    };
+    let mut checked = 0;
+    for project in projects(&folder) {
+        let s = load(&tool, &project);
+        let report = compare_schematics(&s, &s).unwrap();
+        let lines = report.board_lines();
+        eprintln!(
+            "{}: {:#?} {:?}",
+            project.display(),
+            lines.lines,
+            lines.notes
+        );
+        let wrong: Vec<&String> = lines.lines.iter().skip(1).map(|(_, text)| text).collect();
+        checked += usize::from(!lines.lines.is_empty());
+        if project.ends_with("Hydroscope.PrjPcb") {
+            assert_eq!(wrong.len(), 1, "{wrong:?}");
+            assert!(wrong[0].contains("SPIFI_IO0, SPIFI_IO1"), "{wrong:?}");
+        } else {
+            assert!(wrong.is_empty(), "{wrong:?}");
+        }
+    }
+    assert!(checked >= 6);
+
+    let project = folder.join("m2_emmc/m2_emmc.PrjPcb");
+    let change = "for l in d.net_labels:\n    if l.text == 'D3' and l.location.x < 800:\n        l.text = 'D4'";
+    let copy = edit(&tool, &project, "m2_emmc.SchDoc", change);
+    let s = load(&tool, &copy);
+    let lines = compare_schematics(&s, &s).unwrap().board_lines();
+    eprintln!("{lines:#?}");
+    let text: String = lines.lines.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(lines.first && text.contains("joined on the board") && text.contains("D3"));
+    fs::remove_dir_all(copy.parent().unwrap()).unwrap();
 }

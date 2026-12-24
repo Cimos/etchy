@@ -150,6 +150,9 @@ python3 -m venv ~/altium-monkey
 export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
 ```
 
+If the design has its board beside it, etchy also checks that schematic and board join the
+same pins, and names those that they don't. That is a warning and no change.
+
 What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST.md#schematics).
 
 ## Install
@@ -205,9 +208,7 @@ ask once before the first run.
 **Non-goals:** DRC and IPC-2581 / ODB++ ingestion. (Pick-and-place is diffed as
 *placement geometry* — where parts sit — not a parts list.)
 
-**Planned:** checking a schematic against its board
-([design](docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md)).
-A built-in KiCad board reader comes later ([#122](../../issues/122)).
+**Planned:** a built-in KiCad board reader ([#122](../../issues/122)).
 
 ## Documentation
 

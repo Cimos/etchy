@@ -53,8 +53,8 @@ fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-/// Compares a case and returns the summary without its "Read with" line, or the
-/// error.
+/// Compares a case and returns the summary, or the error. The lines about KiCad's version
+/// and that there is no board are left out.
 fn outcome(tool: &Tool, case: &Path) -> Result<String, String> {
     let load = |side: &str| {
         let file = case.join(side).join("main.kicad_sch");
@@ -66,9 +66,12 @@ fn outcome(tool: &Tool, case: &Path) -> Result<String, String> {
     assert!(text.contains(&read_with), "{text}");
     // KiCad 9 says this when the units of one part differ, and KiCad 10 does not.
     let units = "KiCad: Warning: schematic has annotation errors";
+    let no_board = "Board not checked: there is no board of the same name beside the schematic";
+    assert!(text.contains(no_board), "{text}");
+    let left_out = [read_with.trim_end(), no_board];
     let lines = text
         .lines()
-        .filter(|l| !l.contains(units) && **l != *read_with.trim_end());
+        .filter(|l| !l.contains(units) && !left_out.contains(l));
     Ok(lines.map(|l| format!("{l}\n")).collect())
 }
 
@@ -795,7 +798,7 @@ fn every_demo_is_read_whole() {
     let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
         return;
     };
-    let mut read = 0;
+    let (mut read, mut checked) = (0, 0);
     let mut wrong = Vec::new();
     for path in contents(Path::new(&demos)).into_keys() {
         let project = path.extension() == Some(OsStr::new("kicad_pro"));
@@ -811,6 +814,12 @@ fn every_demo_is_read_whole() {
                     path.display(),
                     s.warnings
                 );
+                let lines = compare_schematics(&s, &s).unwrap().board_lines();
+                eprintln!("  {:#?} {:?}", lines.lines, lines.notes);
+                checked += usize::from(!lines.lines.is_empty());
+                // On this board one pin of a connector was left unconnected.
+                let differs = path.ends_with("One-Air-Max.kicad_pro");
+                assert!(!lines.first || differs, "{}", path.display());
                 let circuit = s.circuit.clone();
                 assert!(etchy_circuit::compare(&circuit, &s.circuit)
                     .unwrap()
@@ -822,5 +831,74 @@ fn every_demo_is_read_whole() {
         }
     }
     eprintln!("{read} read, not read:\n{}", wrong.join("\n"));
-    assert!(read > 0);
+    assert!(read > 0 && checked >= 10, "{checked} boards");
+}
+
+/// A net label of a demo gets another name, as if KiCad had lost that connection. The board
+/// still has it, and names the pin.
+#[test]
+fn a_broken_connection_is_named_by_the_board() {
+    let Some(tool) = kicad() else { return };
+    let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
+        return;
+    };
+    let from = Path::new(&demos).join("interf_u");
+    let temp = tempfile::tempdir().unwrap();
+    for (path, bytes) in contents(&from) {
+        fs::write(temp.path().join(path.file_name().unwrap()), bytes).unwrap();
+    }
+    let path = temp.path().join("interf_u.kicad_sch");
+    let load = || load_schematic(&path, &tool, &Cancel::default()).unwrap();
+    let good = load();
+    let text = fs::read_to_string(&path).unwrap();
+    let at = text.rfind("(label \"").unwrap() + "(label \"".len();
+    fs::write(&path, format!("{}BROKEN_{}", &text[..at], &text[at..])).unwrap();
+    let broken = load();
+    let report = compare_schematics(&good, &broken).unwrap();
+    let changes = report.nets.changes.iter();
+    let lost: Vec<String> = changes
+        .flat_map(|c| &c.lost)
+        .map(|p| p.to_string())
+        .collect();
+    assert!(!lost.is_empty(), "{}", report.summary());
+    let lines = report.board_lines();
+    eprintln!("lost {lost:?}\n{:#?}", lines.lines);
+    let is_named = |(_, text): &(char, String)| {
+        text.starts_with("new: apart on the schematic") && lost.iter().any(|pin| text.contains(pin))
+    };
+    assert!(lines.lines.iter().any(is_named));
+
+    // If the two were said to be the same, that would come first.
+    let same = compare_schematics(&broken, &broken).unwrap();
+    assert!(same.board_lines().first && !same.any_changes());
+}
+
+/// A pin gets a second pad, and that one and all pads after it go to another net. Nothing on
+/// the board joins the two halves of GND then.
+#[test]
+fn a_net_that_only_one_pin_holds_together_is_cut() {
+    let Some(tool) = kicad() else { return };
+    let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    for (path, bytes) in contents(&Path::new(&demos).join("interf_u")) {
+        fs::write(temp.path().join(path.file_name().unwrap()), bytes).unwrap();
+    }
+    let path = temp.path().join("interf_u.kicad_sch");
+    let load = || load_schematic(&path, &tool, &Cancel::default()).unwrap();
+    let good = load();
+    let board = path.with_extension("kicad_pcb");
+    let text = fs::read_to_string(&board).unwrap();
+    let part = text.find("\"Reference\" \"U1\"").unwrap();
+    let pad = part + text[part..].find("(pad \"10\"").unwrap();
+    let rest = text[pad..].replace("\"GND\"", "\"GND_B\"");
+    let end = pad + text[pad..].find("(pad \"11\"").unwrap();
+    fs::write(&board, format!("{}{rest}", &text[..end])).unwrap();
+    let report = compare_schematics(&good, &load()).unwrap();
+    let lines = report.board_lines();
+    eprintln!("{:#?}", lines.lines);
+    let has = |part: &str| lines.lines.iter().any(|(_, text)| text.contains(part));
+    assert!(lines.first && has("new: joined on the schematic, apart on the board: GND is"));
+    assert!(has("1 pin has pads that are not all on one net (U1.10)"));
 }

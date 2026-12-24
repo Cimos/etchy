@@ -460,11 +460,13 @@ impl Parser<'_> {
         }
     }
 
+    /// As in KiCad, quotes and `#` inside a word are part of it. KiCad 5 writes nets such as
+    /// `/CS#` like that.
     fn atom(&mut self) -> Result<String, Error> {
         let start = self.position();
         let offset = self.pos;
         while let Some(byte) = self.peek() {
-            if byte.is_ascii_whitespace() || matches!(byte, b'(' | b')' | b'"' | b'#') {
+            if byte.is_ascii_whitespace() || matches!(byte, b'(' | b')') {
                 break;
             }
             self.bump();
@@ -488,13 +490,20 @@ impl Parser<'_> {
             while self.peek().is_some_and(|byte| byte.is_ascii_whitespace()) {
                 self.bump();
             }
-            if self.peek() != Some(b'#') {
+            // KiCad takes a line as a comment only if it starts with this.
+            if self.peek() != Some(b'#') || !self.is_first_on_line() {
                 break;
             }
             while self.peek().is_some_and(|byte| byte != b'\n') {
                 self.bump();
             }
         }
+    }
+
+    fn is_first_on_line(&self) -> bool {
+        let before = self.bytes[..self.pos].iter().rev();
+        let mut before = before.skip_while(|byte| byte.is_ascii_whitespace() && **byte != b'\n');
+        before.next().is_none_or(|byte| *byte == b'\n')
     }
 
     fn bump(&mut self) {
