@@ -86,7 +86,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.3.0 — CI gates and history | ✅ done | `etchy log` lists layer changes per commit in a git range (#424); waivers accept known changes in CI gates (#425); drill tables for Gerber drill layers (#457) and hole-count changes count as a diff (#456); single-set viewer (#466); Eagle, OrCAD/Allegro, EasyEDA and Protel filenames (#426); compact X2 label storage (#443); web drops load as one set (#453); viewer change navigator (#419); Linux ARM64 CLI (#455); build provenance attestations and SBOMs (#348); released 2026-11-23 |
 | 0.3.1 — fixes | ✅ done | Reload on file change (#423), PDF DPI setting (#223), G75 radius check (#491), 13 fuzz fixes, Windows shortcut icon; released 2026-12-24 |
 | 0.4.0 — opening and speed | ✅ done | Small opening window with Old and New slots, swap and recent pairs (#389); background loading; fab pack files parsed in parallel; released 2026-12-24 |
-| 0.5.0 — KiCad and Altium designs | ✅ done | Schematics compared by parts, values and nets; KiCad boards opened directly, with a check for out-of-date copper fills; a schematic checked against its board; release prepared 2026-12-25, tag pending |
+| 0.5.0 — KiCad and Altium designs | ✅ done | Schematics compared by parts, values and nets; KiCad boards opened directly, with a check for out-of-date copper fills; a schematic checked against its board; released 2026-12-25 |
 | 0.6.0 — changes on the sheet | 🔜 next | Changed parts and nets shown on the drawn schematic sheet, beside the list |
 
 ### Phase 0 — Foundations & de-risking ✅

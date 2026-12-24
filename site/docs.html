@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>etchy documentation — install, CLI, CI, viewer and trust</title>
-<meta name="description" content="Install etchy v0.4.0, run PCB and schematic diffs, understand CLI and JSON output, configure CI gates, and review viewer and trust details.">
+<meta name="description" content="Install etchy v0.5.0, run PCB and schematic diffs, understand CLI and JSON output, configure CI gates, and review viewer and trust details.">
 <meta property="og:url" content="https://cimos.github.io/etchy/docs.html">
 <meta property="og:title" content="etchy documentation — install, CLI, CI, viewer and trust">
-<meta property="og:description" content="Install etchy v0.4.0 and learn its CLI, JSON reports, CI gates, viewer, and trust model.">
+<meta property="og:description" content="Install etchy v0.5.0 and learn its CLI, JSON reports, CI gates, viewer, and trust model.">
 <meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
@@ -92,7 +92,7 @@
   <div class="lead">
     <span class="badge">Documentation</span>
     <h1>etchy docs</h1>
-    <p>How to run etchy, read its output, and trust the result. etchy diffs two revisions of a board's fab output and reports — and measures — what changed.</p>
+    <p>How to run etchy, read its output, and trust the result. etchy diffs two revisions of a board's fab output, or of a KiCad or Altium design, and reports — and measures — what changed.</p>
   </div>
 
   <main id="main-content">
@@ -117,29 +117,29 @@
         <button type="button" id="i-ctr" role="tab" aria-selected="false" aria-controls="p-ctr" tabindex="-1">Container</button>
       </div>
       <div class="i-panel p-win active" id="p-win" role="tabpanel" aria-labelledby="i-win"><pre class="code"><span class="c"># PowerShell — unpack the archive, then add the folder to your PATH</span>
-Invoke-WebRequest https://github.com/Cimos/etchy/releases/download/v0.4.0/etchy-cli-v0.4.0-windows-x86_64.zip -OutFile etchy.zip
+Invoke-WebRequest https://github.com/Cimos/etchy/releases/download/v0.5.0/etchy-cli-v0.5.0-windows-x86_64.zip -OutFile etchy.zip
 Expand-Archive etchy.zip -DestinationPath .
-.\etchy-cli-v0.4.0-windows-x86_64\etchy.exe --version</pre></div>
+.\etchy-cli-v0.5.0-windows-x86_64\etchy.exe --version</pre></div>
       <div class="i-panel p-lin" id="p-lin" role="tabpanel" aria-labelledby="i-lin" hidden><pre class="code"><span class="c"># static musl binary — no runtime to install
 # ARM64 / Raspberry Pi (64-bit OS): use …-linux-aarch64.tar.gz</span>
-curl -LO https://github.com/Cimos/etchy/releases/download/v0.4.0/etchy-cli-v0.4.0-linux-x86_64.tar.gz
-tar xzf etchy-cli-v0.4.0-linux-x86_64.tar.gz
-sudo mv etchy-cli-v0.4.0-linux-x86_64/etchy /usr/local/bin/</pre></div>
+curl -LO https://github.com/Cimos/etchy/releases/download/v0.5.0/etchy-cli-v0.5.0-linux-x86_64.tar.gz
+tar xzf etchy-cli-v0.5.0-linux-x86_64.tar.gz
+sudo mv etchy-cli-v0.5.0-linux-x86_64/etchy /usr/local/bin/</pre></div>
       <div class="i-panel p-mac" id="p-mac" role="tabpanel" aria-labelledby="i-mac" hidden><pre class="code"><span class="c"># Apple Silicon — use …-macos-x86_64.tar.gz on Intel</span>
-curl -LO https://github.com/Cimos/etchy/releases/download/v0.4.0/etchy-cli-v0.4.0-macos-aarch64.tar.gz
-tar xzf etchy-cli-v0.4.0-macos-aarch64.tar.gz
-sudo mv etchy-cli-v0.4.0-macos-aarch64/etchy /usr/local/bin/</pre></div>
+curl -LO https://github.com/Cimos/etchy/releases/download/v0.5.0/etchy-cli-v0.5.0-macos-aarch64.tar.gz
+tar xzf etchy-cli-v0.5.0-macos-aarch64.tar.gz
+sudo mv etchy-cli-v0.5.0-macos-aarch64/etchy /usr/local/bin/</pre></div>
       <div class="i-panel p-cargo" id="p-cargo" role="tabpanel" aria-labelledby="i-cargo" hidden><pre class="code"><span class="c"># from a clone — etchy is not on crates.io yet</span>
 git clone https://github.com/Cimos/etchy &amp;&amp; cd etchy
 cargo install --path crates/etchy-cli --features pdf</pre></div>
       <div class="i-panel p-ctr" id="p-ctr" role="tabpanel" aria-labelledby="i-ctr" hidden><pre class="code"><span class="c"># distroless, no shell or libc inside</span>
-docker pull ghcr.io/cimos/etchy:v0.4.0
-docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.4.0 --format summary -- /work/old /work/new</pre></div>
+docker pull ghcr.io/cimos/etchy:v0.5.0
+docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.5.0 --format summary -- /work/old /work/new</pre></div>
     </div>
 
-    <p>Download v0.4.0 from the <a href="https://github.com/Cimos/etchy/releases/tag/v0.4.0">release page</a>.</p>
+    <p>Download v0.5.0 from the <a href="https://github.com/Cimos/etchy/releases/tag/v0.5.0">release page</a>.</p>
     <p><strong>Check what you downloaded.</strong> Every release carries a <code class="inline">SHA256SUMS</code> file: download it next to the archive and run <code class="inline">sha256sum -c SHA256SUMS --ignore-missing</code> (<code class="inline">shasum -a 256 -c</code> on macOS). That only shows the download arrived intact, because the same release job wrote the checksums. From v0.3.0, releases also carry a signed build provenance attestation for every file and the container image, which shows it was built by etchy's release workflow from the tagged commit. Check it with the GitHub CLI: <code class="inline">gh attestation verify &lt;file&gt; --repo Cimos/etchy</code>, or <code class="inline">gh attestation verify oci://ghcr.io/cimos/etchy:&lt;tag&gt; --repo Cimos/etchy</code> for the image. They also have CycloneDX SBOMs, <code class="inline">etchy-cli-&lt;tag&gt;.cdx.json</code> and <code class="inline">etchy-viewer-&lt;tag&gt;.cdx.json</code>, listing the crates built into each binary.</p>
-    <p>The <strong>desktop viewer</strong> has its own installers on the <a href="https://github.com/Cimos/etchy/releases">Releases</a> page: <code class="inline">etchy-viewer-v0.4.0-windows-x86_64.msi</code>, <code class="inline">etchy-viewer-v0.4.0-macos-aarch64.dmg</code> (Apple Silicon), <code class="inline">etchy-viewer-v0.4.0-linux-x86_64.AppImage</code>, and <code class="inline">etchy-viewer-v0.4.0-linux-x86_64.deb</code>. The MSI and DEB add the <code class="inline">etchy</code> CLI to PATH; Homebrew links it on macOS with <code class="inline">brew install --cask cimos/etchy/etchy</code>. The AppImage and a DMG opened directly do not put the CLI on PATH. The installers are not code-signed yet: Windows shows a SmartScreen prompt (More info, then Run anyway) and macOS asks you to allow the app once in System Settings, Privacy &amp; Security. A browser build exists, but no hosted viewer is offered yet.</p>
+    <p>The <strong>desktop viewer</strong> has its own installers on the <a href="https://github.com/Cimos/etchy/releases">Releases</a> page: <code class="inline">etchy-viewer-v0.5.0-windows-x86_64.msi</code>, <code class="inline">etchy-viewer-v0.5.0-macos-aarch64.dmg</code> (Apple Silicon), <code class="inline">etchy-viewer-v0.5.0-linux-x86_64.AppImage</code>, and <code class="inline">etchy-viewer-v0.5.0-linux-x86_64.deb</code>. The MSI and DEB add the <code class="inline">etchy</code> CLI to PATH; Homebrew links it on macOS with <code class="inline">brew install --cask cimos/etchy/etchy</code>. The AppImage and a DMG opened directly do not put the CLI on PATH. The installers are not code-signed yet: Windows shows a SmartScreen prompt (More info, then Run anyway) and macOS asks you to allow the app once in System Settings, Privacy &amp; Security. A browser build exists, but no hosted viewer is offered yet.</p>
   </section>
 
   <section id="cli">
@@ -176,7 +176,7 @@ result: differences found — hole counts changed on drill-npth, drill (drill ta
     <h3 style="font-size:17px;margin:22px 0 4px">Every flag</h3>
     <table>
       <tr><th>Flag</th><th>What it does</th></tr>
-      <tr><td><code>&lt;OLD&gt; &lt;NEW&gt;</code></td><td>The two revisions. Either two directories of Gerber / Excellon / centroid files, two <code>.pdf</code> files, or two git refs.</td></tr>
+      <tr><td><code>&lt;OLD&gt; &lt;NEW&gt;</code></td><td>The two revisions. Either two directories of Gerber / Excellon / centroid files, two <code>.pdf</code> files, two KiCad schematics or boards, two Altium projects, or two git refs.</td></tr>
       <tr><td><code>[SUBDIR]</code></td><td>With git refs, the subdirectory in the repo where the fab files live (default: the repo root). Its presence implies <code>--git</code>.</td></tr>
       <tr><td><code>--git</code></td><td>Read the committed files at each ref instead of the working tree — no checkout. Git mode is always explicit, so a mistyped directory stays a loud “not a directory” error instead of being read as a ref.</td></tr>
       <tr><td><code>--format &lt;FORMAT&gt;</code></td><td><code>summary</code> (default) for the terminal, <code>json</code> for the versioned report, <code>md</code> for GitHub Markdown — a CI step summary or a PR comment.</td></tr>
@@ -187,6 +187,8 @@ result: differences found — hole counts changed on drill-npth, drill (drill ta
       <tr><td><code>--fail-on-regions &lt;N&gt;</code></td><td>CI gate on the changed region count instead. Set both and either one being exceeded fails.</td></tr>
       <tr><td><code>--waivers &lt;FILE&gt;</code></td><td>Accept known changes from a TOML waiver file (see <a href="#waivers">Waivers</a>). The gates and the exit code count only unwaived changes; every output still lists what was waived. Never picked up automatically; etchy prints the file it uses.</td></tr>
       <tr><td><code>--fail-on-stale-waivers</code></td><td>Exit 1 when a waiver matched no changed region, so stale waivers don't pile up. Without it a stale waiver is a warning.</td></tr>
+      <tr><td><code>--fail-on-stale-fill</code></td><td>KiCad boards only: exit 1 when the saved copper of a zone is out of date, so that filling it again would change the board. Exits 2 when that can't be checked.</td></tr>
+      <tr><td><code>--allow-unfilled-zones</code></td><td>KiCad boards only: compare although a zone has no saved copper. etchy stops without this, and names the zones in a warning with it.</td></tr>
       <tr><td><code>--gate-layers &lt;SPEC&gt;</code></td><td>Which layers the gate looks at: <code>all</code> (default), or a comma list of <code>copper</code>, <code>mask</code>, <code>silk</code>, <code>paste</code>, <code>drill</code> (all drill files), <code>pth</code> (plated drill only), <code>npth</code> (non-plated drill only), <code>outline</code>, <code>documentation</code> (alias <code>docs</code>), <code>placement</code>, <code>other</code>. Group names match exactly. An unknown name is a loud error, never a silently disarmed gate.</td></tr>
       <tr><td><code>--dpi &lt;DPI&gt;</code></td><td>PDF inputs only: rasterization resolution, default 150. Higher is crisper but costs memory and time (per-page pixel area is capped).</td></tr>
       <tr><td><code>--out &lt;DIR&gt;</code></td><td>PDF inputs only: write one overlay PNG per diffed page (<code>page-&lt;n&gt;.png</code>) into this directory.</td></tr>
@@ -235,6 +237,32 @@ page    old  new present     added_px removed_px changed_px  changed%  regions
 result: differences found</pre>
     <p>The PDF path lives behind the <code class="inline">pdf</code> cargo feature so its rasterizer stays out of a plain build — but the release binaries and the container are built with it on, so a downloaded etchy already has it. From source, add <code class="inline">--features pdf</code>. It is pure Rust: no PDFium, no C++ toolchain.</p>
 
+    <h3 id="kicad-schematics" style="font-size:17px;margin:22px 0 4px">KiCad schematics</h3>
+    <p>Hand etchy two <code class="inline">.kicad_sch</code> or <code class="inline">.kicad_pro</code> files and it compares the circuits, not the drawings: which parts, values and nets changed. Moving a symbol is not a change; a pin on another net always is. It needs KiCad 9 or 10 installed and runs your own <code class="inline">kicad-cli</code> on a copy, so the design folder is not touched. Set <code class="inline">ETCHY_KICAD_CLI</code> to its full path if it isn't found.</p>
+    <pre class="code"><span class="k">$</span> etchy old/main.kicad_sch new/main.kicad_sch
+NETS (2)
+! 3V3_IMU    lost U4.8, gained U7.3, gained C41.1 (new part)
+! GND        gained C41.2 (new part)
+RENAMED NETS (1)
+= SPI1_CK    now SPI1_SCK
+PARTS (2)
+~ R12        value 10k -&gt; 100k
++ C41        100nF, 0402: 1 on 3V3_IMU, 2 on GND</pre>
+    <p>If the design has its board beside it, etchy also checks that schematic and board join the same pins, and names those that they don't. That is a warning and no change. <code class="inline">--format json|md</code> and <code class="inline">--html</code> work here too.</p>
+
+    <h3 id="altium-projects" style="font-size:17px;margin:22px 0 4px">Altium projects</h3>
+    <p>The same comparison for two <code class="inline">.PrjPcb</code> files. It needs no Altium, but Python 3 with <a href="https://pypi.org/project/altium-monkey/">altium_monkey</a>, a separate package under the AGPL that etchy does not include:</p>
+    <pre class="code">python3 -m venv ~/altium-monkey
+~/altium-monkey/bin/pip install altium-monkey
+export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
+<span class="k">etchy</span> old/board.PrjPcb new/board.PrjPcb</pre>
+    <p>A bus or signal harness that can't be read reliably is refused by name and place. <a href="https://github.com/Cimos/etchy/blob/main/docs/TRUST.md#schematics">The trust notes</a> list them. Altium boards (<code class="inline">.PcbDoc</code>) can't be opened yet; export Gerbers for those.</p>
+
+    <h3 id="kicad-boards" style="font-size:17px;margin:22px 0 4px">KiCad boards</h3>
+    <p>Two <code class="inline">.kicad_pcb</code> files are compared layer by layer, with no Gerber export first. It needs KiCad 9 or 10 installed. Every output, gate and waiver works as for Gerbers.</p>
+    <pre class="code"><span class="k">etchy</span> old/main.kicad_pcb new/main.kicad_pcb</pre>
+    <p>KiCad plots the board, and etchy checks that every track, via, pad, filled area and hole is in the plots. KiCad 10 also fills the zones of a copy again. If that changes the copper, etchy says the fill is out of date, on which layers and by how much, since a change can be hidden under an old fill. Keep the <code class="inline">.kicad_pro</code> beside the board: this check needs its design rules. KiCad 9 can't do it, and etchy says so.</p>
+
     <p><strong>Exit codes</strong> — designed for CI. These three are the whole contract:</p>
     <table>
       <tr><th>Code</th><th>Meaning</th></tr>
@@ -260,10 +288,10 @@ result: differences found</pre>
     <span class="eyebrow">JSON output</span>
     <h2>Machine-readable report</h2>
     <p><code class="inline">--format json</code> emits a versioned report to stdout — totals, a per-layer array, any warnings, and the CI gate's verdict. <code class="inline">schema_version</code> is the integration contract: it only changes when the shape does.</p>
-    <p>The shortened excerpt below is from v0.4.0 running on the bundled Mad_RP2040 revisions. It omits the remaining 12 layer objects; the CLI emits those entries in full.</p>
+    <p>The shortened excerpt below is from v0.5.0 running on the bundled Mad_RP2040 revisions. It omits the remaining 12 layer objects; the CLI emits those entries in full.</p>
     <pre class="code">{
   <span class="k">"schema_version"</span>: 1,
-  <span class="k">"tool_version"</span>: "0.4.0",
+  <span class="k">"tool_version"</span>: "0.5.0",
   <span class="k">"any_changes"</span>: true,
   <span class="k">"totals"</span>: {
     <span class="k">"added_area_mm2"</span>: 213.29638332272705,
@@ -316,7 +344,7 @@ result: differences found</pre>
   run: etchy old/ new/ --gate-layers copper --fail-on-area 0.5</pre>
     <p>The gate names its verdict on stderr — <code class="inline">etchy: gate FAIL — copper: changed 552.6209 mm², 1661 regions</code> — and repeats it in the JSON, so why a build passed or failed is on the record. When a gate is configured and the change comes in under it, etchy exits 0 even though it found differences. That is the point of the gate.</p>
     <p><strong>Or add the Action.</strong> The five-line Action block below needs the trigger and permissions from the <a href="https://github.com/Cimos/etchy/blob/main/docs/ci-recipes/etchy-pr-diff.yml">full pull-request recipe</a>. It posts a layer-by-layer table as a sticky comment for that input pair (edited in place on each push, not re-posted):</p>
-    <pre class="code">- uses: Cimos/etchy@v0.4.0
+    <pre class="code">- uses: Cimos/etchy@v0.5.0
   with:
     old: fab/rev-a
     new: fab/rev-b
@@ -353,6 +381,7 @@ result: differences found</pre>
     <h3 style="font-size:17px;margin:18px 0 4px">Getting boards in, and around them</h3>
     <p>Open old / Open new take a folder, a <code class="inline">.zip</code>, or a drag-and-drop. The wheel zooms at the cursor, left-drag pans in every preset, and <code class="inline">F</code> fits the whole board — the only thing that ever reframes the camera. A grid-snapped crosshair reads out live coordinates.</p>
     <p><strong>Schematic PDFs open here too</strong>: pass two PDFs and you get the page list with the same modes and per-page overlays. The rasterization resolution is a setting (150 / 200 / 300 DPI), and changing it re-renders the loaded pair.</p>
+    <p><strong>KiCad and Altium designs</strong> open in the desktop viewer: KiCad boards on the canvas with every tool, and schematics as a list of changed nets and parts with search. The browser build can't run KiCad or altium_monkey, so it opens fab files and PDFs only.</p>
     <p>Status chips sit bottom-left and only appear when they have something to say — the coordinate readout, how many regions the noise filter is hiding and below what size, and a note when only one of several layers is on screen. That stack is the trust rule made visible: nothing the viewer suppresses goes unaccounted for.</p>
   </section>
 
@@ -362,10 +391,10 @@ result: differences found</pre>
     <ul>
       <li><strong>Fail loud, never wrong-but-quiet.</strong> Mismatched boards error rather than diff.</li>
       <li><strong>Same-board revisions only.</strong> No registration / auto-alignment — by design.</li>
-      <li><strong>Inputs:</strong> Gerber RS-274X/X2, Excellon drill, pick-and-place centroid files (moved, rotated, added and removed parts diff as placement geometry — not as a BOM), and schematic PDFs page by page.</li>
+      <li><strong>Inputs:</strong> Gerber RS-274X/X2, Excellon drill, pick-and-place centroid files (moved, rotated, added and removed parts diff as placement geometry — not as a BOM), schematic PDFs page by page, and, with the KiCad or altium_monkey you have installed, KiCad schematics and boards and Altium projects.</li>
       <li><strong>Nothing is hidden silently.</strong> A real change too small to draw to scale becomes a fixed-size marker dot rather than disappearing, and anything the noise filter suppresses is counted and shown on screen.</li>
-      <li><strong>Non-goals:</strong> net/connectivity diff, BOM/component diff, DRC, and Altium / IPC-2581 / ODB++ ingestion. etchy diffs fab output — it isn't an ECAD review tool.</li>
-      <li><strong>Next, in 0.5.0:</strong> KiCad and Altium schematics compared by parts, values and nets, and KiCad boards opened without a Gerber export, using the KiCad or altium_monkey you have installed.</li>
+      <li><strong>Non-goals:</strong> DRC, judging whether a change is correct, IPC-2581 / ODB++ ingestion, and comparing a KiCad design with an Altium one. etchy shows what changed; it isn't an ECAD review tool.</li>
+      <li><strong>Next, in 0.6.0:</strong> changed parts and nets shown on the drawn schematic sheet, beside the list.</li>
     </ul>
   </section>
   </main>
