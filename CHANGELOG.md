@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
 ### Added
 - Compare two KiCad schematics (`.kicad_sch` or `.kicad_pro`) as circuits:
   changed parts, values, other fields and nets, with JSON, Markdown and HTML
@@ -538,7 +540,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Cimos/etchy/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Cimos/etchy/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Cimos/etchy/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Cimos/etchy/compare/v0.2.0...v0.3.0

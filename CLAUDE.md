@@ -13,9 +13,9 @@ ground-up in **Rust**. Successor to the Python tool gerber-diff (frozen at
 `Cimos/Gerber-Diff-Tool` v0.11). `etchy old/ new/` → crisp SVG overlay + change
 heatmap + JSON magnitudes, on any Gerber/Excellon fab pack.
 
-**Status (2026-12-24):** v0.4.0 is released: the small opening window
-and faster loading. Next is v0.5.0: KiCad and Altium schematics compared by parts,
-values and nets, and KiCad boards, through installed tools.
+**Status (2026-12-25):** v0.5.0 is prepared (tag pending): KiCad and Altium schematics
+compared by parts, values and nets, and KiCad boards, through installed tools. Next is
+v0.6.0: changes shown on the schematic sheet.
 
 ## Decisions that constrain the work (from `docs/PRODUCT_DISCOVERY.md`)
 
@@ -27,7 +27,7 @@ values and nets, and KiCad boards, through installed tools.
   loud on mismatch.
 - **Trust bar is top-tier: no silent misses.** Golden corpus + property + fuzz
   tests; fail-loud over wrong-but-quiet.
-- **Inputs:** Gerber RS-274X/X2, Excellon, schematic PDF (pixel). Planned for 0.5.0:
+- **Inputs:** Gerber RS-274X/X2, Excellon, schematic PDF (pixel), and from 0.5.0
   KiCad schematics and Altium projects compared as circuits (parts, values, nets),
   and KiCad boards, by running the KiCad or altium_monkey the user has installed —
   see `docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`. The
@@ -47,8 +47,8 @@ values and nets, and KiCad boards, through installed tools.
 | `etchy-gui` | native egui viewer (separate binary; never compiled headless). |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; uses pure-Rust `hayro`). |
 | `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (for the later built-in board reader). |
-| `etchy-circuit` | parts and nets: model, comparison, rebuild check, reports (0.5.0 work in progress). **Pure logic**: no files, processes or printing. |
-| `etchy-convert` | finds and runs the user's KiCad or altium_monkey, and checks what it returns (0.5.0 work in progress). Native only, never in the web build. |
+| `etchy-circuit` | parts and nets: model, comparison, rebuild check, reports. **Pure logic**: no files, processes or printing. |
+| `etchy-convert` | finds and runs the user's KiCad or altium_monkey, and checks what it returns. Native only, never in the web build. |
 
 ## Conventions
 
@@ -63,7 +63,7 @@ values and nets, and KiCad boards, through installed tools.
 ## Next work
 
 See `docs/ROADMAP.md` "Where we are" and `docs/REQUIREMENTS.md` for statuses.
-Current front: comparing KiCad and Altium designs (0.5.0,
-`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). KiCad schematics,
-KiCad boards and Altium projects are built. WSLg clicks (#203).
-v0.4.0 is released (2026-12-24); the container is on ghcr and the repo is public.
+KiCad and Altium designs shipped in 0.5.0 (
+`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). Next:
+changes shown on the schematic sheet (0.6.0). WSLg clicks (#203).
+v0.5.0 is prepared and v0.4.0 is released (2026-12-24); the container is on ghcr and the repo is public.

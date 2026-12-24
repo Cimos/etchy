@@ -70,7 +70,7 @@ add the Action to a repo (full recipe in
 [`docs/ci-recipes/etchy-pr-diff.yml`](docs/ci-recipes/etchy-pr-diff.yml)):
 
 ```yaml
-      - uses: Cimos/etchy@v0.4.0
+      - uses: Cimos/etchy@v0.5.0
         with:
           old: fab/rev-a
           new: fab/rev-b
@@ -98,7 +98,7 @@ etchy old.pdf new.pdf --dpi 300         # crisper rasterization (default 150 DPI
 
 **KiCad schematics** — compared as a circuit, not as a picture: which parts,
 values and nets changed. Moving a symbol is not a change; a pin on another net
-always is (from 0.5.0; needs KiCad 9 or 10 installed):
+always is (needs KiCad 9 or 10 installed):
 
 ```sh
 etchy old/main.kicad_sch new/main.kicad_sch   # or the .kicad_pro
@@ -119,8 +119,7 @@ etchy runs your own `kicad-cli` on a copy, so the design folder is not touched. 
 `ETCHY_KICAD_CLI` to its full path if it isn't found. `--format json|md` and `--html`
 work here too.
 
-**KiCad boards** — compared layer by layer with no Gerber export first (from 0.5.0;
-needs KiCad 9 or 10 installed). Every output, gate and waiver works as for Gerbers:
+**KiCad boards** — compared layer by layer with no Gerber export first (needs KiCad 9 or 10 installed). Every output, gate and waiver works as for Gerbers:
 
 ```sh
 etchy old/main.kicad_pcb new/main.kicad_pcb
@@ -131,10 +130,11 @@ then checks that every track, via, pad, filled area and hole of the file is ther
 stops if one is missing. Copper areas are used as saved: one that was never filled is
 an error, unless you give `--allow-unfilled-zones`. KiCad 10 also fills the zones of a copy
 again, and if that changes the copper, the result says that the fill is out of date, on which
-layers and by how much. `--fail-on-stale-fill` makes that exit 1. Drawing layers are left out, and the
+layers and by how much. `--fail-on-stale-fill` makes that exit 1.
+Keep the `.kicad_pro` beside the board: this check needs its design rules. Drawing layers are left out, and the
 report names them. A board can't be compared with a folder of Gerbers.
 
-**Altium projects** — the same comparison for two `.PrjPcb` files (from 0.5.0):
+**Altium projects** — the same comparison for two `.PrjPcb` files:
 
 ```sh
 etchy old/board.PrjPcb new/board.PrjPcb
@@ -161,8 +161,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.4.0
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.4.0 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.5.0
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.5.0 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.
@@ -228,8 +228,8 @@ ask once before the first run.
 | `etchy-cli` | binary `etchy` — the primary CLI/CI surface |
 | `etchy-gui` | native egui viewer (separate binary; never compiled in headless builds) |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; keeps the pure-Rust hayro PDF stack out of the core) |
-| `etchy-circuit` | compares parts and nets (0.5.0 work in progress) |
-| `etchy-convert` | reads schematics and boards by running the user's KiCad or altium_monkey (0.5.0 work in progress) |
+| `etchy-circuit` | compares parts and nets |
+| `etchy-convert` | reads schematics and boards by running the user's KiCad or altium_monkey |
 
 ## License
 
