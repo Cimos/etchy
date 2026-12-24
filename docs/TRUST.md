@@ -532,16 +532,17 @@ What backs it:
 - **Copper that is out of date is said, not hidden.** KiCad saves a board with whatever
   copper its zones had, and plots that. So a track moved into a zone and not filled again
   makes no difference in the plots. etchy does not judge that itself: it has KiCad 10
-  fill the zones of a second copy, as "Fill All Zones" does, and compares the copper layers
+  fill the zones of a second copy, and compares the copper layers
   with those of the saved board. If they differ, every output says so beside the result and
   first of all warnings, for each side and layer: "B.Cu: refilling adds 84.0 mm² and removes
   3.0 mm²". The exit code stays as it is, unless you give `--fail-on-stale-fill`, which exits 1.
-  - Differences up to 25 microns thick do not count. The same KiCad fills a board in exactly
+  - Differences up to 30 microns thick do not count. The same KiCad fills a board in exactly
     the same way each time: that was measured on 17 of its demos and both Mad_RP2040 boards. A
     board filled by KiCad 9 and again by 10 differs by slivers, of 20 microns at the most
     where nothing else had changed.
-  - `kicad-cli --check-zones` gives the same copper as the filler in KiCad's editor, and also
-    draws teardrops again. A test
+  - `kicad-cli --check-zones` gives the same copper as the filler in KiCad's editor. The
+    copy has no copper in its zones before, so if KiCad did not fill them, that is seen in the
+    same plot. Teardrops are taken as they were saved. A test
     changes everything that decides a fill, from text on copper and the gap of a pad to the
     net class of a net, and each has to be found.
   - Where it could not be checked, that is said in the same places, and `--fail-on-stale-fill`

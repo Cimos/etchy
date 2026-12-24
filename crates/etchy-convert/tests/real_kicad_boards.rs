@@ -664,6 +664,36 @@ fn a_board_that_was_just_filled_is_up_to_date() {
     assert!(matches!(before, FillCheck::Stale(_)), "{before:?}");
 }
 
+/// The real KiCad behind a script that takes the wish to fill zones away. It plots the copy
+/// as it is, and that must not look like a fill that is up to date.
+#[cfg(unix)]
+#[test]
+fn a_refill_that_did_not_happen_is_noticed() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(tool) = kicad().filter(is_ten) else {
+        return;
+    };
+    let b = Filled::new(&tool);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kicad-cli");
+    let script = format!(
+        "#!/bin/sh\nfor a; do shift; [ \"$a\" = --check-zones ] || set -- \"$@\" \"$a\"; done\n\
+         exec '{}' \"$@\"\n",
+        tool.path.display()
+    );
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let deaf = Tool {
+        path,
+        name: tool.name.clone(),
+        version: tool.version.clone(),
+    };
+    match b.check(&b.text, &b.project, &deaf) {
+        FillCheck::Unchecked(why) => assert!(why.contains("did not fill"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// KiCad 9 has no way to fill zones from the command line.
 #[test]
 fn kicad_9_does_not_check_fills_and_says_so() {

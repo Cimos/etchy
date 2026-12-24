@@ -40,6 +40,8 @@ pub(crate) struct Copied {
     pub board: Vec<u8>,
     pub project: Option<Vec<u8>>,
     pub notes: Vec<String>,
+    /// The same board for KiCad to fill its zones, see [`for_refill`].
+    pub for_refill: Option<Vec<u8>>,
 }
 
 /// The board and its project as KiCad is to read them. `name` is the board's file name.
@@ -52,6 +54,7 @@ pub(crate) fn copy_board(
     root: Node,
     project: Option<&Value>,
     name: &str,
+    refill: bool,
 ) -> Result<Copied, ConvertError> {
     check_growth(&root, project)?;
     let fill = Fill {
@@ -80,12 +83,57 @@ pub(crate) fn copy_board(
         from = place.end;
     }
     board.extend_from_slice(&bytes[from..]);
-    changes.check(&board)?;
+    let root = changes.check(&board)?;
+    let for_refill = refill.then(|| for_refill(&board, &root));
     Ok(Copied {
         board,
         project,
         notes,
+        for_refill,
     })
+}
+
+/// The board with no copper in its zones, so that what is there afterwards is what KiCad
+/// has just filled in. The outlines of teardrops become those of other zones: KiCad would
+/// draw all teardrops again, and in other places with no copper to look at.
+///
+/// This leaves out whole items of a copy that was checked, so nothing can come in by it.
+fn for_refill(board: &[u8], root: &Node) -> Vec<u8> {
+    let mut left_out = Vec::new();
+    let mut look = |item: &Node| {
+        let parts =
+            |name| lists(item, name).map(|part| part.span.start.offset..part.span.end.offset);
+        match head(item) {
+            Some("zone") => {
+                left_out.extend(parts("filled_polygon"));
+                let is_teardrop = |a: &&Node| lists(a, "teardrop").next().is_some();
+                let kinds = lists(item, "attr").filter(is_teardrop);
+                left_out.extend(kinds.map(|a| a.span.start.offset..a.span.end.offset));
+            }
+            Some("pad" | "via") => left_out.extend(parts("teardrops")),
+            _ => {}
+        }
+    };
+    for item in root.as_list().unwrap_or_default() {
+        match head(item) {
+            Some("footprint" | "module") => {
+                item.as_list()
+                    .unwrap_or_default()
+                    .iter()
+                    .for_each(&mut look);
+            }
+            _ => look(item),
+        }
+    }
+    left_out.sort_by_key(|part| part.start);
+    let mut out = Vec::with_capacity(board.len());
+    let mut from = 0;
+    for part in left_out {
+        out.extend_from_slice(&board[from..part.start]);
+        from = part.end;
+    }
+    out.extend_from_slice(&board[from..]);
+    out
 }
 
 /// What is written in place of a part of the file. Text of the design is only ever in
@@ -290,7 +338,7 @@ impl Changes {
 
     /// Reads the copy as KiCad will and looks for anything that etchy did not mean to
     /// write.
-    fn check(&self, board: &[u8]) -> Result<(), ConvertError> {
+    fn check(&self, board: &[u8]) -> Result<Node, ConvertError> {
         let (root, nodes) = read_counted(board)?;
         let wrong = |what: &str| bad(format!("can't be copied safely: {what}"));
         if nodes != self.nodes {
@@ -327,7 +375,7 @@ impl Changes {
         }
         match meant.next() {
             Some(_) => wrong("the copy lacks a font"),
-            None => Ok(()),
+            None => Ok(root),
         }
     }
 }
@@ -699,7 +747,13 @@ mod tests {
     fn copy(body: &str, project: Option<Value>) -> Result<(String, String, Vec<String>), String> {
         let text = format!("{START} {body})");
         let root = read_tree(text.as_bytes()).map_err(|e| e.to_string())?;
-        let copied = copy_board(text.as_bytes(), root, project.as_ref(), "my.v1.kicad_pcb");
+        let copied = copy_board(
+            text.as_bytes(),
+            root,
+            project.as_ref(),
+            "my.v1.kicad_pcb",
+            false,
+        );
         let copied = copied.map_err(|e| e.to_string())?;
         let board = String::from_utf8(copied.board).unwrap();
         read_tree(board.as_bytes()).unwrap();
@@ -919,6 +973,27 @@ mod tests {
                 "{given}: {project}"
             );
         }
+    }
+
+    #[test]
+    fn the_copy_for_a_refill_has_no_copper_in_its_zones() {
+        let area = r#"(filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1)))"#;
+        let zone =
+            |more: &str| format!("(zone (net 1) {more} (polygon (pts (xy 0 0))) {area} {area})");
+        let settings = "(teardrops (enabled yes))";
+        let text = format!(
+            "{START} (gr_text \"(filled_polygon\") {} {} (via (at 1 1) {settings}) \
+             (footprint \"f\" (attr smd) (pad \"1\" smd rect {settings}) {}))",
+            zone(""),
+            zone("(attr (teardrop (type padvia)))"),
+            zone("(attr (other))"),
+        );
+        let root = read_tree(text.as_bytes()).unwrap();
+        let copied = copy_board(text.as_bytes(), root, None, "x", true).unwrap();
+        assert_eq!(copied.board, text.as_bytes());
+        let want = text.replace(area, "").replace(settings, "");
+        let want = want.replace("(attr (teardrop (type padvia)))", "");
+        assert_eq!(String::from_utf8(copied.for_refill.unwrap()).unwrap(), want);
     }
 
     #[test]

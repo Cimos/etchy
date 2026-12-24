@@ -256,7 +256,8 @@ pub fn load_board(
         None
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let copied = copy_board(&board, root, project.as_ref(), &name).map_err(|e| about(path, e))?;
+    let copied = copy_board(&board, root, project.as_ref(), &name, no_refill.is_none())
+        .map_err(|e| about(path, e))?;
     drop(board);
     drop(one_tree);
     warnings.extend(plan.notes.iter().cloned());
@@ -285,8 +286,6 @@ pub fn load_board(
             ("board.kicad_pro", copied.project.as_ref()),
             ("board.kicad_dru", rules.as_ref()),
         ];
-        // The one that proves something is to have nothing of the design.
-        let files = &files[..if kind == "proof" { 1 } else { 3 }];
         for (name, bytes) in files {
             if let Some(bytes) = bytes {
                 let path = made.design.join(name);
@@ -297,12 +296,9 @@ pub fn load_board(
     };
     let plot = folders_for("plot", Some(&copied.board))?;
     let drill = folders_for("drill", Some(&copied.board))?;
-    let refill = match no_refill {
-        None => Some((
-            folders_for("refill", Some(&copied.board))?,
-            folders_for("proof", Some(&refill::PROOF.into()))?,
-        )),
-        Some(_) => None,
+    let refill = match &copied.for_refill {
+        None => None,
+        board => Some(folders_for("refill", board.as_ref())?),
     };
 
     let layers = plan.layers.join(",");
@@ -350,13 +346,7 @@ pub fn load_board(
     };
     let said = thread::scope(|s| {
         let refill = refill.as_ref();
-        let refilled = refill.map(|(at, proof)| {
-            s.spawn(|| {
-                let args = [&refills[..5], &["F.Cu"]].concat();
-                prove_refill(tool, || export(&args, proof, EXPORT_LIMIT), proof)?;
-                export(&refills, at, REFILL_LIMIT)
-            })
-        });
+        let refilled = refill.map(|at| s.spawn(|| export(&refills, at, REFILL_LIMIT)));
         let plots = s.spawn(|| export(&gerbers, &plot, EXPORT_LIMIT));
         let drills = export(&drills, &drill, EXPORT_LIMIT);
         let done = |run: thread::ScopedJoinHandle<_>| match run.join() {
@@ -397,7 +387,7 @@ pub fn load_board(
         }
     }
     let fill = match (no_refill, &refill, refilled) {
-        (None, Some((at, _)), Some(refilled)) => {
+        (None, Some(at), Some(refilled)) => {
             let copper: Vec<&str> = copper.iter().map(|l| l.as_str()).collect();
             let changes = refilled
                 .map_err(|e| e.to_string())
@@ -424,27 +414,6 @@ pub fn load_board(
         warnings,
         design: facts,
     })
-}
-
-/// Has KiCad fill a board of etchy's own, once for each KiCad, and looks for the copper.
-fn prove_refill(
-    tool: &Tool,
-    export: impl FnOnce() -> Result<Output, ConvertError>,
-    at: &Folders,
-) -> Result<(), ConvertError> {
-    static PROVEN: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
-    let mut proven = PROVEN.lock().unwrap_or_else(|e| e.into_inner());
-    let this = (tool.path.clone(), tool.version.clone());
-    if !proven.contains(&this) {
-        export()?;
-        let what = format!("{} {}", tool.name, tool.version);
-        let plots = written_files(&at.output, &what)?;
-        if !plots.values().any(|plot| refill::has_areas(plot)) {
-            return bad(format!("{what} did not fill the zones of a test board"));
-        }
-        proven.push(this);
-    }
-    Ok(())
 }
 
 /// How a refill changes the plots of the copper layers. An error says why there is no answer.
