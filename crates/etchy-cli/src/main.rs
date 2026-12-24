@@ -15,11 +15,14 @@ use etchy_core::{
     GerberFormat, LayerStatus, Waiver, WaiverReport,
 };
 use serde::Serialize;
+use terminal::say;
 
+mod board;
 mod circuit;
 mod log;
 #[cfg(feature = "pdf")]
 mod pdf;
+mod terminal;
 
 /// etchy's CI exit-code contract.
 #[repr(i32)]
@@ -61,11 +64,11 @@ impl From<Exit> for ExitCode {
                   every commit in a git range (see `etchy log --help`)."
 )]
 struct Cli {
-    /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad
-    /// schematic (`.kicad_sch` or `.kicad_pro`), an Altium project (`.PrjPcb`), or a
-    /// git ref (see `--git` / the optional [SUBDIR] argument). KiCad schematics need
-    /// KiCad 9 or 10 installed; ETCHY_KICAD_CLI names its kicad-cli if etchy can't
-    /// find it. Altium projects need the Python package altium_monkey;
+    /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad board
+    /// (`.kicad_pcb`), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), an Altium
+    /// project (`.PrjPcb`), or a git ref (see `--git` / the optional [SUBDIR] argument).
+    /// KiCad files need KiCad 9 or 10 installed; ETCHY_KICAD_CLI names its kicad-cli if
+    /// etchy can't find it. Altium projects need the Python package altium_monkey;
     /// ETCHY_ALTIUM_PYTHON names the Python that has it.
     old: PathBuf,
     /// New revision: the same kind of input as OLD.
@@ -129,6 +132,17 @@ struct Cli {
     /// so stale waivers can't pile up.
     #[arg(long, requires = "waivers")]
     fail_on_stale_waivers: bool,
+
+    /// KiCad boards only: fail (exit 1) when the saved copper of a zone is out of date, so
+    /// that filling it again would change the board. Exits 2 when that can't be checked.
+    #[arg(long)]
+    fail_on_stale_fill: bool,
+
+    /// KiCad boards only: compare although a zone has no saved copper. KiCad leaves
+    /// such a zone out of the plot, so etchy stops without this. The zones are named
+    /// in a warning.
+    #[arg(long)]
+    allow_unfilled_zones: bool,
 
     /// PDF inputs only: rasterization resolution in DPI (default 150). One DPI
     /// for all sheet sizes — larger sheets produce more pixels, text stays
@@ -276,7 +290,11 @@ impl Gate {
                 let w = load_waivers(path)
                     .with_context(|| format!("reading waivers from {}", path.display()))?;
                 // Never apply a waiver file without saying so.
-                eprintln!("etchy: using {} waiver(s) from {}", w.len(), path.display());
+                say(format!(
+                    "etchy: using {} waiver(s) from {}",
+                    w.len(),
+                    path.display()
+                ));
                 Some(w)
             }
             None => None,
@@ -381,6 +399,7 @@ impl Gate {
             stale_only: self.stale_fails(waived)
                 && !self.over(report, waived)
                 && self.drill_count_layers(report).is_empty(),
+            stale_fill: false,
             differs: report.any_changes(),
             scope: self.scope(),
             changed_area_mm2: area,
@@ -423,6 +442,9 @@ struct GateVerdict {
     /// unwaived change alone is within the gate and no hole counts changed.
     #[serde(skip)]
     stale_only: bool,
+    /// With `--fail-on-stale-fill`: a copper fill is out of date, which fails the gate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale_fill: bool,
     /// Whether anything changed at all (geometry or drill counts), regardless
     /// of the gate.
     #[serde(skip)]
@@ -493,7 +515,14 @@ impl GateVerdict {
     /// geometry differs: say so plainly rather than a bare "differences found"
     /// next to an exit 0. Never hides that geometry differs.
     fn summary_result_line(&self) -> String {
-        if self.stale_only {
+        if self.stale_fill {
+            let found = if self.differs {
+                "differences found"
+            } else {
+                "no differences"
+            };
+            format!("result: {found}, but the copper fill is out of date — gate FAIL, exit 1 (--fail-on-stale-fill)")
+        } else if self.stale_only {
             // Nothing over the gate, but a stale waiver fails the run.
             let stale = self.waivers.as_ref().map_or(0, |w| w.stale_waivers);
             format!(
@@ -603,7 +632,7 @@ fn main() -> ExitCode {
     let gate = match Gate::from_cli(&cli) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("etchy: error: {e:#}");
+            say(format!("etchy: error: {e:#}"));
             return Exit::Error.into();
         }
     };
@@ -620,7 +649,7 @@ fn main() -> ExitCode {
         Ok(RunOutcome::Circuit { any_changes }) => Exit::from_passed(!any_changes).into(),
         Err(e) => {
             // Print the full error chain to stderr; map any failure to exit 2.
-            eprintln!("etchy: error: {e:#}");
+            say(format!("etchy: error: {e:#}"));
             Exit::Error.into()
         }
     }
@@ -689,9 +718,31 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // asked about (review finding). A typo stays a loud "not a directory" error.
     let git_mode = cli.git || cli.subdir.is_some();
 
+    let boards = [&cli.old, &cli.new].map(|p| board::is_board(p));
+    if boards[0] != boards[1] && !git_mode {
+        let (board, other) = if boards[0] {
+            (&cli.old, &cli.new)
+        } else {
+            (&cli.new, &cli.old)
+        };
+        anyhow::bail!(
+            "a KiCad board can only be compared with another KiCad board, but {} is one and {} \
+             is not. Gerbers that were exported before differ from what etchy has KiCad plot",
+            board.display(),
+            other.display()
+        );
+    }
+    let is_board = boards.contains(&true) || cli.subdir.as_deref().is_some_and(board::is_board);
+    if cli.fail_on_stale_fill && !is_board {
+        anyhow::bail!("--fail-on-stale-fill applies to KiCad boards only");
+    }
+    if cli.allow_unfilled_zones && !is_board {
+        anyhow::bail!("--allow-unfilled-zones applies to KiCad boards only");
+    }
+
     let paths = [Some(&cli.old), Some(&cli.new), cli.subdir.as_ref()];
     let schematics = paths.map(|p| p.is_some_and(|p| circuit::is_schematic(p)));
-    if !git_mode {
+    if !git_mode && !is_board {
         circuit::refuse_unreadable(&cli.old)?;
         circuit::refuse_unreadable(&cli.new)?;
         if schematics[0] != schematics[1] {
@@ -746,15 +797,20 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         anyhow::bail!("--dpi / --out / --min-region-px apply to PDF inputs only");
     }
 
-    let (old, of, ow, new, nf, nw) = if git_mode {
+    let mut native = None;
+    let (old, of, ow, new, nf, nw) = if is_board {
+        let ((old, of, ow), (new, nf, nw), how) = board::load_boards(cli)?;
+        native = Some(how);
+        (old, of, ow, new, nf, nw)
+    } else if git_mode {
         let subdir = git_subdir(cli.subdir.as_deref())?;
         if cli.subdir.is_none() {
             // Whole-repo scans flatten every Gerber/Excellon blob at the ref into
             // one board — fine for a single-board repo, garbage when the tree
             // holds several. Say so, loudly, rather than merging boards silently.
-            eprintln!(
+            say(
                 "etchy: note: no [SUBDIR] given — diffing every fab file in the whole tree \
-                 at each ref; pass a subdirectory to scope the comparison"
+                 at each ref; pass a subdirectory to scope the comparison",
             );
         }
         let old_ref = cli.old.to_string_lossy();
@@ -777,8 +833,12 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         (old, of, ow, new, nf, nw)
     };
 
-    let diff = compare_detailed(&old, &new).context("comparing revisions")?;
+    let mut diff = compare_detailed(&old, &new).context("comparing revisions")?;
     let mut report = report_with_load_warnings(&diff, ow, nw, of, nf);
+
+    if let Some(native) = &native {
+        native.add_warnings(&mut report.warnings);
+    }
 
     // Waivers (#425) apply to the same diff every output reads. Their warnings
     // (stale waivers, partial overlaps) join the report's warnings so no output
@@ -787,6 +847,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     if let Some(w) = &waived {
         report.warnings.extend(w.warnings());
     }
+    terminal::clean_all(&mut report.warnings);
 
     // Optional SVG export: one file per changed layer (headless render).
     if let Some(dir) = &cli.svg {
@@ -795,6 +856,12 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
 
     // Optional self-contained HTML report (M1 output).
     if let Some(path) = &cli.html {
+        if native.is_some() {
+            // What KiCad said belongs in the report too. Waivers add their own.
+            let of_waivers = waived.as_ref().map_or(0, |w| w.warnings().len());
+            let count = report.warnings.len() - of_waivers;
+            diff.report.warnings = report.warnings[..count].to_vec();
+        }
         let html = etchy_core::board_report_html_with_waivers(
             &diff,
             &cli.old.to_string_lossy(),
@@ -802,6 +869,9 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
             cli.top_regions as usize,
             waived.as_ref(),
         );
+        let html = native
+            .as_ref()
+            .map_or_else(|| html.clone(), |n| n.add_to_html(&html));
         std::fs::write(path, html)
             .with_context(|| format!("writing HTML report to {}", path.display()))?;
     }
@@ -809,20 +879,34 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // Apply the CI gate once, here, so the printed verdict and the exit code are
     // derived from the same computation (#258): stdout can no longer say
     // "differences found" while the process exits 0 unqualified.
-    let verdict = gate.verdict(&report, waived.as_ref());
+    let mut verdict = gate.verdict(&report, waived.as_ref());
+    if cli.fail_on_stale_fill {
+        let native = native
+            .as_ref()
+            .context("--fail-on-stale-fill applies to KiCad boards")?;
+        if let Some(why) = native.unchecked_fills.first() {
+            anyhow::bail!("--fail-on-stale-fill: {why}");
+        }
+        verdict.configured = true;
+        verdict.stale_fill = !native.stale_fills.is_empty();
+        verdict.passed &= !verdict.stale_fill;
+    }
     if verdict.configured {
-        eprintln!("{}", verdict.describe());
+        say(verdict.describe());
     }
 
     // `--json` is the deprecated alias for `--format json`.
     let format = if cli.json { Format::Json } else { cli.format };
     let limit = cli.top_regions as usize;
     let out = match format {
-        Format::Json => board_json(&report, &verdict, waived.as_ref()),
+        Format::Json => board_json(&report, &verdict, waived.as_ref(), native.as_ref()),
         Format::Md => {
             let mut s = report.to_markdown_summary_with_limit(limit);
             if let Some(w) = &waived {
                 s.push_str(&w.to_markdown(limit));
+            }
+            if let Some(native) = &native {
+                s = native.add_to_markdown(s);
             }
             verdict.append_markdown_note(&mut s);
             s
@@ -830,12 +914,17 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         Format::Summary => {
             // Warnings go to stderr (as before); the table + result to stdout.
             if !report.warnings.is_empty() {
-                eprintln!("\nwarnings:");
+                eprintln!();
+                say("warnings:");
                 for w in &report.warnings {
-                    eprintln!("  - {w}");
+                    say(format!("  - {w}"));
                 }
             }
-            format_summary(&report, &verdict, waived.as_ref())
+            let s = format_summary(&report, &verdict, waived.as_ref());
+            match &native {
+                Some(native) => native.add_to_summary(s),
+                None => s,
+            }
         }
     };
     write_stdout(&out, Exit::from_passed(verdict.passed))?;
@@ -878,6 +967,7 @@ fn report_with_load_warnings(
             report.warnings.push(w);
         }
     }
+    terminal::clean_all(&mut report.warnings);
     report
 }
 
@@ -917,6 +1007,7 @@ fn board_json(
     report: &DiffReport,
     verdict: &GateVerdict,
     waivers: Option<&WaiverReport>,
+    native: Option<&board::Native>,
 ) -> String {
     #[derive(Serialize)]
     struct BoardJson<'a> {
@@ -925,11 +1016,15 @@ fn board_json(
         gate: &'a GateVerdict,
         #[serde(skip_serializing_if = "Option::is_none")]
         waivers: Option<&'a WaiverReport>,
+        /// Only for boards that were opened directly.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        native: Option<&'a board::Native>,
     }
     serde_json::to_string_pretty(&BoardJson {
         report,
         gate: verdict,
         waivers,
+        native,
     })
     .expect("BoardJson serializes")
 }
@@ -1072,7 +1167,7 @@ fn write_svgs(diff: &etchy_core::BoardDiff, dir: &Path) -> Result<usize> {
         // (e.g. two `other` layers) never clobber each other's file.
         let path = dir.join(format!("{i:02}-{}.svg", layer.name()));
         std::fs::write(&path, svg).with_context(|| format!("writing {}", path.display()))?;
-        eprintln!("etchy: wrote {}", path.display());
+        say(format!("etchy: wrote {}", path.display()));
         written += 1;
     }
     Ok(written)
@@ -1565,7 +1660,7 @@ mod tests {
             ),
             "{summary}"
         );
-        let json = board_json(&r, &v, None);
+        let json = board_json(&r, &v, None, None);
         assert!(json.contains("\"drill_count_layers\""), "{json}");
         assert!(json.contains("\"drill_counts_changed\": true"), "{json}");
         let mut md = String::new();
@@ -1574,7 +1669,7 @@ mod tests {
         assert!(v.describe().ends_with("; hole counts changed on drill-pth"));
         // No count change: the JSON gate object stays as before.
         let plain = gate(None, None, "all").verdict(&report(), None);
-        assert!(!board_json(&report(), &plain, None).contains("drill_count_layers"));
+        assert!(!board_json(&report(), &plain, None, None).contains("drill_count_layers"));
     }
 
     /// A waiver report with nothing waived and `stale` stale waivers.
@@ -1684,7 +1779,7 @@ mod tests {
         // #258: a JSON consumer must be able to read the exit outcome directly.
         let r = report();
         let v = gate(Some(1.0), None, "all").verdict(&r, None);
-        let json = board_json(&r, &v, None);
+        let json = board_json(&r, &v, None, None);
         // The report's own contract is untouched (flattened in).
         assert!(json.contains("\"schema_version\": 1"), "json: {json}");
         assert!(json.contains("\"any_changes\": true"));

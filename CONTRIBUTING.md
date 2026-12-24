@@ -71,7 +71,7 @@ cargo test  --workspace --features $FEATURES
 altium_monkey, which needs Python 3 with its `venv` module. Tests that use them are left
 out without the feature.
 
-Schematic changes also need a run against real KiCad. This one runs KiCad 9 and 10 in
+Changes to schematics or KiCad boards also need a run against real KiCad. This one runs KiCad 9 and 10 in
 their own container images, as CI does:
 
 ```bash
@@ -80,9 +80,10 @@ scripts/test-real-kicad.sh
 ```
 
 With a KiCad on your computer, `ETCHY_TEST_KICAD=1 cargo test -p etchy-convert --test
-real_kicad` uses that one, and fails if it finds none. `ETCHY_KICAD_CLI` picks the
-program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every schematic in
-it too. The cases are described in
+real_kicad --test real_kicad_boards` uses that one, and fails if it finds none. `ETCHY_KICAD_CLI` picks the
+program, and `ETCHY_KICAD_DEMOS` may name KiCad's demo folder to read every schematic
+and board in it too. `ETCHY_KICAD_TEMPLATES` names its templates if they are not in
+`/usr/share/kicad/template`. The cases are described in
 [`corpus/native/kicad/schematics/README.md`](corpus/native/kicad/schematics/README.md).
 
 Altium changes need a run against the real altium_monkey, on the example projects of a

@@ -13,6 +13,7 @@ use etchy_core::report::md_code_span;
 use etchy_core::{compare_detailed, Board, BoardBuilder, DiffReport, GerberFormat, LayerStatus};
 use serde::Serialize;
 
+use crate::terminal::say;
 use crate::{
     git_bytes, git_stdout, git_subdir, load_board_git, report_with_load_warnings, status_str,
     write_stdout, Exit, Format,
@@ -102,15 +103,15 @@ pub(crate) fn main() -> ExitCode {
     // Skip the binary name so clap sees `log` as its own name.
     let cli = LogCli::parse_from(std::env::args_os().skip(1));
     if std::path::Path::new("log").is_dir() {
-        eprintln!(
+        say(
             "etchy: note: `log` is the history subcommand; to diff a directory named log, \
-             write ./log"
+             write ./log",
         );
     }
     match run(&cli) {
         Ok(any_changes) => Exit::from_passed(!any_changes).into(),
         Err(e) => {
-            eprintln!("etchy: error: {e:#}");
+            say(format!("etchy: error: {e:#}"));
             Exit::Error.into()
         }
     }
@@ -123,9 +124,9 @@ fn run(cli: &LogCli) -> Result<bool> {
     }
     let subdir = git_subdir(cli.subdir.as_deref())?;
     if cli.subdir.is_none() {
-        eprintln!(
+        say(
             "etchy: note: no [SUBDIR] given — diffing every fab file in the whole tree at \
-             each commit; pass a subdirectory to scope the comparison"
+             each commit; pass a subdirectory to scope the comparison",
         );
     }
 
@@ -157,7 +158,7 @@ fn run(cli: &LogCli) -> Result<bool> {
         Format::Summary => {
             for e in &log.commits {
                 for w in &e.report.warnings {
-                    eprintln!("etchy: warning: {}: {w}", short(&e.commit));
+                    say(format!("etchy: warning: {}: {w}", short(&e.commit)));
                 }
             }
             format_summary(&log)

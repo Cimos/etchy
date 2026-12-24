@@ -385,9 +385,10 @@ pub(crate) fn first_words(out: &Output) -> String {
 }
 
 /// What a program gets of etchy's own environment.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) enum Environment {
     /// All but the settings for Python. KiCad finds its own settings through it.
+    #[default]
     Most,
     /// Only the language and what Windows itself needs.
     Least,
@@ -460,7 +461,7 @@ pub fn run(
     limit: Duration,
     cancel: &Cancel,
 ) -> Result<Output, ConvertError> {
-    run_apart(tool, args, limit, cancel, Environment::Most, &[])
+    run_within(tool, args, limit, cancel, &Bounds::default())
 }
 
 /// The same, with no program on its `PATH` that is in one of these folders.
@@ -471,6 +472,42 @@ pub(crate) fn run_apart(
     cancel: &Cancel,
     environment: Environment,
     forbidden: &[PathBuf],
+) -> Result<Output, ConvertError> {
+    let bounds = Bounds {
+        environment,
+        forbidden,
+        ..Bounds::default()
+    };
+    run_within(tool, args, limit, cancel, &bounds)
+}
+
+/// What a tool gets, and more limits on it.
+#[derive(Default)]
+pub(crate) struct Bounds<'a> {
+    pub environment: Environment,
+    /// No program in one of these is on its `PATH`.
+    pub forbidden: &'a [PathBuf],
+    /// Variables to set, each to a folder.
+    pub folders: &'a [(&'a str, &'a Path)],
+    /// A folder the tool writes to, and how many bytes it may come to.
+    pub output: Option<(&'a Path, u64)>,
+}
+
+/// How often to look at what the tool has written.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+fn size_of(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.filter_map(|e| Some(e.metadata().ok()?.len())).sum()
+}
+
+/// [`run`] with more limits.
+pub(crate) fn run_within(
+    tool: &Tool,
+    args: &[&OsStr],
+    limit: Duration,
+    cancel: &Cancel,
+    bounds: &Bounds,
 ) -> Result<Output, ConvertError> {
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
@@ -483,7 +520,8 @@ pub(crate) fn run_apart(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    set_environment(&mut command, environment, forbidden);
+    set_environment(&mut command, bounds.environment, bounds.forbidden);
+    command.envs(bounds.folders.iter().copied());
     // KiCad has a lock file in the temporary folder, and complains in several ways when two
     // of it start or stop at once, as etchy's do. With a folder of its own it is alone.
     for name in ["TMPDIR", "TEMP", "TMP"] {
@@ -514,12 +552,27 @@ pub(crate) fn run_apart(
     let stdout = read_in_background(child.stdout().take());
     let stderr = read_in_background(child.stderr().take());
     let mut pause = Duration::from_millis(2);
+    let mut looked = start;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(failed)? {
             break status;
         }
+        let look = looked.elapsed() >= LOOK_EVERY;
+        if look {
+            looked = Instant::now();
+        }
+        let too_much = bounds
+            .output
+            .filter(|(to, most)| look && size_of(to) > *most);
         let stop = if cancel.is_cancelled() {
             ConvertError::Cancelled
+        } else if let Some((_, most)) = too_much {
+            ConvertError::Tool(format!(
+                "{} {} was stopped because it wrote over {} MiB",
+                tool.name,
+                tool.version,
+                most / (1024 * 1024)
+            ))
         } else if start.elapsed() >= limit {
             ConvertError::TimedOut {
                 name: tool.name.clone(),

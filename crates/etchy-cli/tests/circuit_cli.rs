@@ -317,7 +317,7 @@ fn kicad_pro_works() {
 fn boards_say_not_yet() {
     let _one = one_at_a_time();
     let b = Bench::new();
-    for name in ["a.PcbDoc", "a.kicad_pcb"] {
+    for name in ["a.PcbDoc", "b.pcbdoc"] {
         b.write(name, "x");
         for pair in [[name, name], [name, "old"], ["old/main.kicad_sch", name]] {
             let ran = b.etchy(&pair);

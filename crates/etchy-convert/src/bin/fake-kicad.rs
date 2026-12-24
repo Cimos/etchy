@@ -10,7 +10,8 @@
 //! - `print TEXT`, `complain TEXT`: written to output and to error output
 //! - `flood N`: writes N bytes to both
 //! - `start PROGRAM`: runs another program and waits for it, as a script would
-//! - `sleep SECONDS`, `exit CODE`
+//! - `sleep SECONDS`, `exit CODE`, and `refill-exit CODE` if zones are to be filled
+//! - `save-if-refill FOLDER`: copies the folder of the input to FOLDER if they are
 //! - `copy FILE`: writes FILE's content to the path after `--output`
 //! - `copy-named`: the same, for the file that `test_netlist` in the project names
 //! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
@@ -18,6 +19,14 @@
 //!   copied sheets start with, before their number. `complain` fills these in too
 //! - `record FILE`: writes the arguments, the current folder and the temporary folder to FILE
 //! - `litter FILE`: writes FILE beside the input, as KiCad does
+//! - `plots FOLDER`: copies the files in FOLDER/gerbers, FOLDER/refilled or FOLDER/drill
+//!   to the folder after `--output`, depending on what is asked for
+//! - `plots-if WORD FOLDER`: the same, if the input has WORD in it
+//! - `sparse FILE MIB`: writes an empty file of that size to the folder after `--output`
+//! - `print-filled TEXT`, `complain-filled TEXT`: with the folder after `--output` in
+//!   place of OUTPUT, and that of the input in place of FOLDER
+//! - `print-drill TEXT`: written to output if drill files are asked for
+//! - `log FILE`: adds the arguments to FILE, on one line
 
 use std::io::Write;
 use std::path::Path;
@@ -47,6 +56,10 @@ fn main() {
     for (key, value) in steps {
         match key {
             "print" => println!("{value}"),
+            "print-drill" if args.iter().any(|a| a == "drill") => println!("{value}"),
+            "print-drill" => {}
+            "print-filled" => println!("{}", place_filled(value, &args)),
+            "complain-filled" => eprintln!("{}", place_filled(value, &args)),
             "complain" => eprintln!("{}", filled(value, args.last())),
             "flood" => {
                 let block = vec![b'x'; value.parse().expect("a size")];
@@ -58,7 +71,15 @@ fn main() {
                 let status = process::Command::new(value).arg("run").status();
                 status.expect("start the program");
             }
-            "exit" => process::exit(value.parse().expect("a code")),
+            "refill-exit" if !args.iter().any(|a| a == "--check-zones") => {}
+            "save-if-refill" => {
+                let input = Path::new(args.last().expect("an input"));
+                if args.iter().any(|a| a == "--check-zones") {
+                    let from = input.parent().expect("a folder");
+                    save(from, Path::new(value), &mut String::new());
+                }
+            }
+            "exit" | "refill-exit" => process::exit(value.parse().expect("a code")),
             "copy" | "copy-named" => {
                 let at = args.iter().position(|a| a == "--output");
                 let to = &args[at.expect("--output is given") + 1];
@@ -97,6 +118,40 @@ fn main() {
                 let text = format!("{}\n{folder}\n{temp}\n", args.join("\n"));
                 fs::write(value, text).expect("record");
             }
+            "plots" | "plots-if" => {
+                let input = fs::read_to_string(args.last().expect("an input")).expect("text");
+                let (word, folder) = match key {
+                    "plots" => ("", value),
+                    _ => value.split_once(' ').expect("a word and a folder"),
+                };
+                if input.contains(word) {
+                    let has = |word: &str| args.iter().any(|a| a == word);
+                    let kind = match (has("gerbers"), has("--check-zones")) {
+                        (true, true) => "refilled",
+                        (true, false) => "gerbers",
+                        _ => "drill",
+                    };
+                    let folder = Path::new(folder).join(kind);
+                    for entry in fs::read_dir(folder).expect("the plots") {
+                        let entry = entry.expect("a plot");
+                        fs::copy(entry.path(), output(&args).join(entry.file_name()))
+                            .expect("copy a plot");
+                    }
+                }
+            }
+            "sparse" => {
+                let (name, size) = value.split_once(' ').expect("a name and a size");
+                let file = fs::File::create(output(&args).join(name)).expect("the file");
+                let size: u64 = size.parse().expect("a size");
+                file.set_len(size * 1024 * 1024).expect("the size");
+            }
+            "log" => {
+                let file = fs::OpenOptions::new().create(true).append(true).open(value);
+                let line = format!("{}\n", args.join(" "));
+                file.expect("the log")
+                    .write_all(line.as_bytes())
+                    .expect("log");
+            }
             "litter" => {
                 let input = Path::new(args.last().expect("an input"));
                 fs::write(input.with_file_name(value), "x").expect("litter");
@@ -113,6 +168,18 @@ fn main() {
             other => panic!("unknown step {other}"),
         }
     }
+}
+
+fn place_filled(text: &str, args: &[String]) -> String {
+    let input = Path::new(args.last().expect("an input"));
+    let folder = input.parent().expect("a folder").display().to_string();
+    text.replace("OUTPUT", &output(args).display().to_string())
+        .replace("FOLDER", &folder)
+}
+
+fn output(args: &[String]) -> &Path {
+    let at = args.iter().position(|a| a == "--output");
+    Path::new(&args[at.expect("--output is given") + 1])
 }
 
 fn filled(text: &str, input: Option<&String>) -> String {

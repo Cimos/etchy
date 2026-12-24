@@ -37,6 +37,9 @@ pub(crate) struct Picker {
     /// Packs found beside the loaded side, offered for the side named here.
     #[cfg(not(target_arch = "wasm32"))]
     pub siblings: Option<(RevSide, Vec<std::path::PathBuf>)>,
+    /// The folder of the KiCad board last picked for a side, if it has Gerbers too.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub gerbers: Option<(RevSide, std::path::PathBuf)>,
 }
 
 /// The slot the next single drop goes to: the one the user clicked, else the
@@ -173,12 +176,12 @@ pub(crate) fn nearest_names(
     out
 }
 
-/// Other revisions of a schematic. A project keeps its folder, so these are first
+/// Other revisions of a KiCad design. A project keeps its folder, so these are first
 /// the files with the same name in the folders beside this one, then other
 /// projects in the same folder. Sub-sheets are never offered: a schematic counts
 /// only with its project file beside it.
 #[cfg(not(target_arch = "wasm32"))]
-fn schematic_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::path::PathBuf> {
+fn design_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::path::PathBuf> {
     let folders = |path: &std::path::Path| -> Option<(std::path::PathBuf, String)> {
         let name = path.file_name()?.to_str()?.to_string();
         Some((path.parent()?.to_path_buf(), name))
@@ -208,7 +211,7 @@ fn schematic_siblings(loaded: &std::path::Path, for_side: RevSide) -> Vec<std::p
     }
     let own = loaded.extension();
     let project = |p: &std::path::Path| {
-        let is_root = match etchy_convert::is_altium(p) {
+        let is_root = match etchy_convert::is_altium(p) || etchy_convert::is_board(p) {
             true => is_file(p),
             false => {
                 is_file(&p.with_extension("kicad_pro")) && is_file(&p.with_extension("kicad_sch"))
@@ -230,8 +233,8 @@ pub(crate) fn find_siblings(
     loaded: &std::path::Path,
     for_side: RevSide,
 ) -> Vec<std::path::PathBuf> {
-    if etchy_convert::is_schematic(loaded) {
-        return schematic_siblings(loaded, for_side);
+    if is_design(loaded) {
+        return design_siblings(loaded, for_side);
     }
     let (Some(parent), Some(name)) = (loaded.parent(), loaded.file_name().and_then(|n| n.to_str()))
     else {
@@ -273,12 +276,24 @@ fn holds_layers(dir: &std::path::Path) -> bool {
         entries.take(SCAN_MAX).flatten().any(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let (stem, ext) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
-            !matches!(
-                etchy_core::classify(stem, ext),
-                LayerKind::Other | LayerKind::Documentation
-            )
+            // KiCad's own files can have a word like "outline" in their names.
+            !ext.starts_with("kicad_")
+                && !matches!(
+                    etchy_core::classify(stem, ext),
+                    LayerKind::Other | LayerKind::Documentation
+                )
         })
     })
+}
+
+/// The folder of a KiCad board, if there are Gerbers in it as well.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn gerbers_beside(origin: &SourceOrigin) -> Option<std::path::PathBuf> {
+    let SourceOrigin::Path(path) = origin else {
+        return None;
+    };
+    let folder = path.parent().filter(|_| is_board(path))?;
+    holds_layers(folder).then(|| folder.to_path_buf())
 }
 
 /// Where the window goes when it grows into the viewer: the wanted size, no
@@ -383,6 +398,10 @@ impl ViewApp {
             Some(src) => SlotState::Loaded {
                 label: src.label().to_string(),
                 detail: match src {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    LoadedSource::Board(b) if b.native.is_some() => {
+                        format!("KiCad board, {} layers", b.board.layers.len())
+                    }
                     LoadedSource::Board(b) => match b.board.layers.len() {
                         1 => "1 layer".to_string(),
                         n => format!("{n} layers"),
@@ -409,6 +428,9 @@ impl ViewApp {
             std::mem::swap(&mut self.baseline_old, &mut self.baseline_new);
             std::mem::swap(&mut self.watch_old, &mut self.watch_new);
             if let Some((side, _)) = &mut self.picker.siblings {
+                *side = side.other();
+            }
+            if let Some((side, _)) = &mut self.picker.gerbers {
                 *side = side.other();
             }
         }
@@ -505,6 +527,8 @@ impl ViewApp {
         if let Some(err) = &self.load_error {
             ui.add_space(8.0);
             ui.colored_label(C_REMOVED, format!("[!] {err}"));
+            #[cfg(not(target_arch = "wasm32"))]
+            self.after_error_buttons(ui, act);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((note, _)) = &self.reload_note {
@@ -595,7 +619,10 @@ impl ViewApp {
                     egui::RichText::new("Not chosen").weak()
                 });
                 #[cfg(not(target_arch = "wasm32"))]
-                self.sibling_buttons(ui, side, act);
+                {
+                    self.sibling_buttons(ui, side, act);
+                    self.gerbers_button(ui, side, act);
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             SlotState::Loading(text) => {
@@ -612,6 +639,8 @@ impl ViewApp {
                     egui::Label::new(egui::RichText::new(&label).size(16.0).strong()).truncate(),
                 );
                 ui.label(egui::RichText::new(detail).weak());
+                #[cfg(not(target_arch = "wasm32"))]
+                self.gerbers_button(ui, side, act);
                 if next {
                     ui.label(
                         egui::RichText::new("Next drop replaces this")
@@ -638,6 +667,42 @@ impl ViewApp {
         });
     }
 
+    /// The Gerbers beside a KiCad board that was picked, in place of the board.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn gerbers_button(&self, ui: &mut egui::Ui, side: RevSide, act: &mut PickerAction) {
+        let Some((_, folder)) = self.picker.gerbers.as_ref().filter(|(s, _)| *s == side) else {
+            return;
+        };
+        let button =
+            egui::Button::new(egui::RichText::new("Use the Gerbers in this folder").small());
+        if ui
+            .add_enabled(!self.showing(), button.small())
+            .on_hover_text(folder.display().to_string())
+            .clicked()
+        {
+            *act = PickerAction::Load(side, folder.clone());
+        }
+    }
+
+    /// What can be done about the error on screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn after_error_buttons(&self, ui: &mut egui::Ui, act: &mut PickerAction) {
+        ui.horizontal(|ui| {
+            if self.can_open_anyway()
+                && ui
+                    .button("Open anyway")
+                    .on_hover_text("Compare without the copper of these zones, this time only")
+                    .clicked()
+            {
+                *act = PickerAction::OpenAnyway;
+            }
+            // In the opening window the slot has this button.
+            if let (false, Some((side, _))) = (self.picking(), &self.picker.gerbers) {
+                self.gerbers_button(ui, *side, act);
+            }
+        });
+    }
+
     /// Packs beside the loaded one, as one-click choices for an empty slot.
     #[cfg(not(target_arch = "wasm32"))]
     fn sibling_buttons(&self, ui: &mut egui::Ui, side: RevSide, act: &mut PickerAction) {
@@ -650,7 +715,7 @@ impl ViewApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("or").weak());
             for path in found {
-                let name = match etchy_convert::is_schematic(path) {
+                let name = match is_design(path) {
                     true => input_label(path),
                     false => path_label(path),
                 };
@@ -737,7 +802,7 @@ impl ViewApp {
         }
     }
 
-    fn picker_act(&mut self, act: PickerAction, ctx: &egui::Context) {
+    pub(crate) fn picker_act(&mut self, act: PickerAction, ctx: &egui::Context) {
         match act {
             PickerAction::None => {}
             PickerAction::Swap => self.swap_slots(),
@@ -746,6 +811,8 @@ impl ViewApp {
             PickerAction::Browse(side) => self.open_primary(side, ctx),
             #[cfg(not(target_arch = "wasm32"))]
             PickerAction::Load(side, path) => self.load_side(side, SourceOrigin::Path(path), ctx),
+            #[cfg(not(target_arch = "wasm32"))]
+            PickerAction::OpenAnyway => self.load_anyway(ctx),
             #[cfg(not(target_arch = "wasm32"))]
             PickerAction::CancelSide(side) => self.jobs.retain(|j| !j.covers(side)),
             #[cfg(not(target_arch = "wasm32"))]
@@ -842,7 +909,7 @@ pub(crate) fn recent_label(pair: &RecentPair) -> String {
 }
 
 /// One thing the user asked for in the picker.
-enum PickerAction {
+pub(crate) enum PickerAction {
     None,
     Swap,
     ViewAlone,
@@ -850,6 +917,8 @@ enum PickerAction {
     Browse(RevSide),
     #[cfg(not(target_arch = "wasm32"))]
     Load(RevSide, std::path::PathBuf),
+    #[cfg(not(target_arch = "wasm32"))]
+    OpenAnyway,
     #[cfg(not(target_arch = "wasm32"))]
     CancelSide(RevSide),
     #[cfg(not(target_arch = "wasm32"))]
@@ -863,7 +932,8 @@ enum PickerAction {
 /// What the file dialog accepts, in its title and on the Browse button.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BROWSE_HINT: &str =
-    "pick a .zip, a PDF, a KiCad schematic, an Altium project, or any file in the Gerber folder";
+    "pick a .zip, a PDF, a KiCad board or schematic, an Altium project, or any file in the \
+     Gerber folder";
 #[cfg(target_arch = "wasm32")]
 pub(crate) const BROWSE_HINT: &str = "pick a .zip, a PDF, or all the layer files";
 
@@ -874,11 +944,9 @@ pub(crate) fn picked_input(file: &std::path::Path) -> std::path::PathBuf {
     let whole = file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("pdf"))
-        || etchy_convert::is_schematic(file)
-        // Opened itself, it says why it can't be opened yet. A board opens the
-        // folder it is in like any other file, for the Gerbers beside it.
-        || (etchy_convert::not_supported_yet(file).is_some()
-            && !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb")));
+        || is_design(file)
+        // Opened itself, it says why it can't be opened yet.
+        || etchy_convert::not_supported_yet(file).is_some();
     match file.parent() {
         Some(dir) if !whole => dir.to_path_buf(),
         _ => file.to_path_buf(),
@@ -891,7 +959,8 @@ pub(crate) fn picker_drop_hint(web: bool) -> &'static str {
     if web {
         "Drop a .zip, a PDF or layer files. Drop two zips to fill both sides."
     } else {
-        "Drop a folder, a .zip, a PDF, a KiCad schematic or an Altium project. Drop two to fill both sides."
+        "Drop a folder, a .zip, a PDF, a KiCad board or schematic, or an Altium project. Drop \
+         two to fill both sides."
     }
 }
 
@@ -906,9 +975,6 @@ mod tests {
             let path = std::path::Path::new("/b/revA").join(name);
             assert_eq!(picked_input(&path), path);
         }
-        // The Gerbers are often beside the board file.
-        let board = std::path::Path::new("/b/revA/main.kicad_pcb");
-        assert_eq!(picked_input(board), std::path::Path::new("/b/revA"));
         let label = |p: &str| input_label(std::path::Path::new(p));
         assert_eq!(label("/b/revA/main.kicad_sch"), "revA/main.kicad_sch");
         assert_eq!(label("/b/revA"), "revA");
@@ -916,20 +982,87 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn siblings_offer_altium_projects() {
-        let root = std::env::temp_dir().join(format!("etchy-prj-near-{}", std::process::id()));
+    fn picked_board_opens_itself() {
+        for name in ["main.kicad_pcb", "main.KICAD_PCB"] {
+            let path = std::path::Path::new("/b/revA").join(name);
+            assert_eq!(picked_input(&path), path);
+            assert_eq!(input_label(&path), format!("revA/{name}"));
+        }
+    }
+
+    /// Files with these names in a new folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn folder(tag: &str, files: &[&str]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("etchy-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for file in [
-            "rev1/main.PrjPcb",
-            "rev1/main.SchDoc",
-            "rev1/other.PrjPcb",
-            "rev2/main.PrjPcb",
-            "rev3/other.PrjPcb",
-        ] {
+        for file in files {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
+        root
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn board_beside_gerbers_offers_them() {
+        let root = folder(
+            "beside",
+            &["a/outline.kicad_pcb", "a/top.gtl", "b/outline.kicad_pcb"],
+        );
+        let beside = |f: &str| gerbers_beside(&SourceOrigin::Path(root.join(f)));
+        assert_eq!(beside("a/outline.kicad_pcb"), Some(root.join("a")));
+        assert_eq!(beside("b/outline.kicad_pcb"), None);
+        assert_eq!(beside("a/top.gtl"), None);
+
+        // Offered as soon as the board is picked, also if it can't be read.
+        let ctx = egui::Context::default();
+        let mut app = ViewApp::new(empty_diff(), String::new(), String::new());
+        let board = SourceOrigin::Path(root.join("a/outline.kicad_pcb"));
+        app.load_side(RevSide::New, board, &ctx);
+        assert_eq!(app.picker.gerbers, Some((RevSide::New, root.join("a"))));
+        frame(&mut app, &ctx, vec![]);
+        app.load_side(RevSide::New, SourceOrigin::Path(root.join("a")), &ctx);
+        assert_eq!(app.picker.gerbers, None);
+        app.jobs.clear();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn siblings_offer_boards_only() {
+        let root = folder(
+            "pcb-near",
+            &[
+                "rev1/main.kicad_pcb",
+                "rev1/main.kicad_sch",
+                "rev1/main.kicad_pro",
+                "rev1/panel.kicad_pcb",
+                "rev1/top.gtl",
+                "rev2/main.kicad_pcb",
+                "rev3/main.kicad_sch",
+                "gerbers/top.gtl",
+            ],
+        );
+        let found = find_siblings(&root.join("rev1/main.kicad_pcb"), RevSide::New);
+        let expected = ["rev2/main.kicad_pcb", "rev1/panel.kicad_pcb"];
+        assert_eq!(found, expected.map(|p| root.join(p)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn siblings_offer_altium_projects() {
+        let root = folder(
+            "prj-near",
+            &[
+                "rev1/main.PrjPcb",
+                "rev1/main.SchDoc",
+                "rev1/other.PrjPcb",
+                "rev2/main.PrjPcb",
+                "rev3/other.PrjPcb",
+            ],
+        );
         let found = find_siblings(&root.join("rev1/main.PrjPcb"), RevSide::New);
         let expected = ["rev2/main.PrjPcb", "rev1/other.PrjPcb"];
         assert_eq!(found, expected.map(|p| root.join(p)));
@@ -1146,6 +1279,7 @@ mod tests {
                 board,
                 fmt,
                 warnings,
+                native: None,
             }))
         };
         let ctx = egui::Context::default();

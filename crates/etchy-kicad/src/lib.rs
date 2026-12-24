@@ -363,6 +363,8 @@ impl Parser<'_> {
                         _ => children.push(self.node(depth + 1)?),
                     }
                 }
+                // Millions of short lists would otherwise keep room for more.
+                children.shrink_to_fit();
                 NodeKind::List(children)
             }
             Some(b')') => {

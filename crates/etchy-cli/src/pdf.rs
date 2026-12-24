@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use etchy_pdf::PdfDiff;
 use serde::Serialize;
 
+use crate::terminal::say;
 use crate::{Cli, Format, MAX_LAYER_FILE_BYTES};
 
 /// PDF report schema, versioned independently of the Gerber JSON v1.
@@ -629,14 +630,14 @@ pub fn run_pdf(cli: &Cli) -> Result<bool> {
                     (None, true) => "it exists in the old revision only".to_string(),
                     (None, false) => "it exists in the new revision only".to_string(),
                 };
-                eprintln!("etchy: no overlay for page {} — {why}", p.page);
+                say(format!("etchy: no overlay for page {} — {why}", p.page));
                 continue;
             };
             let name = format!("page-{}.png", p.page);
             let png = etchy_pdf::encode_png(&d.overlay).map_err(|e| anyhow::anyhow!("{e}"))?;
             let path = dir.join(&name);
             std::fs::write(&path, png).with_context(|| format!("writing {}", path.display()))?;
-            eprintln!("etchy: wrote {}", path.display());
+            say(format!("etchy: wrote {}", path.display()));
             if let Some(row) = report.pages.iter_mut().find(|r| r.page == p.page) {
                 row.overlay_png = Some(name);
             }

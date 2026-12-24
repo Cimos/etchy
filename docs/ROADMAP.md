@@ -39,8 +39,8 @@ comparing a KiCad design with an Altium one.
 parts, values and nets), and KiCad boards layer by layer, by running the KiCad or
 altium_monkey the user has installed. Design in
 [`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
-KiCad schematics, Altium projects and the check of a schematic against its board are built,
-in the command line and the viewer; KiCad boards are next.
+KiCad schematics and boards, Altium projects and the check of a schematic against its
+board are built, in the command line and the viewer.
 **Later:** a built-in KiCad board reader that needs no other program (#122,
 [`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), changes
 shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.

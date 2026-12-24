@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Compares the schematic cases with real KiCad 9 and 10, in KiCad's own container
+# Compares the schematic cases and the boards with real KiCad 9 and 10, in KiCad's own container
 # images. CI runs this too. Needs docker and the musl target:
 #   rustup target add x86_64-unknown-linux-musl
 #
-# The images have no Rust, so the test is built here as a static program. The
+# The images have no Rust, so the tests are built here as static programs. The
 # cases are mounted read-only and the container has no network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,23 +17,29 @@ IMAGES=(
   kicad/kicad:10.0@sha256:a76312572fee46b01e877c387935de542c5715d5c538ae7a6b3557663e92cc10
 )
 
-build=(cargo test --locked -p etchy-convert --test real_kicad --no-run
-  --target x86_64-unknown-linux-musl)
+# Optimised, because the boards take minutes otherwise.
+build=(cargo test --release --locked -p etchy-convert --test real_kicad --test real_kicad_boards
+  --no-run --target x86_64-unknown-linux-musl)
 "${build[@]}"
-test_program=$("${build[@]}" --message-format=json 2>/dev/null |
+programs=$("${build[@]}" --message-format=json 2>/dev/null |
   python3 -c 'import json, sys
 for line in sys.stdin:
     program = json.loads(line).get("executable")
     if program:
         print(program)')
-test -x "$test_program"
+test "$(wc -w <<<"$programs")" = 2
 
 for image in "${IMAGES[@]}"; do
-  echo "== $image"
-  docker run --rm --network none \
-    -e ETCHY_TEST_KICAD=1 -e ETCHY_CORPUS=/schematics \
-    -e ETCHY_KICAD_DEMOS=/usr/share/kicad/demos \
-    -v "$PWD/corpus/native/kicad/schematics:/schematics:ro" \
-    -v "$test_program:/real_kicad:ro" \
-    "$image" /real_kicad
+  for program in $programs; do
+    echo "== $image $(basename "$program")"
+    demos=()
+    # The demo boards take minutes, and their schematics do not.
+    [[ $program == *real_kicad_boards* ]] ||
+      demos=(-e ETCHY_KICAD_DEMOS=/usr/share/kicad/demos)
+    docker run --rm --network none "${demos[@]}" \
+      -e ETCHY_TEST_KICAD=1 -e ETCHY_CORPUS=/kicad/schematics -e ETCHY_BOARDS=/kicad \
+      -v "$PWD/corpus/native/kicad:/kicad:ro" \
+      -v "$program:/test_program:ro" \
+      "$image" /test_program
+  done
 done

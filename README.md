@@ -119,6 +119,21 @@ etchy runs your own `kicad-cli` on a copy, so the design folder is not touched. 
 `ETCHY_KICAD_CLI` to its full path if it isn't found. `--format json|md` and `--html`
 work here too.
 
+**KiCad boards** — compared layer by layer with no Gerber export first (from 0.5.0;
+needs KiCad 9 or 10 installed). Every output, gate and waiver works as for Gerbers:
+
+```sh
+etchy old/main.kicad_pcb new/main.kicad_pcb
+```
+
+KiCad plots the outline, all copper, mask, paste, silkscreen and the drills. etchy
+then checks that every track, via, pad, filled area and hole of the file is there, and
+stops if one is missing. Copper areas are used as saved: one that was never filled is
+an error, unless you give `--allow-unfilled-zones`. KiCad 10 also fills the zones of a copy
+again, and if that changes the copper, the result says that the fill is out of date, on which
+layers and by how much. `--fail-on-stale-fill` makes that exit 1. Drawing layers are left out, and the
+report names them. A board can't be compared with a folder of Gerbers.
+
 **Altium projects** — the same comparison for two `.PrjPcb` files (from 0.5.0):
 
 ```sh
@@ -193,9 +208,7 @@ ask once before the first run.
 **Non-goals:** DRC and IPC-2581 / ODB++ ingestion. (Pick-and-place is diffed as
 *placement geometry* — where parts sit — not a parts list.)
 
-**Planned:** opening KiCad boards directly, by running the KiCad you already have
-installed ([design](docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md)).
-A built-in KiCad board reader comes later ([#122](../../issues/122)).
+**Planned:** a built-in KiCad board reader ([#122](../../issues/122)).
 
 ## Documentation
 
@@ -216,7 +229,7 @@ A built-in KiCad board reader comes later ([#122](../../issues/122)).
 | `etchy-gui` | native egui viewer (separate binary; never compiled in headless builds) |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; keeps the pure-Rust hayro PDF stack out of the core) |
 | `etchy-circuit` | compares parts and nets (0.5.0 work in progress) |
-| `etchy-convert` | reads schematics by running the user's KiCad or altium_monkey (0.5.0 work in progress) |
+| `etchy-convert` | reads schematics and boards by running the user's KiCad or altium_monkey (0.5.0 work in progress) |
 
 ## License
 

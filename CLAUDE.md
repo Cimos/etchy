@@ -64,6 +64,6 @@ values and nets, and KiCad boards, through installed tools.
 
 See `docs/ROADMAP.md` "Where we are" and `docs/REQUIREMENTS.md` for statuses.
 Current front: comparing KiCad and Altium designs (0.5.0,
-`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). KiCad schematics and
-Altium projects are built; KiCad boards are next. WSLg clicks (#203).
+`docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). KiCad schematics,
+KiCad boards and Altium projects are built. WSLg clicks (#203).
 v0.4.0 is released (2026-12-24); the container is on ghcr and the repo is public.

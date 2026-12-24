@@ -83,7 +83,8 @@ etchy deliberately does **not** do.
 - **Region counts use a small noise floor** so sub-nanometre tessellation slivers
   aren't counted as changes; the changed *area* is always exact.
 - **Explicit non-goals:** DRC and IPC-2581 / ODB++ ingestion.
-- **Schematics (from 0.5.0):** see [below](#schematics).
+- **Schematics and KiCad boards (from 0.5.0):** see [Schematics](#schematics) and
+  [KiCad boards](#kicad-boards).
 - **Built-in board reader (planned, after 0.5.0):** KiCad `.kicad_pcb`, then Altium
   `.PcbDoc`, parsed directly. The result describes the board file under etchy's published
   rules, not a fab pack: plot and export settings are not applied. Every record
@@ -541,6 +542,121 @@ What is not compared:
 - Sheets that are in the project and have no parts, if altium_monkey leaves them out.
 - What Altium keeps beside the project, such as the `.PrjPcbStructure` and `.Harness`
   files. The nets are worked out from the sheets.
+
+## KiCad boards
+
+From 0.5.0, etchy can open two `.kicad_pcb` files. KiCad plots them to Gerber and drill
+files, and those go through the same comparison as any fab pack.
+
+What backs it:
+
+- **KiCad's word is not enough.** KiCad reports success for a zone that was never filled
+  and for a track on a layer that the board does not have, and plots neither. etchy reads
+  the board file itself first. Then it looks in the plots for every track, via, pad,
+  filled area and straight line of the file, at its place and on each of its layers, and
+  counts every hole by size and by the layers it goes through. One that is missing is an
+  error. So is an empty, unfinished or unexpected file, and one that says it is of another
+  layer. Of the 19 boards in KiCad 10's demos, 18 can be compared from the command line.
+  The other, RoyalBlue54L-Feather, has 183 vias with a drill of 0.00001 mm, which KiCad
+  writes as 0; etchy names them and stops. Of KiCad's 19 board templates, 18 open. The
+  other has a zone that was never filled, and opens with `--allow-unfilled-zones`.
+- **The plots were checked against a second plot.** A test draws the pads, tracks, vias,
+  filled areas and holes of both Mad_RP2040 boards straight from the file, with nothing of
+  KiCad. On the inner layers the two are the same. On the outer ones KiCad draws the round
+  ends of a few pads with corners, up to 5 microns inside the curve. Holes are at the same
+  places to the micron, which is all KiCad writes.
+- **Single edits are listed on their layers and on no other:** a track, a via, a hole, a
+  pad, a filled area, text, the outline, and the mask and paste settings, on real KiCad 9
+  and 10 in CI.
+- **etchy's copy plots the same as the design.** A test has KiCad plot the design itself as
+  well, and the files are the same but for the date. That holds for all of KiCad's demos
+  and templates that can be opened.
+- **Copper that is out of date is said, not hidden.** KiCad saves a board with whatever
+  copper its zones had, and plots that. So a track moved into a zone and not filled again
+  makes no difference in the plots. etchy does not judge that itself: it has KiCad 10
+  fill the zones of a second copy, and compares the copper layers
+  with those of the saved board. If they differ, every output says so beside the result and
+  first of all warnings, for each side and layer: "B.Cu: refilling adds 84.0 mm² and removes
+  3.0 mm²". The exit code stays as it is, unless you give `--fail-on-stale-fill`, which exits 1.
+  - A difference counts if it is over 50 microns thick somewhere. The same KiCad fills a board
+    in exactly the same way each time: that was measured on 17 of its demos and both Mad_RP2040
+    boards. A board filled by KiCad 9 and again by 10 differs by slivers, up to 40 microns
+    thick in places where nothing else had changed.
+  - `kicad-cli --check-zones` gives the same copper as the filler in KiCad's editor. The
+    copy has no copper in its zones before, so if KiCad did not fill them, that is seen in the
+    same plot. Teardrops are
+    taken as they were saved: up to 0.1 mm² on a layer that differs inside them is only a
+    warning. A test
+    changes everything that decides a fill, from text on copper and the gap of a pad to the
+    net class of a net, and each has to be found.
+  - Measured with 250 random edits of Mad_RP2040, each filled again by the filler of KiCad
+    10's editor to see what is true: all 204 that made the copper out of date were reported,
+    and none of the other 46.
+  - Where it could not be checked, that is said in the same places, and `--fail-on-stale-fill`
+    exits 2: KiCad 9 can't fill zones from the command line, the clearances are missing when
+    the `.kicad_pro` file is not beside the board, and KiCad gets five minutes for it.
+  - Many boards are out of date. Of the 18 demos of KiCad 10 that etchy opens, KiCad changes
+    the copper of 8 when it fills them again, 9 fit, and 1 has no project file.
+
+As with schematics, both designs are read before any program is run, no program is run from
+their folders, and KiCad gets only a copy with etchy's own file names:
+
+- The copy has the board, the project's text variables, net classes and board settings, and
+  the design rules. KiCad 10 rules can change the mask and paste. Names of 3D models,
+  drawing sheets, libraries and output folders are left out, and so are the names you gave
+  to layers, because KiCad names its files after them.
+- Files inside the board are left out, except fonts, which text is drawn with. A font has
+  to be plain data with a proper checksum, and gets a name that etchy makes up. KiCad
+  unpacks it into a folder that etchy removes.
+- The finished copy is read again. If it has anything in it that etchy did not mean to
+  write, or any other name of a file, etchy stops.
+- What KiCad opens and writes for a board made to mislead it was looked at with `strace`:
+  only the copy, the output folder, and KiCad's own settings and program files.
+- A small file can't stand for a huge board: layers, items, text with variables filled in,
+  fonts and what KiCad writes all have limits. etchy does not limit KiCad's memory.
+
+What is not compared:
+
+- **Copper that makes no difference.** The result is about the board that is made, not
+  about objects. A track under a filled area of its own net can be moved or removed with
+  nothing listed, because the copper is the same.
+- **Zones as saved.** A zone's saved copper is compared, and not what KiCad would fill in now.
+  etchy says when the two differ, as above.
+- **The plot settings saved in the board.** Every board is plotted the same way. If a board
+  has settings that would give the maker other files, such as silkscreen cut away at the
+  mask, layers drawn on all others, or another origin, etchy lists them, and lists where the
+  two boards differ.
+- User, courtyard, fabrication, adhesive, margin, drawing and comment layers. The report
+  names those with something on them.
+- Pictures on the board, which KiCad does not plot. etchy warns if one is on a plotted
+  layer.
+- Design variants, counterbores and countersinks, back-drilled pads, and the filling,
+  capping, plugging and covering of vias. etchy warns if a board has them. KiCad puts them
+  in none of these files.
+- The stackup, net names, part values, and everything else that is not drawn.
+- **Text that isn't in the design.** Where text uses the date, the time, git or the path of
+  the file, its name is drawn in its place, with a warning. Otherwise two runs would differ.
+  `${FILENAME}` and `${PROJECTNAME}` are drawn with the real name, also with a warning.
+- **Text in a font you don't have.** KiCad takes another one and etchy shows its message.
+  Both sides are drawn the same way, but not as on a computer with the font.
+
+KiCad fills in the variables of texts itself, and the plots show what it made of them. Only
+what comes from outside the design is taken out before: in a plain text, the date, the time,
+the path and git's state are drawn as their names, and the name of the file is that of the
+design. Where these are in a text in a harder way, such as `${${A}}` or behind KiCad's signs
+for brackets, KiCad draws the date, or the name and place of etchy's copy. etchy warns that a
+difference there may not be real. A text with variables, or the value of one, of more than
+10,000 characters or with more than 10 brackets in brackets is refused, and so is a board
+whose text could come to more than 200 MB in KiCad. A board made for it can still make KiCad
+slow or large on your own computer, until the time limit or Cancel stops it.
+
+A zone that was filled and has no copper on a layer, as where another zone covers it, is a
+warning. One that was never filled is an error. An item on a layer that is switched off is
+an error only if it would have been plotted.
+
+Files from before KiCad 6 are refused, and so are formats newer than KiCad 10. A large board
+takes much memory: KiCad's largest demo, of 85 MB, 2.4 GB when it is compared with itself,
+and KiCad up to 3 GB beside that.
 
 ## Found a silent miss?
 

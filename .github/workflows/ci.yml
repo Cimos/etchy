@@ -139,11 +139,11 @@ jobs:
       - name: Test
         run: cargo test --no-fail-fast --locked --workspace --features "$TEST_TOOLS"
 
-  # Schematics compared with real KiCad 9 and 10, in KiCad's own images pinned by
+  # Schematics and boards compared with real KiCad 9 and 10, in KiCad's own images pinned by
   # digest. Only a few small crates are built, so there is no cache. Most of the
   # time goes on pulling the two images.
   kicad:
-    name: schematics with real KiCad
+    name: designs with real KiCad
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -154,7 +154,7 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
 
-      - name: Compare the schematic cases
+      - name: Compare the schematics and boards
         run: bash scripts/test-real-kicad.sh
 
   # The Python checks: README/site number agreement and the deploy tests (demo

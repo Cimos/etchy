@@ -12,6 +12,8 @@ authors.workspace = true
 etchy-circuit = { path = "../etchy-circuit" }
 # Reads and writes the compound files that Altium schematics are. MIT.
 cfb = "0.14"
+# Compares the copper of a board with that after a refill.
+etchy-core = { path = "../etchy-core" }
 etchy-kicad = { path = "../etchy-kicad" }
 # Stops KiCad with everything it started: a process group on Unix and a job
 # object on Windows, neither of which std can stop. MIT OR Apache-2.0.
@@ -23,6 +25,7 @@ process-wrap = { version = "11", default-features = false, features = [
     "kill-on-drop",
 ] }
 quick-xml = "0.41"
+rayon = "1"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
@@ -43,6 +46,10 @@ required-features = ["test-tools"]
 
 [[test]]
 name = "schematic"
+required-features = ["test-tools"]
+
+[[test]]
+name = "board"
 required-features = ["test-tools"]
 
 [[test]]
