@@ -298,7 +298,8 @@ pub fn load_board(
     let drill = folders_for("drill", Some(&copied.board))?;
     let refill = match &copied.for_refill {
         None => None,
-        Some((board, _)) => Some(folders_for("refill", Some(board))?),
+        Some(Ok((board, _))) => Some(folders_for("refill", Some(board))?),
+        Some(Err(_)) => None,
     };
 
     let layers = plan.layers.join(",");
@@ -387,15 +388,21 @@ pub fn load_board(
         }
     }
     let fill = match (&copied.for_refill, &refill, refilled) {
-        (Some((_, teardrops)), Some(at), Some(refilled)) => {
+        (Some(Err(why)), ..) => FillCheck::Unchecked(why.clone()),
+        (Some(Ok((_, teardrops))), Some(at), Some(refilled)) => {
             let copper: Vec<&str> = copper.iter().map(|l| l.as_str()).collect();
             let changes = refilled
                 .map_err(|e| e.to_string())
                 .and_then(|_| plots_of_refill(&plan, &files, &copper, at, &what))
                 .and_then(|p| refill::compare(&p.saved, &p.refilled, teardrops, cancel));
             match changes {
-                Ok(changes) if changes.is_empty() => FillCheck::Fits,
-                Ok(changes) => FillCheck::Stale(format!("{} ({what})", changes.join("; "))),
+                Ok(found) => {
+                    warnings.extend(found.notes);
+                    match found.changes.is_empty() {
+                        true => FillCheck::Fits,
+                        false => FillCheck::Stale(format!("{} ({what})", found.changes.join("; "))),
+                    }
+                }
                 Err(why) => FillCheck::Unchecked(why),
             }
         }

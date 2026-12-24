@@ -542,7 +542,9 @@ What backs it:
     thick in places where nothing else had changed.
   - `kicad-cli --check-zones` gives the same copper as the filler in KiCad's editor. The
     copy has no copper in its zones before, so if KiCad did not fill them, that is seen in the
-    same plot. Teardrops are taken as they were saved. A test
+    same plot. Teardrops are
+    taken as they were saved: up to 0.1 mm² on a layer that differs inside them is only a
+    warning. A test
     changes everything that decides a fill, from text on copper and the gap of a pad to the
     net class of a net, and each has to be found.
   - Measured with 250 random edits of Mad_RP2040, each filled again by the filler of KiCad

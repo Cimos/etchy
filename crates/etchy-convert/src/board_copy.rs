@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use etchy_core::Pt;
+use etchy_core::{quantize_mm, Pt};
 use etchy_kicad::{Node, NodeKind};
 use serde_json::{json, Value};
 
@@ -43,7 +43,8 @@ pub(crate) struct Copied {
     pub project: Option<Vec<u8>>,
     pub notes: Vec<String>,
     /// The same board for KiCad to fill its zones, see [`for_refill`].
-    pub for_refill: Option<(Vec<u8>, Teardrops)>,
+    /// An error says why there is none.
+    pub for_refill: Option<Result<(Vec<u8>, Teardrops), String>>,
 }
 
 /// The board and its project as KiCad is to read them. `name` is the board's file name.
@@ -100,9 +101,10 @@ pub(crate) fn copy_board(
 /// draw all teardrops again, and in other places with no copper to look at.
 ///
 /// This leaves out whole items of a copy that was checked, so nothing can come in by it.
-fn for_refill(board: &[u8], root: &Node) -> (Vec<u8>, Teardrops) {
+fn for_refill(board: &[u8], root: &Node) -> Result<(Vec<u8>, Teardrops), String> {
     let mut left_out = Vec::new();
     let mut teardrops = Teardrops::new();
+    let mut wrong = None;
     let mut look = |item: &Node| {
         let parts =
             |name| lists(item, name).map(|part| part.span.start.offset..part.span.end.offset);
@@ -115,7 +117,10 @@ fn for_refill(board: &[u8], root: &Node) -> (Vec<u8>, Teardrops) {
                     for area in lists(item, "filled_polygon") {
                         let layer = value(area, "layer").or(value(item, "layer"));
                         let of_layer = teardrops.entry(layer.unwrap_or_default().into());
-                        of_layer.or_default().shapes.push(vec![corners(area)]);
+                        match corners(area) {
+                            Ok(corners) => of_layer.or_default().shapes.push(vec![corners]),
+                            Err(e) => wrong = Some(e),
+                        }
                     }
                 }
                 left_out.extend(kinds.iter().map(|a| a.span.start.offset..a.span.end.offset));
@@ -143,20 +148,24 @@ fn for_refill(board: &[u8], root: &Node) -> (Vec<u8>, Teardrops) {
         from = part.end;
     }
     out.extend_from_slice(&board[from..]);
-    (out, teardrops)
+    wrong.map_or(Ok((out, teardrops)), Err)
 }
 
 /// The corners of a filled area as they are in a plot, where Y points up.
-fn corners(area: &Node) -> Vec<Pt> {
-    let points = lists(area, "pts").flat_map(|p| lists(p, "xy"));
-    let points = points.filter_map(|xy| {
-        let nm = |at: usize| {
-            let mm: f64 = xy.as_list()?.get(at)?.text()?.parse().ok()?;
-            Some((mm * 1e6).round() as i64)
-        };
+fn corners(area: &Node) -> Result<Vec<Pt>, String> {
+    let points = lists(area, "pts").flat_map(|p| p.as_list().unwrap_or_default().iter().skip(1));
+    let corner = |xy: &Node| {
+        let words = xy
+            .as_list()
+            .filter(|w| w.len() == 3 && head(xy) == Some("xy"))?;
+        let nm = |at: usize| quantize_mm(words[at].text()?.parse().ok()?).ok();
         Some(Pt::new(nm(1)?, -nm(2)?))
-    });
-    points.collect()
+    };
+    let wrong = || {
+        let line = area.span.start.line;
+        format!("etchy can't read the corners of a teardrop's copper, at line {line}")
+    };
+    points.map(|xy| corner(xy).ok_or_else(wrong)).collect()
 }
 
 /// What is written in place of a part of the file. Text of the design is only ever in
@@ -1016,13 +1025,32 @@ mod tests {
         assert_eq!(copied.board, text.as_bytes());
         let want = text.replace(area, "").replace(settings, "");
         let want = want.replace("(attr (teardrop (type padvia)))", "");
-        let (board, teardrops) = copied.for_refill.unwrap();
+        let (board, teardrops) = copied.for_refill.unwrap().unwrap();
         assert_eq!(String::from_utf8(board).unwrap(), want);
         // Both areas of the one zone that is a teardrop.
         let corners = [(0, 0), (1_000_000, 0), (1_000_000, -1_000_000)];
-        let area = vec![corners.map(|(x, y)| Pt::new(x, y)).to_vec()];
-        assert_eq!(teardrops["F.Cu"].shapes, [area.clone(), area]);
+        let shape = vec![corners.map(|(x, y)| Pt::new(x, y)).to_vec()];
+        assert_eq!(teardrops["F.Cu"].shapes, [shape.clone(), shape]);
         assert_eq!(teardrops.len(), 1);
+
+        for bad in [
+            "(xy 1)",
+            "(xy 1 x)",
+            "(xy 1 nan)",
+            "(xy 1 1e300)",
+            "(arc 1 1)",
+            "7",
+        ] {
+            let bad = area.replace("(xy 1 0)", bad);
+            // Of other zones nothing is read.
+            for (kind, is_ok) in [("(attr (teardrop (type padvia)))", false), ("", true)] {
+                let zone = format!("(zone (net 1) {kind} (polygon (pts (xy 0 0))) {bad})");
+                let text = format!("{START} {zone})");
+                let root = read_tree(text.as_bytes()).unwrap();
+                let copied = copy_board(text.as_bytes(), root, None, "x", true).unwrap();
+                assert_eq!(copied.for_refill.unwrap().is_ok(), is_ok, "{bad}");
+            }
+        }
     }
 
     #[test]

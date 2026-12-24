@@ -6,6 +6,7 @@
 //! so a refill that did not happen can't look like one that changed nothing.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use etchy_core::geom::stadium;
@@ -21,6 +22,12 @@ pub(crate) const REFILL_LIMIT: Duration = Duration::from_secs(300);
 /// board in the same way each time, but KiCad 9 and 10 differ by slivers, which are up to 40
 /// microns thick in places.
 const THIN: f64 = 50_000.0;
+
+/// So much may differ inside of the teardrops of a layer, in mm², without it counting. The
+/// copy has them as zones, which KiCad fills a little otherwise: by 0.02 on a board with 480.
+const IN_TEARDROPS: f64 = 0.1;
+/// Lines around differences to look at for one layer. KiCad's largest demo has 92,000.
+const MAX_LINES: u64 = 2_000_000;
 
 /// What came out for one board.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -68,46 +75,85 @@ pub fn fill_warnings(old: &FillCheck, new: &FillCheck) -> (Vec<String>, Vec<Stri
 /// The copper of teardrops as it was saved, by layer.
 pub(crate) type Teardrops = BTreeMap<String, PolygonSet>;
 
-/// Compares each copper layer as it was saved with the same after a refill. What differs
-/// inside of a teardrop does not count: KiCad did not draw those again.
+/// What a refill changes.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Changes {
+    pub changes: Vec<String>,
+    /// About little differences in teardrops, which do not count.
+    pub notes: Vec<String>,
+}
+
+/// Compares each copper layer as it was saved with the same after a refill. An error says why
+/// there is no answer.
 pub(crate) fn compare(
     saved: &BTreeMap<&str, &[u8]>,
     refilled: &BTreeMap<&str, Vec<u8>>,
     teardrops: &Teardrops,
     cancel: &Cancel,
-) -> Result<Vec<String>, String> {
+) -> Result<Changes, String> {
     // KiCad says nothing if it does not fill zones, whatever the reason.
     let has_areas = |plot: &Vec<u8>| plot.windows(5).any(|w| w == b"\nG36*");
     if !refilled.values().any(has_areas) {
         return Err("KiCad did not fill its zones when asked to".into());
     }
-    let changes: Vec<Option<String>> = saved
-        .par_iter()
-        .map(|(layer, saved)| {
-            let refilled = &refilled[layer];
-            if cancel.is_cancelled() {
-                return Err("it was cancelled".into());
-            }
-            if lines(saved).eq(lines(refilled)) {
-                return Ok(None);
-            }
-            let read = |plot| polygonize_gerber(plot).map_err(|e| format!("{layer}: {e}"));
-            let diff = diff_layer(&read(saved)?, &read(refilled)?);
-            let area = |set: &PolygonSet| match teardrops.get(*layer) {
-                Some(teardrops) => thick_area(&diff_layer(teardrops, set).added),
-                None => thick_area(set),
+    let layers = saved.par_iter().map(|(layer, saved)| {
+        let work = Work::new(MAX_LINES, cancel);
+        work.go_on()?;
+        let refilled = &refilled[layer];
+        if lines(saved).eq(lines(refilled)) {
+            return Ok((None, 0.0));
+        }
+        let read = |plot| polygonize_gerber(plot).map_err(|e| format!("{layer}: {e}"));
+        let diff = diff_layer(&read(saved)?, &read(refilled)?);
+        let mut inside = 0.0;
+        let mut area = |set: &PolygonSet| {
+            let Some(teardrops) = teardrops.get(*layer) else {
+                return work.thick_area(set);
             };
-            let (added, removed) = (area(&diff.added), area(&diff.removed));
-            let what = match (added > 0.0, removed > 0.0) {
-                (false, false) => return Ok(None),
-                (true, false) => format!("adds {} mm²", mm2(added)),
-                (false, true) => format!("removes {} mm²", mm2(removed)),
-                (true, true) => format!("adds {} mm² and removes {} mm²", mm2(added), mm2(removed)),
-            };
-            Ok(Some(format!("{layer}: refilling {what}")))
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(changes.into_iter().flatten().collect())
+            let outside = diff_layer(teardrops, set).added;
+            let within = work.thick_area(&diff_layer(&outside, set).added)?;
+            // More than that is no matter of how teardrops are filled.
+            if within > IN_TEARDROPS {
+                return work.thick_area(set);
+            }
+            inside += within;
+            work.thick_area(&outside)
+        };
+        let (added, removed) = (area(&diff.added)?, area(&diff.removed)?);
+        let what = match (added > 0.0, removed > 0.0) {
+            (false, false) => None,
+            (true, false) => Some(format!("adds {} mm²", mm2(added))),
+            (false, true) => Some(format!("removes {} mm²", mm2(removed))),
+            (true, true) => Some(format!(
+                "adds {} mm² and removes {} mm²",
+                mm2(added),
+                mm2(removed)
+            )),
+        };
+        Ok((
+            what.map(|what| format!("{layer}: refilling {what}")),
+            inside,
+        ))
+    });
+    let layers: Vec<(Option<String>, f64)> = layers.collect::<Result<_, String>>()?;
+    let mut all = Changes::default();
+    for ((change, inside), layer) in layers.into_iter().zip(saved.keys()) {
+        all.changes.extend(change);
+        if inside > 0.0 {
+            all.notes.push(format!(
+                "filling the zones again would change {} mm² of copper inside teardrops on \
+                 {layer}; etchy does not count that, as KiCad would draw teardrops anew",
+                mm2(inside)
+            ));
+        }
+    }
+    Ok(all)
+}
+
+/// How much a comparison may still look at.
+struct Work<'a> {
+    left: AtomicU64,
+    cancel: &'a Cancel,
 }
 
 /// A plot without the lines that have the date in them.
@@ -127,35 +173,71 @@ fn mm2(area: f64) -> String {
     }
 }
 
-/// The area in mm² of all parts that are thick enough.
-fn thick_area(set: &PolygonSet) -> f64 {
-    set.shapes.par_iter().map(thick_part).sum::<f64>() / 1e12
-}
+impl<'a> Work<'a> {
+    fn new(lines: u64, cancel: &'a Cancel) -> Self {
+        Self {
+            left: AtomicU64::new(lines),
+            cancel,
+        }
+    }
 
-/// The area of the parts of a shape where a disc as wide as [`THIN`] has room, in square
-/// nanometres. A long sliver that hangs on such a part does not count, nor hide it.
-fn thick_part(shape: &Shape) -> f64 {
-    let whole = PolygonSet::new(vec![shape.clone()]);
-    let radius = THIN / 2.0;
-    let [left, top, right, bottom] = whole.bbox_nm().unwrap_or_default();
-    // Most of them are too small for one disc, and need no more than this.
-    let has_room = (right - left).min(bottom - top) as f64 >= THIN;
-    let area = whole.copper_area_nm2() as f64;
-    if !has_room || area < 3.0 * radius * radius {
-        return 0.0;
+    fn go_on(&self) -> Result<(), String> {
+        match self.cancel.is_cancelled() {
+            true => Err("it was cancelled".into()),
+            false => Ok(()),
+        }
     }
-    // No shape is thicker on average than in its thickest place.
-    let edges = || edges(&whole).map(|[ax, ay, bx, by]| (ax - bx).hypot(ay - by));
-    if 2.0 * area >= THIN * edges().sum::<f64>() {
-        return area;
+
+    /// Counts lines before something is done with each of them.
+    fn spend(&self, lines: usize) -> Result<(), String> {
+        self.go_on()?;
+        let take = |left: u64| left.checked_sub(lines as u64);
+        let taken = self
+            .left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, take);
+        let too_much = "too many lines differ after filling the zones again";
+        taken.map(|_| ()).map_err(|_| too_much.into())
     }
-    // What is left inside of a line along the edge is where such discs have their middle.
-    let middles = diff_layer(&along_edges(&whole, radius), &whole).added;
-    if middles.is_empty() {
-        return 0.0;
+
+    /// The area in mm² of all parts that are thick enough.
+    fn thick_area(&self, set: &PolygonSet) -> Result<f64, String> {
+        let parts = set.shapes.par_iter().map(|shape| self.thick_part(shape));
+        let parts: Vec<f64> = parts.collect::<Result<_, String>>()?;
+        Ok(parts.into_iter().sum::<f64>() / 1e12)
     }
-    let around = diff_layer(&middles, &along_edges(&middles, radius)).added;
-    (middles.copper_area_nm2() + around.copper_area_nm2()) as f64
+
+    /// The area of the parts of a shape where a disc as wide as [`THIN`] has room, in square
+    /// nanometres. A long sliver that hangs on such a part does not count, nor hide it.
+    fn thick_part(&self, shape: &Shape) -> Result<f64, String> {
+        let whole = PolygonSet::new(vec![shape.clone()]);
+        let radius = THIN / 2.0;
+        let [left, top, right, bottom] = whole.bbox_nm().unwrap_or_default();
+        // Most of them are too small for one disc, and need no more than this.
+        let has_room = (right - left).min(bottom - top) as f64 >= THIN;
+        let area = whole.copper_area_nm2() as f64;
+        if !has_room || area < 3.0 * radius * radius {
+            return Ok(0.0);
+        }
+        // No shape is thicker on average than in its thickest place.
+        let lengths = edges(&whole).map(|[ax, ay, bx, by]| (ax - bx).hypot(ay - by));
+        if 2.0 * area >= THIN * lengths.sum::<f64>() {
+            return Ok(area);
+        }
+        // What is left inside of a line along the edge is where such discs have their middle.
+        let middles = diff_layer(&self.along_edges(&whole, radius)?, &whole).added;
+        if middles.is_empty() {
+            return Ok(0.0);
+        }
+        let around = diff_layer(&middles, &self.along_edges(&middles, radius)?).added;
+        Ok((middles.copper_area_nm2() + around.copper_area_nm2()) as f64)
+    }
+
+    /// The lines around some shapes drawn with a round pen.
+    fn along_edges(&self, set: &PolygonSet, radius: f64) -> Result<PolygonSet, String> {
+        self.spend(set.shapes.iter().flatten().map(Vec::len).sum())?;
+        let drawn = edges(set).map(|[ax, ay, bx, by]| vec![stadium(ax, ay, bx, by, radius)]);
+        Ok(PolygonSet::new(drawn.collect()))
+    }
 }
 
 /// The ends of each line around some shapes.
@@ -165,12 +247,6 @@ fn edges(set: &PolygonSet) -> impl Iterator<Item = [f64; 4]> + '_ {
         let ends = line.iter().zip(next);
         ends.map(|(a, b)| [a.x as f64, a.y as f64, b.x as f64, b.y as f64])
     })
-}
-
-/// Those lines drawn with a round pen.
-fn along_edges(set: &PolygonSet, radius: f64) -> PolygonSet {
-    let drawn = edges(set).map(|[ax, ay, bx, by]| vec![stadium(ax, ay, bx, by, radius)]);
-    PolygonSet::new(drawn.collect())
 }
 
 #[cfg(test)]
@@ -198,7 +274,7 @@ mod tests {
         let saved = plot(saved);
         let saved = BTreeMap::from([("B.Cu", &saved[..])]);
         let refilled = BTreeMap::from([("B.Cu", plot(refilled))]);
-        compare(&saved, &refilled, &Teardrops::new(), &Cancel::default())
+        compare(&saved, &refilled, &Teardrops::new(), &Cancel::default()).map(|c| c.changes)
     }
 
     #[test]
@@ -239,19 +315,52 @@ mod tests {
         assert_eq!(check(&[sliver(0.055)], &[zone]).unwrap().len(), 1);
     }
 
+    /// What is called a teardrop in the file can be anything.
     #[test]
-    fn what_differs_in_a_teardrop_does_not_count() {
+    fn only_a_little_in_teardrops_does_not_count() {
         let zone = [0.0, 0.0, 20.0, 10.0];
-        let (saved, refilled) = (plot(&[zone, [30.0, 0.0, 31.0, 1.0]]), plot(&[zone]));
-        let saved = BTreeMap::from([("B.Cu", &saved[..])]);
-        let refilled = BTreeMap::from([("B.Cu", refilled)]);
-        let drop = polygonize_gerber(&plot(&[[29.9, 0.0, 31.0, 1.0]])).unwrap();
-        let with = |layer: &str| {
-            let teardrops = Teardrops::from([(layer.to_string(), drop.clone())]);
+        let with = |gone: [f64; 4], drop: [f64; 4], layer: &str| {
+            let (saved, refilled) = (plot(&[zone, gone]), plot(&[zone]));
+            let saved = BTreeMap::from([("B.Cu", &saved[..])]);
+            let refilled = BTreeMap::from([("B.Cu", refilled)]);
+            let drop = polygonize_gerber(&plot(&[drop])).unwrap();
+            let teardrops = Teardrops::from([(layer.to_string(), drop)]);
             compare(&saved, &refilled, &teardrops, &Cancel::default()).unwrap()
         };
-        assert_eq!(with("B.Cu"), [""; 0]);
-        assert_eq!(with("F.Cu").len(), 1);
+        let speck = [30.0, 0.0, 30.2, 0.2];
+        let around = [29.0, 0.0, 31.0, 1.0];
+        let little = with(speck, around, "B.Cu");
+        assert_eq!(little.changes, [""; 0]);
+        assert!(little.notes[0].contains("0.040 mm² of copper inside teardrops on B.Cu"));
+        let of_another_layer = with(speck, around, "F.Cu");
+        assert_eq!(
+            (of_another_layer.changes.len(), of_another_layer.notes.len()),
+            (1, 0)
+        );
+        // A track's worth, also in something as large as a zone.
+        for drop in [around, [-1.0, -1.0, 40.0, 40.0]] {
+            let track = with([30.0, 0.0, 31.0, 0.3], drop, "B.Cu");
+            assert_eq!(track.changes, ["B.Cu: refilling removes 0.300 mm²"]);
+        }
+    }
+
+    #[test]
+    fn too_many_lines_are_no_result() {
+        let cancel = Cancel::default();
+        let sliver = polygonize_gerber(&plot(&[[0.0, 0.0, 0.06, 90.0]])).unwrap();
+        // Thin on average, so that it has to be looked at.
+        let comb: Vec<[f64; 4]> = (0..50)
+            .map(|n| f64::from(n) * 0.06)
+            .map(|x| [x, 0.0, x + 0.02, 5.0])
+            .chain([[0.0, 4.9, 3.0, 5.0]])
+            .collect();
+        let comb = polygonize_gerber(&plot(&comb)).unwrap();
+        assert!(Work::new(10_000, &cancel).thick_area(&comb).unwrap() > 0.0);
+        let few = Work::new(100, &cancel).thick_area(&comb).unwrap_err();
+        assert!(few.contains("too many lines"), "{few}");
+        assert!(Work::new(100, &cancel).thick_area(&sliver).is_ok());
+        cancel.cancel();
+        assert!(Work::new(10_000, &cancel).thick_area(&comb).is_err());
     }
 
     #[test]
