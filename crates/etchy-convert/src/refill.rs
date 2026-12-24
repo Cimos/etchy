@@ -6,7 +6,7 @@
 //! so a refill that did not happen can't look like one that changed nothing.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use etchy_core::geom::stadium;
@@ -27,7 +27,7 @@ const THIN: f64 = 50_000.0;
 /// copy has them as zones, which KiCad fills a little otherwise: by 0.02 on a board with 480.
 const IN_TEARDROPS: f64 = 0.1;
 /// Lines around differences to look at for one layer. KiCad's largest demo has 92,000.
-const MAX_LINES: u64 = 2_000_000;
+const MAX_LINES: i64 = 2_000_000;
 
 /// What came out for one board.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -154,7 +154,7 @@ pub(crate) fn compare(
 
 /// How much a comparison may still look at.
 struct Work<'a> {
-    left: AtomicU64,
+    left: AtomicI64,
     cancel: &'a Cancel,
 }
 
@@ -176,9 +176,9 @@ fn mm2(area: f64) -> String {
 }
 
 impl<'a> Work<'a> {
-    fn new(lines: u64, cancel: &'a Cancel) -> Self {
+    fn new(lines: i64, cancel: &'a Cancel) -> Self {
         Self {
-            left: AtomicU64::new(lines),
+            left: AtomicI64::new(lines),
             cancel,
         }
     }
@@ -193,12 +193,11 @@ impl<'a> Work<'a> {
     /// Counts lines before something is done with each of them.
     fn spend(&self, lines: usize) -> Result<(), String> {
         self.go_on()?;
-        let take = |left: u64| left.checked_sub(lines as u64);
-        let taken = self
-            .left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, take);
-        let too_much = "too many lines differ after filling the zones again";
-        taken.map(|_| ()).map_err(|_| too_much.into())
+        let lines = lines as i64;
+        match self.left.fetch_sub(lines, Ordering::Relaxed) >= lines {
+            true => Ok(()),
+            false => Err("too many lines differ after filling the zones again".into()),
+        }
     }
 
     /// The area in mm² of all parts that are thick enough.
