@@ -12,6 +12,7 @@
 //! - `start PROGRAM`: runs another program and waits for it, as a script would
 //! - `sleep SECONDS`, `exit CODE`, and `refill-exit CODE` if zones are to be filled
 //! - `save-if-refill FOLDER`: copies the folder of the input to FOLDER if they are
+//! - `no-refill`: does not fill the zones of the board with which etchy tries that
 //! - `copy FILE`: writes FILE's content to the path after `--output`
 //! - `copy-named`: the same, for the file that `test_netlist` in the project names
 //! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
@@ -52,6 +53,17 @@ fn main() {
         let version = steps.iter().find(|(key, _)| *key == "version");
         println!("{}", version.map_or("10.0.5", |(_, v)| v));
         return;
+    }
+    // The small board with which etchy sees whether a KiCad fills zones.
+    if args.iter().any(|a| a == "--check-zones") {
+        let input = Path::new(args.last().expect("an input"));
+        let text = fs::read_to_string(input).expect("text");
+        if text.contains("(generator \"etchy\")") {
+            let does = !steps.iter().any(|(key, _)| *key == "no-refill");
+            let plot = if does { "X\nG36*\n" } else { "X\n" };
+            fs::write(output(&args).join("board-F_Cu.gtl"), plot).expect("a plot");
+            return;
+        }
     }
     for (key, value) in steps {
         match key {
@@ -164,7 +176,7 @@ fn main() {
                     .status();
                 sent.expect("send Ctrl+C");
             }
-            "version" | "mark" | "slow-version" => {}
+            "version" | "mark" | "slow-version" | "no-refill" => {}
             other => panic!("unknown step {other}"),
         }
     }

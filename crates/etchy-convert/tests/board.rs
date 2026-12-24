@@ -230,12 +230,10 @@ fn a_second_copy_is_refilled_and_the_plot_is_not() {
         .collect();
     assert_eq!(refills.len(), 1);
     let start = "pcb export gerbers --check-zones --layers F.Cu,In1.Cu,In2.Cu,B.Cu --output ";
-    assert!(refills[0].starts_with(start), "{log}");
-    // Copper that KiCad did not refill can't be taken for a match: there is none.
+    assert!(refills.iter().any(|l| l.starts_with(start)), "{log}");
+    // KiCad needs the old copper to see where teardrops go.
     let copy = fs::read_to_string(bench.path("saved/board.kicad_pcb")).unwrap();
-    let areas = |text: &str| text.matches("(filled_polygon").count();
-    assert_eq!((areas(BOARD), areas(&copy)), (1, 0));
-    assert!(copy.contains("(polygon (pts (xy 0 0) (xy 9 0) (xy 9 9)))"));
+    assert!(copy.contains("(filled_polygon"));
     assert_eq!(
         bench.contents("design").len(),
         2,
@@ -276,10 +274,13 @@ fn a_fill_that_could_not_be_checked_is_said() {
     assert!(!bench.log().contains("--check-zones"));
     let failed = why(&bench, "10.0.9", &format!("{PLOT}\nrefill-exit 3"));
     assert!(failed.contains("could not plot"), "{failed}");
-    // No areas at all: the filler gave up, and KiCad does not say so.
-    let none = gerber("Copper,L3,Inr", &[(7.0, 5.0), (8.5, 0.1)]);
-    bench.write("plots/refilled/board-In2_Cu.g2", &none);
-    assert!(why(&bench, "10.0.9", PLOT).contains("did not fill the zones"));
+    // KiCad says nothing if it does not fill zones, so etchy tries it.
+    let bench = Bench::with_refill();
+    let failed = why(&bench, "10.0.9", &format!("{PLOT}\nno-refill"));
+    assert!(
+        failed.contains("did not fill the zones of a test board"),
+        "{failed}"
+    );
     bench.write(
         "plots/refilled/board-In2_Cu.g2",
         &area(9.0).replace("M02*", ""),

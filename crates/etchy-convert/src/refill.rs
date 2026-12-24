@@ -2,7 +2,8 @@
 //!
 //! KiCad plots a zone as it was last filled. Someone can move a track, or change a zone,
 //! and save without filling again, and the change is hidden under the old copper. So
-//! KiCad fills the zones of a second copy, and the two plots are compared.
+//! KiCad fills the zones of a second copy, and the two plots are compared. The copy keeps its old copper: KiCad looks at
+//! it to see which pads need a teardrop.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,6 +19,20 @@ pub(crate) const REFILL_LIMIT: Duration = Duration::from_secs(300);
 /// Copper that differs has to be this thick, in nanometres. The same KiCad fills a board in
 /// the same way each time, but KiCad 9 and 10 differ by slivers of up to 20 microns.
 const THIN: f64 = 25_000.0;
+
+/// A zone with no copper in it yet. If KiCad has filled it, it does what is asked of it: it
+/// says nothing if not.
+pub(crate) const PROOF: &str = r#"(kicad_pcb (version 20241229) (generator "etchy") (general (thickness 1.6))
+(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (net 0 "")
+(gr_rect (start 0 0) (end 10 10) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+(zone (net 0) (net_name "") (layer "F.Cu") (hatch edge 0.5) (connect_pads (clearance 0.5))
+(min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+(polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9)))))
+"#;
+
+pub(crate) fn has_areas(plot: &[u8]) -> bool {
+    plot.windows(5).any(|w| w == b"\nG36*")
+}
 
 /// What came out for one board.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -68,16 +83,6 @@ pub(crate) fn compare(
     refilled: &BTreeMap<&str, Vec<u8>>,
     cancel: &Cancel,
 ) -> Result<Vec<String>, String> {
-    let areas = |plots: &mut dyn Iterator<Item = &[u8]>| -> usize {
-        plots
-            .map(|b| b.windows(5).filter(|w| w == b"\nG36*").count())
-            .sum()
-    };
-    // KiCad says nothing if its filler gives up. The copy has no copper in its zones then.
-    let had = areas(&mut saved.values().copied());
-    if had > 0 && areas(&mut refilled.values().map(Vec::as_slice)) == 0 {
-        return Err("KiCad did not fill the zones".into());
-    }
     let changes: Vec<Option<String>> = saved
         .par_iter()
         .map(|(layer, saved)| {
@@ -184,13 +189,6 @@ mod tests {
             moved,
             ["B.Cu: refilling adds 10.0 mm² and removes 10.0 mm²"]
         );
-    }
-
-    #[test]
-    fn a_filler_that_gave_up_is_no_result() {
-        assert!(check(&[[0.0, 0.0, 1.0, 1.0]], &[]).is_err());
-        // Zones that were never filled, and can't be.
-        assert_eq!(check(&[], &[]).unwrap(), [""; 0]);
     }
 
     #[test]

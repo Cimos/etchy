@@ -487,6 +487,11 @@ impl Filled {
             "classes": [ { "name": "Default", "clearance": 0.2, "track_width": 0.2, "priority": 2147483647 },
             { "name": "Wide", "clearance": 1.0, "track_width": 0.2, "priority": 0 } ],
             "netclass_patterns": [ { "netclass": "Default", "pattern": "NOTHING" } ] } }"#;
+        Self::fill(&text, project, tool)
+    }
+
+    /// As KiCad saves it after filling all zones.
+    fn fill(text: &str, project: &str, tool: &Tool) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("x.kicad_pcb");
         fs::write(&path, text).unwrap();
@@ -638,6 +643,25 @@ fn a_fill_that_is_out_of_date_is_always_found() {
     // Copper of its own net in the middle of a plane changes nothing.
     let own = r#"(segment (start 20 25) (end 30 25) (width 0.3) (layer "F.Cu") (net "GND"))"#;
     assert_eq!(b.check(&b.with(own), &b.project, &tool), FillCheck::Fits);
+}
+
+/// Also with teardrops, which KiCad draws again before it fills, and which depend on the
+/// copper that was there.
+#[test]
+fn a_board_that_was_just_filled_is_up_to_date() {
+    let Some(tool) = kicad().filter(is_ten) else {
+        return;
+    };
+    let text = fs::read_to_string(mad("new")).unwrap();
+    assert!(text.matches("(teardrop").count() > 100);
+    let project = r#"{ "meta": { "version": 3 }, "board": { "design_settings": { "rules": {
+        "min_copper_edge_clearance": 0.1 } } }, "net_settings": { "meta": { "version": 4 },
+        "classes": [ { "name": "Default", "clearance": 0.1524, "track_width": 0.2 } ] } }"#;
+    let b = Filled::fill(&text, project, &tool);
+    assert_eq!(b.check(&b.text, &b.project, &tool), FillCheck::Fits);
+    // As it was, KiCad fills it in another way with these clearances.
+    let before = b.check(&text, &b.project, &tool);
+    assert!(matches!(before, FillCheck::Stale(_)), "{before:?}");
 }
 
 /// KiCad 9 has no way to fill zones from the command line.
