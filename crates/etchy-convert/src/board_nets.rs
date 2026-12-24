@@ -12,12 +12,12 @@ use std::time::Duration;
 use std::{env, fs};
 
 use cfb::CompoundFile;
-use etchy_circuit::Pin;
+use etchy_circuit::{check_board, BoardResult, Circuit, Pin};
 use etchy_kicad::{parse_tree, Limits, Node};
 use serde::Deserialize;
 
 use crate::altium_project::from_windows;
-use crate::kicad::read_up_to;
+use crate::kicad::{read_up_to, way_to};
 use crate::opening::Opener;
 use crate::python::read_boards_with_python;
 use crate::tool::{first_words, Tool};
@@ -43,10 +43,6 @@ pub struct BoardNets {
     /// Parts that the board says are only on it, such as mounting holes.
     pub board_only: BTreeSet<String>,
     pub warnings: Vec<String>,
-}
-
-fn bad<T>(what: String) -> Result<T, ConvertError> {
-    Err(ConvertError::Design(what))
 }
 
 impl BoardNets {
@@ -96,18 +92,22 @@ impl BoardNets {
 /// Reads a `.kicad_pcb`. No program is run.
 pub fn kicad_board_nets(path: &Path) -> Result<BoardNets, ConvertError> {
     let bytes = Opener::new(path).read(path)?;
-    let shown = path.display();
-    let root = parse_tree(&bytes, Limits::native())
-        .map_err(|e| ConvertError::Design(format!("{shown} can't be read: {e}")))?;
-    drop(bytes);
-    if name_of(&root) != Some("kicad_pcb") {
-        return bad(format!("{shown} is not a KiCad board"));
-    }
+    let damaged =
+        |why: String| ConvertError::Design(format!("{} can't be read: {why}", path.display()));
+    let lists_of = lists_in_board(&bytes).map_err(|why| damaged(why.into()))?;
+    let read =
+        |list: &&[u8]| parse_tree(list, Limits::native()).map_err(|e| damaged(e.to_string()));
+    let of = |name: &'static [u8]| {
+        let lists = lists_of.iter().filter(move |list| first_word(list) == name);
+        lists.copied()
+    };
     // Up to version 9 a net has a number, and here is its name.
-    let mut names: BTreeMap<&str, &str> = BTreeMap::new();
-    for net in lists(&root, "net") {
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for net in of(b"net") {
+        let net = read(&net)?;
         if let [_, number, name, ..] = net.as_list().unwrap_or_default() {
-            names.extend(number.as_atom().zip(name.text()));
+            let named = number.as_atom().zip(name.text());
+            names.extend(named.map(|(number, name)| (number.into(), name.into())));
         }
     }
     let mut out = BoardNets {
@@ -116,8 +116,9 @@ pub fn kicad_board_nets(path: &Path) -> Result<BoardNets, ConvertError> {
     };
     let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
     let mut nameless = 0;
-    let old_name = lists(&root, "module");
-    for part in lists(&root, "footprint").chain(old_name) {
+    // One after another, since the parts of a large board take a lot of memory.
+    for part in of(b"footprint").chain(of(b"module")) {
+        let part = &read(&part)?;
         let number = number_of(part).unwrap_or_default().trim();
         let mut pads = lists(part, "pad").filter_map(|pad| {
             let pad = pad.as_list()?;
@@ -128,11 +129,11 @@ pub fn kicad_board_nets(path: &Path) -> Result<BoardNets, ConvertError> {
                 Some([_, _, name, ..]) => name.text(),
                 Some([_, one]) => {
                     let known = one.as_atom().and_then(|number| names.get(number));
-                    known.copied().or(one.text())
+                    known.map(String::as_str).or(one.text())
                 }
                 _ => None,
             };
-            Some((own, net))
+            Some((own, net.map(without_count)))
         });
         if number.is_empty() || number == "REF**" {
             nameless += usize::from(pads.any(|(_, net)| net.is_some_and(|net| !net.is_empty())));
@@ -152,6 +153,70 @@ pub fn kicad_board_nets(path: &Path) -> Result<BoardNets, ConvertError> {
     }
     out.check_parts(numbers, nameless);
     Ok(out)
+}
+
+/// Pins that are marked as not connected can share a net on the schematic, and the board
+/// counts them: `unconnected-(U1-NC-Pad3)_2`. That is no other connection.
+fn without_count(net: &str) -> &str {
+    let Some((name, count)) = net.rsplit_once(")_") else {
+        return net;
+    };
+    let is_count = !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit());
+    match net.starts_with("unconnected-(") && is_count {
+        true => &net[..=name.len()],
+        false => net,
+    }
+}
+
+/// The lists right below the root of a board, as text. Most of a file is copper, which is
+/// not needed here and can be far too much to read as a tree.
+fn lists_in_board(bytes: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
+    let mut out = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0;
+    let mut in_text = false;
+    let mut at = 0;
+    while at < bytes.len() {
+        let here = at;
+        at += 1;
+        match bytes[here] {
+            b'\\' if in_text => at += 1,
+            b'"' => in_text = !in_text,
+            _ if in_text => {}
+            // The rest of the line is a comment.
+            b'#' => {
+                let line = bytes[at..].iter().position(|b| *b == b'\n');
+                at = line.map_or(bytes.len(), |end| at + end);
+            }
+            b'(' => {
+                if depth == 0 && first_word(&bytes[here..]) != b"kicad_pcb" {
+                    return Err("it is not a KiCad board");
+                }
+                depth += 1;
+                if depth == 2 {
+                    start = here;
+                }
+            }
+            b')' => {
+                depth = depth.checked_sub(1).ok_or("it is not a KiCad board")?;
+                match depth {
+                    // KiCad reads no further either. One of its own demos has more.
+                    0 => return Ok(out),
+                    1 => out.push(&bytes[start..at]),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("it ends too early, or is not a KiCad board")
+}
+
+/// The word that a list starts with.
+fn first_word(list: &[u8]) -> &[u8] {
+    let list = list.strip_prefix(b"(").unwrap_or(list).trim_ascii_start();
+    let is_end = |b: &u8| b.is_ascii_whitespace() || b"()\"".contains(b);
+    &list[..list.iter().position(is_end).unwrap_or(list.len())]
 }
 
 fn name_of(node: &Node) -> Option<&str> {
@@ -479,6 +544,122 @@ fn joined(path: &Path, stored: &Stored, answer: Answered) -> Result<BoardNets, S
     Ok(out)
 }
 
+/// The board of a KiCad schematic: the file of the same name beside it.
+pub(crate) fn board_beside(root: &Path) -> Option<PathBuf> {
+    let board = root.with_extension("kicad_pcb");
+    let is_there = Opener::new(root).is_file(&board).unwrap_or(false);
+    is_there.then_some(board)
+}
+
+/// Checks a KiCad schematic against its board. Nothing that is wrong with the board stops
+/// the comparison.
+pub(crate) fn beside_kicad(root: &Path, circuit: &Circuit) -> BoardResult {
+    let Some(board) = board_beside(root) else {
+        return no_board("there is no board of the same name beside the schematic");
+    };
+    match kicad_board_nets(&board) {
+        Ok(nets) => compared(root, vec![nets], circuit).remove(0),
+        Err(e) => BoardResult::NotChecked {
+            board: Some(way_to(root, &board)),
+            why: e.to_string(),
+        },
+    }
+}
+
+fn no_board(why: &str) -> BoardResult {
+    BoardResult::NotChecked {
+        board: None,
+        why: why.into(),
+    }
+}
+
+/// Checks an Altium project against the boards that it lists. `to_pins` turns the pads of a
+/// board into pins of the schematic.
+pub(crate) fn listed_in_altium(
+    root: &Path,
+    boards: &[PathBuf],
+    circuit: &Circuit,
+    to_pins: impl Fn(BoardNets) -> BoardNets,
+    (tool, forbidden, cancel): (&Tool, &[PathBuf], &Cancel),
+) -> Result<Vec<BoardResult>, ConvertError> {
+    if boards.is_empty() {
+        return Ok(vec![no_board("the project lists no board")]);
+    }
+    let not_checked = |board: &PathBuf, why: String| BoardResult::NotChecked {
+        board: Some(way_to(root, board)),
+        why,
+    };
+    let read = match altium_board_nets(boards, tool, forbidden, cancel) {
+        Ok(read) => read,
+        Err(ConvertError::Cancelled) => return Err(ConvertError::Cancelled),
+        Err(e) => {
+            let all = boards.iter().map(|board| not_checked(board, e.to_string()));
+            return Ok(all.collect());
+        }
+    };
+    let mut good = Vec::new();
+    let mut results = Vec::new();
+    for (board, read) in boards.iter().zip(read) {
+        match read {
+            Err(why) => results.push(not_checked(board, why)),
+            Ok(nets) => {
+                let parts = nets.parts();
+                let known = parts.iter().filter(|p| circuit.parts().contains_key(**p));
+                let known = known.count();
+                // The board of another design, or a panel of boards.
+                if 2 * known < parts.len() || parts.is_empty() {
+                    let all = parts.len();
+                    let why = format!("only {known} of its {all} parts are on the schematic");
+                    results.push(not_checked(board, why));
+                } else {
+                    good.push(to_pins(nets));
+                }
+            }
+        }
+    }
+    if good.is_empty() {
+        return Ok(results);
+    }
+    let mut out = compared(root, good, circuit);
+    out.extend(results);
+    Ok(out)
+}
+
+/// Compares boards of one design. A part that is on one of them is not missing on another.
+fn compared(root: &Path, boards: Vec<BoardNets>, circuit: &Circuit) -> Vec<BoardResult> {
+    let parts = |board: &BoardNets| -> BTreeSet<String> {
+        board.parts().into_iter().map(String::from).collect()
+    };
+    let all: Vec<BTreeSet<String>> = boards.iter().map(parts).collect();
+    let one = |(n, board): (usize, BoardNets)| {
+        let way = way_to(root, &board.file);
+        let mut pins = board.pins;
+        for pin in board.unconnected {
+            pins.entry(pin).or_default();
+        }
+        let mut check = check_board(circuit, &pins, &board.board_only);
+        let elsewhere = |part: &String| {
+            let mut others = all.iter().enumerate().filter(|(other, _)| *other != n);
+            others.any(|(_, parts)| parts.contains(part))
+        };
+        let mut left_out = 0;
+        check.parts_missing.retain(|part| {
+            let is_elsewhere = elsewhere(part);
+            if is_elsewhere {
+                left_out += circuit.parts()[part].pins.len();
+            }
+            !is_elsewhere
+        });
+        check.pins_not_checked -= left_out;
+        BoardResult::Checked {
+            board: way,
+            check,
+            notes: board.warnings,
+        }
+    };
+    boards.into_iter().enumerate().map(one).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,6 +731,21 @@ mod tests {
             assert!(kicad(text).is_err(), "{text}");
         }
         assert!(kicad_board_nets(Path::new("/not/there.kicad_pcb")).is_err());
+        for text in ["(kicad_pcb))", r#"(kicad_pcb "(footprint")"#] {
+            assert!(kicad(text).is_ok(), "{text}");
+        }
+        assert_eq!(
+            without_count("unconnected-(U1-NC-Pad3)_2"),
+            "unconnected-(U1-NC-Pad3)"
+        );
+        for net in ["unconnected-(U1-NC-Pad3)", "N(1)_2", "unconnected-(U1)_x"] {
+            assert_eq!(without_count(net), net);
+        }
+        // Brackets in text, and quotes with a backslash before them.
+        let text = r#"(kicad_pcb # a ") comment
+            (footprint "a)\" (net" (property "Reference" "R1")
+            (pad "1" smd rect (net "N(1)\\"))))"#;
+        assert_eq!(list(&kicad(text).unwrap()), [r"R1.1 N(1)\"]);
     }
 
     fn stored(bytes: &[u8]) -> Result<Stored, String> {

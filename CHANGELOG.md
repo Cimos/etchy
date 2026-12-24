@@ -23,6 +23,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   Buses and signal harnesses are compared where altium_monkey is known to join
   them, and refused by name and place where it is not; `docs/TRUST.md` has the
   list.
+- A schematic is checked against its own board, if there is one: the `.kicad_pcb`
+  beside it, or the `.PcbDoc` files of the Altium project. The report says how many
+  pins are joined alike and names those that are not. It is a warning only.
 - The desktop viewer shows the same schematic comparison as a list with search,
   folding, and a net's pins on both sides. It reloads when any sheet changes.
   Settings has fields for the `kicad-cli` and the Python to use.

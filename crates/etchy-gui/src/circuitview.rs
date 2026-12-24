@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use etchy_circuit::{clean, CircuitReport, PartChange, Pin, Row, RowDetail, Section};
+use etchy_circuit::{clean, BoardLines, CircuitReport, PartChange, Pin, Row, RowDetail, Section};
 use etchy_convert::Schematic;
 
 use super::*;
@@ -15,6 +15,8 @@ use super::*;
 pub(crate) struct CircuitView {
     pub report: CircuitReport,
     sections: [Section; 5],
+    /// What the boards say, before the lists if a change may be missing from them.
+    boards: BoardLines,
     /// The lines under the lists: totals, what was read, warnings.
     notes: Vec<String>,
     old: Arc<Schematic>,
@@ -72,6 +74,7 @@ impl CircuitView {
         let report = etchy_convert::compare_schematics(old, new)?;
         let sections = report.sections();
         let notes = report.closing(&sections);
+        let boards = report.board_lines();
         let text = |row: &Row| {
             let mut words = vec![row.name.clone()];
             words.extend(row.main.iter().chain(&row.other).cloned());
@@ -93,6 +96,7 @@ impl CircuitView {
         Ok(Self {
             report,
             sections,
+            boards,
             notes,
             old: old.clone(),
             new: new.clone(),
@@ -272,6 +276,9 @@ impl ViewApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if view.boards.first {
+                    board_lines(ui, &view.boards);
+                }
                 for part in &shown {
                     let open = view.looks.show[part.index];
                     let fold = if open { "[-]" } else { "[+]" };
@@ -298,6 +305,9 @@ impl ViewApp {
                     }
                     ui.add_space(10.0);
                 }
+                if !view.boards.first {
+                    board_lines(ui, &view.boards);
+                }
                 for note in &view.notes {
                     ui.label(note);
                 }
@@ -309,6 +319,25 @@ impl ViewApp {
             view.looks.open_net = open;
         }
     }
+}
+
+/// How the schematics agree with their boards. It is not a list of changes, so it has no
+/// count and can't be closed.
+fn board_lines(ui: &mut egui::Ui, boards: &BoardLines) {
+    if boards.lines.is_empty() {
+        return;
+    }
+    let title = egui::RichText::new(CircuitReport::BOARD_HEADING);
+    ui.label(title.size(15.0).strong());
+    let plain = ui.visuals().text_color();
+    for (mark, text) in &boards.lines {
+        ui.horizontal_top(|ui| {
+            let sign = egui::RichText::new(*mark).monospace().strong();
+            ui.label(sign.color(sign_color(*mark, plain, plain, plain)));
+            ui.add(egui::Label::new(text).wrap());
+        });
+    }
+    ui.add_space(10.0);
 }
 
 /// Draws one row and says whether it was clicked.
@@ -433,6 +462,7 @@ pub(crate) mod testing {
             files: vec![],
             folders: vec![],
             warnings: vec![],
+            boards: vec![],
         })
     }
 
@@ -596,6 +626,7 @@ mod tests {
             files: vec![],
             folders: vec![],
             warnings: vec![],
+            boards: vec![],
         });
         let v = CircuitView::new(&old, &new).unwrap();
         let opened = v.opened(RowDetail::Net(0));
@@ -604,6 +635,39 @@ mod tests {
             [" R1.1 (now R2.1)", "-R2.1", " U1.1"]
         );
         assert_eq!(signed(&opened.new.1), [" R2.1", " U1.1"]);
+    }
+
+    #[test]
+    fn a_board_that_does_not_agree_comes_before_the_lists() {
+        use etchy_circuit::{check_board, BoardResult};
+        let with = |apart: bool| {
+            let mut s = schematic(&[("R1", "1k", 2)], &[("A", "R1.1 R1.2")]);
+            let net = |n: u8| [format!("N{}", if apart { n } else { 0 })].into();
+            let pins = [1, 2].map(|n| (Pin::new("R1", n.to_string()), net(n)));
+            let check = check_board(&s.circuit, &pins.into(), &Default::default());
+            Arc::get_mut(&mut s).unwrap().boards = vec![BoardResult::Checked {
+                board: "main.kicad_pcb".into(),
+                check,
+                notes: vec![],
+            }];
+            s
+        };
+        let same = CircuitView::new(&with(false), &with(false)).unwrap();
+        assert!(!same.boards.first && same.boards.lines.len() == 1);
+        let v = CircuitView::new(&with(false), &with(true)).unwrap();
+        assert!(v.boards.first && v.boards.lines[0].1.contains("may be missing"));
+        assert_eq!(v.headline(), "No changes.");
+        // Both ways draw every line.
+        for view in [same, v] {
+            let texts: Vec<String> = view.boards.lines.iter().map(|(_, t)| t.clone()).collect();
+            let ctx = egui::Context::default();
+            let out = ctx.run_ui(Default::default(), |ui| board_lines(ui, &view.boards));
+            let drawn = format!("{:?}", out.shapes);
+            for text in texts {
+                let start: String = text.chars().take(20).collect();
+                assert!(drawn.contains(&start), "{start}");
+            }
+        }
     }
 
     #[test]

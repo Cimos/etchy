@@ -652,3 +652,43 @@ fn boards_are_read_whole_from_the_copy() {
         assert_eq!(got, wanted);
     }
 }
+
+/// The boards of the examples agree with their schematics, apart from the two nets of
+/// Hydroscope. A connection that is broken on the schematic is named.
+#[test]
+fn a_broken_connection_is_named_by_the_board() {
+    let Some((tool, folder)) = setup() else {
+        return;
+    };
+    let mut checked = 0;
+    for project in projects(&folder) {
+        let s = load(&tool, &project);
+        let report = compare_schematics(&s, &s).unwrap();
+        let lines = report.board_lines();
+        eprintln!(
+            "{}: {:#?} {:?}",
+            project.display(),
+            lines.lines,
+            lines.notes
+        );
+        let wrong: Vec<&String> = lines.lines.iter().skip(1).map(|(_, text)| text).collect();
+        checked += usize::from(!lines.lines.is_empty());
+        if project.ends_with("Hydroscope.PrjPcb") {
+            assert_eq!(wrong.len(), 1, "{wrong:?}");
+            assert!(wrong[0].contains("SPIFI_IO0, SPIFI_IO1"), "{wrong:?}");
+        } else {
+            assert!(wrong.is_empty(), "{wrong:?}");
+        }
+    }
+    assert!(checked >= 6);
+
+    let project = folder.join("m2_emmc/m2_emmc.PrjPcb");
+    let change = "for l in d.net_labels:\n    if l.text == 'D3' and l.location.x < 800:\n        l.text = 'D4'";
+    let copy = edit(&tool, &project, "m2_emmc.SchDoc", change);
+    let s = load(&tool, &copy);
+    let lines = compare_schematics(&s, &s).unwrap().board_lines();
+    eprintln!("{lines:#?}");
+    let text: String = lines.lines.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(lines.first && text.contains("joined on the board") && text.contains("D3"));
+    fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+}

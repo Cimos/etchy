@@ -25,6 +25,7 @@ use crate::altium_sheet::{
 };
 use crate::altium_text::{is_formula, Filler, Texts};
 use crate::altium_tree::{read_tree, NewIds, Tree};
+use crate::board_nets::{listed_in_altium, BoardNets};
 use crate::kicad::{folders_of, read_up_to, way_to, Schematic};
 use crate::names::{new_key, Names, Original, FOLDER};
 use crate::netlist::{is_unit_field, MAX_NETLIST_BYTES};
@@ -160,14 +161,98 @@ pub fn load_altium(
     // Both the answer and the files can give the same one.
     let mut seen = BTreeSet::new();
     warnings.retain(|w| seen.insert((w.kind, w.text.clone())));
+    let maps = pad_maps(&tree, &found, work)?;
+    let boards = listed_in_altium(
+        &tree.project.root,
+        &tree.project.boards,
+        &circuit,
+        |board| pads_to_pins(board, &maps),
+        (tool, &kept_out, cancel),
+    )?;
     Ok(Schematic {
         circuit,
+        boards,
         label: shown,
         read_with: format!("{name} {version}"),
         files,
         folders,
         warnings,
     })
+}
+
+/// The pins of a part by the pad that each has, for parts whose symbol says so.
+type PadMaps<'a> = HashMap<&'a str, HashMap<&'a str, Vec<&'a str>>>;
+
+fn pad_maps<'a>(
+    tree: &'a Tree,
+    found: &'a Found,
+    work: &Work<'_>,
+) -> Result<PadMaps<'a>, ConvertError> {
+    let mut maps: PadMaps<'a> = HashMap::new();
+    for (designator, units) in &found.parts {
+        let symbols = units
+            .values()
+            .map(|(at, symbol)| &tree.sheets[tree.uses[*at].sheet].symbols[*symbol]);
+        let symbols: Vec<&Symbol> = symbols.collect();
+        // One pin can also stand for several pads, with a number such as `1,7,33`.
+        let is_plain =
+            |s: &&Symbol| s.pads.is_empty() && !s.pins.iter().any(|p| p.number.contains(','));
+        if symbols.iter().all(is_plain) {
+            continue;
+        }
+        let map = maps.entry(designator).or_default();
+        for symbol in symbols {
+            let texts = symbol.pads.values().map(|pads| pads.len() + 10);
+            let numbers = symbol.pins.iter().map(|pin| pin.number.len() + 10);
+            work.text(&[texts.chain(numbers).sum()])?;
+            for pin in &symbol.pins {
+                match symbol.pads.get(&pin.number) {
+                    Some(pads) => {
+                        for pad in pads.split(", ") {
+                            map.entry(pad.trim()).or_default().push(&pin.number);
+                        }
+                    }
+                    None => {
+                        for pad in pin.number.split(',') {
+                            map.entry(pad.trim()).or_default().push(&pin.number);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(maps)
+}
+
+/// The board by the pins of the symbols, whatever pads those have.
+fn pads_to_pins(board: BoardNets, maps: &PadMaps<'_>) -> BoardNets {
+    let to_pins = |pad: &Pin| -> Vec<Pin> {
+        let Some(map) = maps.get(pad.part.as_str()) else {
+            return vec![pad.clone()];
+        };
+        match map.get(pad.number.as_str()) {
+            Some(pins) => pins.iter().map(|pin| Pin::new(&pad.part, *pin)).collect(),
+            // It is not the pin of this number, which has another pad.
+            None => vec![Pin::new(&pad.part, format!("pad {}", pad.number))],
+        }
+    };
+    let mut out = BoardNets {
+        file: board.file,
+        board_only: board.board_only,
+        warnings: board.warnings,
+        ..BoardNets::default()
+    };
+    for (pad, nets) in &board.pins {
+        for pin in to_pins(pad) {
+            out.pins
+                .entry(pin)
+                .or_default()
+                .extend(nets.iter().cloned());
+        }
+    }
+    let alone = board.unconnected.iter().flat_map(to_pins);
+    out.unconnected = alone.filter(|pin| !out.pins.contains_key(pin)).collect();
+    out
 }
 
 /// Every file that [`load_altium`] would read, without running anything.
