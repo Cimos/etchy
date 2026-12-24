@@ -1,8 +1,8 @@
 """Part of etchy. Reads an Altium project with the user's altium_monkey and writes
 what it says as JSON. All comparing and checking is done by etchy.
 
-    python -I -S -c <this file> version [folder ...]
-    python -I -S -c <this file> read <project> <output> [folder ...]
+    python -I -S -X utf8 -c <this file> version [folder ...]
+    python -I -S -X utf8 -c <this file> read <project> <output> [folder ...]
 
 The folders are those of both designs. Nothing is loaded from them. With -S Python does
 not look at its packages by itself, since a .pth file among them can lead anywhere and
@@ -13,13 +13,30 @@ import json
 import os
 import re
 import site
+import stat
 import sys
 
 NO_MODULE = 3
 
 
 def is_remote(path):
+    # `\\\\?\\C:\\x` is the long form of a path on this computer.
+    if re.match(r"[\\/]{2}\?[\\/][A-Za-z]:", path):
+        return False
     return path.replace("\\", "/").startswith(("//", "/??/"))
+
+
+def link_at(path):
+    """Where a link leads, or None. Python does not take a junction of Windows for a link."""
+    found = os.lstat(path) if os.path.lexists(path) else None
+    is_junction = getattr(found, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if not found or not (stat.S_ISLNK(found.st_mode) or is_junction):
+        return None
+    target = os.readlink(path)
+    # Windows writes a whole path in its long form. A disk that has no letter is no other place.
+    if re.match(r"\\\\\?\\[A-Za-z]:", target):
+        return target[4:]
+    return None if target.startswith("\\\\?\\Volume{") else target
 
 
 def places(path):
@@ -33,6 +50,15 @@ def places(path):
         drive, rest = os.path.splitdrive(path)
         at, parts = drive + os.sep, re.split(r"[\\/]" if os.name == "nt" else "/", rest)
         yield at
+        # A drive letter can stand for a folder. Then it goes on from that folder, since a link
+        # can also lead out of it to the folders above.
+        real = os.path.realpath(at)
+        if os.path.dirname(real) != real:
+            links += 1
+            if links > 40:
+                raise PermissionError(f"etchy does not follow {path}, which leads to itself")
+            path = os.path.join(real, *parts)
+            continue
         for n, part in enumerate(parts):
             if part in ("", "."):
                 continue
@@ -41,11 +67,12 @@ def places(path):
                 continue
             at = os.path.join(at, part)
             yield at
-            if os.path.islink(at):
+            target = link_at(at)
+            if target is not None:
                 links += 1
                 if links > 40:
                     raise PermissionError(f"etchy does not follow {path}, which leads to itself")
-                path = os.path.join(os.path.dirname(at), os.readlink(at), *parts[n + 1 :])
+                path = os.path.join(os.path.dirname(at), target, *parts[n + 1 :])
                 break
         else:
             return
@@ -72,16 +99,12 @@ def above(path):
 def inside(path, folders):
     """Whether a path is in one of these folders, given by their identity: where it is
     named, where it really is, or at any link between. Whoever can change a link decides
-    where it leads. Every folder above a place is a place on the way as well, but not where
-    a drive letter stands for a folder, so those above the real one are looked at too."""
+    where it leads. Every folder above a place is a place on the way as well. At the end
+    all is looked at once more as the system resolves it."""
     if not folders:
         return False
-    for place in places(path):
-        if identity(place) in folders:
-            return True
-        # A drive can be a folder of a design by another name.
-        if os.path.dirname(place) == place and any(identity(p) in folders for p in above(os.path.realpath(place))):
-            return True
+    if any(identity(place) in folders for place in places(path)):
+        return True
     return any(identity(place) in folders for place in above(os.path.realpath(path)))
 
 

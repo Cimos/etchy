@@ -193,6 +193,19 @@ fn on_the_way(path: &Path, mut found: impl FnMut(&Path) -> bool) -> bool {
             if found(&at) {
                 return true;
             }
+            // A drive letter can stand for a folder. Then it goes on from that folder, since
+            // a link can also lead out of it to the folders above.
+            if at.has_root() && at.parent().is_none() {
+                let real = fs::canonicalize(&at).map(without_prefix);
+                if let Some(real) = real.ok().filter(|real| real.parent().is_some()) {
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return true;
+                    }
+                    path = real.join(parts.as_path());
+                    continue 'again;
+                }
+            }
             if let Ok(target) = fs::read_link(&at) {
                 links += 1;
                 if links > MAX_LINKS {
@@ -266,16 +279,19 @@ fn is_inside_by(
         Ok(place) => folders.contains(&place),
         Err(_) => true,
     };
-    // Every folder above a place is a place on the way as well. Only a drive letter can
-    // stand for a folder, and then those above that folder are looked at too.
-    on_the_way(&path, |place| {
-        is_design(place)
-            || (place.parent().is_none()
-                && match fs::canonicalize(place) {
-                    Ok(real) => real.ancestors().any(is_design),
-                    Err(_) => identity(place).is_err(),
-                })
-    })
+    // Every folder above a place is a place on the way as well.
+    if on_the_way(&path, is_design) {
+        return true;
+    }
+    // And once more as the system resolves it, or as much of it as is there.
+    for place in path.ancestors() {
+        match fs::canonicalize(place) {
+            Ok(real) => return real.ancestors().any(is_design),
+            Err(_) if matches!(identity(place), Ok(None)) => {}
+            Err(_) => return true,
+        }
+    }
+    true
 }
 
 /// With links followed, so that one folder can't pass under two names.
@@ -595,6 +611,14 @@ mod tests {
             .status();
         let is_linked = is_linked.is_ok_and(|s| s.success());
         let found = found && (!is_linked || is_inside(&at(r"out\x.exe"), &design));
+        // A link that climbs above the drive, to another folder of the design.
+        fs::create_dir(t.path().join("design").join("other")).unwrap();
+        let up = std::os::windows::fs::symlink_dir(r"..\other", bin.join("up"));
+        let up = up.map(|()| is_inside(&at(r"up\x.exe"), &design));
+        if up.is_err() {
+            eprintln!("not tried: Windows makes no symbolic link without the right to");
+        }
+        let found = found && up.unwrap_or(true);
         let outside = is_inside(&tools.join("x.exe"), &design);
         subst(&[drive.as_ref(), "/D".as_ref()]);
         assert!(found && is_linked && !outside);
