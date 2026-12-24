@@ -4,8 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use etchy_convert::{
-    all_stale_fills, board_folders, compare_designs, how_read, load_board, match_drills,
-    BoardOptions, ConvertError, NativeBoard, STALE_RESULT,
+    board_folders, compare_designs, fill_warnings, how_read, load_board, match_drills,
+    BoardOptions, ConvertError, NativeBoard, STALE_RESULT, UNCHECKED_RESULT,
 };
 use etchy_core::{Board, GerberFormat};
 use serde::Serialize;
@@ -25,10 +25,13 @@ pub(crate) struct Native {
     read_with: String,
     old: Side,
     new: Side,
-    /// Zones whose saved copper may not fit the board any more. Changes can be hidden
-    /// under it, whatever the result says. Omitted when empty.
+    /// Boards whose copper changes if their zones are filled again. Changes can be hidden
+    /// by that, whatever the result says. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    stale_fills: Vec<String>,
+    pub(crate) stale_fills: Vec<String>,
+    /// Boards for which that could not be checked, and why. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unchecked_fills: Vec<String>,
     /// For the report's list of warnings.
     #[serde(skip)]
     warnings: Vec<String>,
@@ -50,24 +53,31 @@ impl Native {
     pub(crate) fn add_to_html(&self, html: &str) -> String {
         let line = self.line();
         let line = line.replace('&', "&amp;").replace('<', "&lt;");
-        let stale = match self.stale_fills.is_empty() {
-            true => String::new(),
-            false => format!("<div class=\"warn\"><b>[!] {STALE_RESULT}</b></div>\n"),
-        };
+        let beside = self.beside();
+        let stale = beside.map(|said| format!("<div class=\"warn\"><b>[!] {said}</b></div>\n"));
+        let stale: String = stale.collect();
         let line = format!("</header>\n{stale}<p>{line}</p>\n");
         let html = html.replacen("</header>\n", &line, 1);
         self.not_clean(html)
     }
 
+    /// What has to be said beside the result, as a change can be missing in it.
+    fn beside(&self) -> impl Iterator<Item = &'static str> {
+        let stale = (!self.stale_fills.is_empty()).then_some(STALE_RESULT);
+        let unchecked = (!self.unchecked_fills.is_empty()).then_some(UNCHECKED_RESULT);
+        stale.into_iter().chain(unchecked)
+    }
+
     /// Puts what can hide a change before all other warnings.
     pub(crate) fn add_warnings(&self, warnings: &mut Vec<String>) {
-        let own = self.stale_fills.iter().chain(&self.warnings).cloned();
+        let own = self.stale_fills.iter().chain(&self.unchecked_fills);
+        let own = own.chain(&self.warnings).cloned();
         warnings.splice(0..0, own);
     }
 
     /// "No differences" is only half of the truth if there is something beside it.
     fn not_clean(&self, text: String) -> String {
-        if self.stale_fills.is_empty() {
+        if self.beside().next().is_none() {
             return text;
         }
         text.replace(
@@ -86,24 +96,21 @@ impl Native {
 
     /// The text of the summary, with what belongs beside its last line.
     pub(crate) fn add_to_summary(&self, summary: String) -> String {
-        let stale = match self.stale_fills.is_empty() {
-            true => String::new(),
-            false => format!("\nBUT {STALE_RESULT}"),
-        };
+        let stale: String = self.beside().map(|said| format!("\nBUT {said}")).collect();
         format!("{}{stale}\n{}", self.not_clean(summary), self.line())
     }
 
     /// The same for Markdown, where the result is at the top.
     pub(crate) fn add_to_markdown(&self, text: String) -> String {
         let mut text = self.not_clean(text);
-        if !self.stale_fills.is_empty() {
+        for said in self.beside() {
             // Under the result if that is all there is, or under the heading.
             let result = "**No differences in the plots.**\n";
             let at = text.find(result).map(|at| at + result.len());
             let at = at
                 .or_else(|| text.find("\n\n").map(|at| at + 1))
                 .unwrap_or(0);
-            let mut line = STALE_RESULT.to_string();
+            let mut line = said.to_string();
             line.replace_range(..1, "T");
             text.insert_str(at, &format!("\n⚠️ **{line}.**\n"));
         }
@@ -144,7 +151,8 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     let mut old = old.with_context(in_old)?;
     let mut new = new.with_context(in_new)?;
     match_drills(&mut old, &mut new);
-    let notes = compare_designs(&old.design, &new.design, &cancel);
+    let warnings = compare_designs(&old.design, &new.design);
+    let (stale_fills, unchecked_fills) = fill_warnings(&old.fill, &new.fill);
     let native = Native {
         read_with: old.read_with.clone(),
         old: Side {
@@ -153,8 +161,9 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
         new: Side {
             left_out: std::mem::take(&mut new.left_out),
         },
-        stale_fills: all_stale_fills(&old.stale_fills, &new.stale_fills, &notes.stale_fills),
-        warnings: notes.warnings,
+        stale_fills,
+        unchecked_fills,
+        warnings,
     };
     let read = |side: NativeBoard| -> Result<Loaded> {
         let (board, format, mut warnings) = board_from_files(side.files)?;

@@ -8,7 +8,7 @@ use std::{env, fs};
 
 use etchy_convert::{
     board_files, compare_designs, load_board, match_drills, BoardOptions, Cancel, ConvertError,
-    NativeBoard, Tool,
+    FillCheck, NativeBoard, Tool,
 };
 
 /// The fake tool. `ETCHY_FAKE_KICAD` names it when the tests run on another
@@ -189,13 +189,114 @@ fn a_board_is_plotted_and_checked() {
     ));
 }
 
+/// One area on In2.Cu from 0, 0 to 9 and `right`.
+fn area(right: f64) -> String {
+    let nm = (right * 1e6) as i64;
+    let area =
+        format!("G01*\nG36*\nX0Y0D02*\nX{nm}Y0D01*\nX{nm}Y-9000000D01*\nX0Y-9000000D01*\nX0Y0D01*\nG37*\nM02*");
+    gerber("Copper,L3,Inr", &[(7.0, 5.0), (8.5, 0.1)]).replace("M02*", &area)
+}
+
+impl Bench {
+    /// With a project, and plots of the same after a refill.
+    fn with_refill() -> Self {
+        let bench = Self::new();
+        bench.write("design/main.kicad_pro", "{}");
+        bench.write("plots/gerbers/board-In2_Cu.g2", &area(9.0));
+        fs::create_dir(bench.path("plots/refilled")).unwrap();
+        for (path, bytes) in bench.contents("plots/gerbers") {
+            let to = bench.path("plots/refilled").join(path.file_name().unwrap());
+            fs::write(to, bytes).unwrap();
+        }
+        bench
+    }
+}
+
 #[test]
-fn never_refills() {
+fn a_second_copy_is_refilled_and_the_plot_is_not() {
     let _one = one_at_a_time();
-    let bench = Bench::new();
-    bench.load().unwrap();
-    assert_eq!(bench.log().lines().count(), 2);
+    let bench = Bench::with_refill();
+    let plan = format!("{PLOT}\nsave-if-refill SAVED")
+        .replace("SAVED", bench.path("saved").to_str().unwrap());
+    let board = bench
+        .load_with("10.0.9", &plan, BoardOptions::default())
+        .unwrap();
+    assert_eq!(board.fill, FillCheck::Fits);
+    let log = bench.log();
+    assert_eq!(log.lines().count(), 3);
+    let refills: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("--check-zones"))
+        .collect();
+    assert_eq!(refills.len(), 1);
+    let start = "pcb export gerbers --check-zones --layers F.Cu,In1.Cu,In2.Cu,B.Cu --output ";
+    assert!(refills[0].starts_with(start), "{log}");
+    // Copper that KiCad did not refill can't be taken for a match: there is none.
+    let copy = fs::read_to_string(bench.path("saved/board.kicad_pcb")).unwrap();
+    let areas = |text: &str| text.matches("(filled_polygon").count();
+    assert_eq!((areas(BOARD), areas(&copy)), (1, 0));
+    assert!(copy.contains("(polygon (pts (xy 0 0) (xy 9 0) (xy 9 9)))"));
+    assert_eq!(
+        bench.contents("design").len(),
+        2,
+        "nothing beside the design"
+    );
+}
+
+#[test]
+fn a_fill_that_is_out_of_date_is_measured() {
+    let _one = one_at_a_time();
+    let bench = Bench::with_refill();
+    bench.write("plots/refilled/board-In2_Cu.g2", &area(8.0));
+    let FillCheck::Stale(what) = bench.load().unwrap().fill else {
+        panic!("not stale");
+    };
+    assert_eq!(what, "In2.Cu: refilling removes 9.0 mm² (KiCad 10.0.9)");
+    // Slivers are no more than what two versions of KiCad differ by.
+    bench.write("plots/refilled/board-In2_Cu.g2", &area(9.01));
+    assert_eq!(bench.load().unwrap().fill, FillCheck::Fits);
+}
+
+/// The boards are compared all the same, and no one can take it for a fill that fits.
+#[test]
+fn a_fill_that_could_not_be_checked_is_said() {
+    let _one = one_at_a_time();
+    let why = |bench: &Bench, version: &str, plan: &str| {
+        let board = bench
+            .load_with(version, plan, BoardOptions::default())
+            .unwrap();
+        assert_eq!(board.files.len(), 10);
+        match board.fill {
+            FillCheck::Unchecked(why) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    let bench = Bench::with_refill();
+    assert!(why(&bench, "9.0.9", PLOT).contains("KiCad 9.0.9 can't fill zones"));
     assert!(!bench.log().contains("--check-zones"));
+    let failed = why(&bench, "10.0.9", &format!("{PLOT}\nrefill-exit 3"));
+    assert!(failed.contains("could not plot"), "{failed}");
+    // No areas at all: the filler gave up, and KiCad does not say so.
+    let none = gerber("Copper,L3,Inr", &[(7.0, 5.0), (8.5, 0.1)]);
+    bench.write("plots/refilled/board-In2_Cu.g2", &none);
+    assert!(why(&bench, "10.0.9", PLOT).contains("did not fill the zones"));
+    bench.write(
+        "plots/refilled/board-In2_Cu.g2",
+        &area(9.0).replace("M02*", ""),
+    );
+    assert!(why(&bench, "10.0.9", PLOT).contains("stops in the middle"));
+    fs::remove_file(bench.path("plots/refilled/board-In2_Cu.g2")).unwrap();
+    assert!(why(&bench, "10.0.9", PLOT).contains("did not plot In2.Cu"));
+    fs::remove_file(bench.path("design/main.kicad_pro")).unwrap();
+    assert!(why(&bench, "10.0.9", PLOT).contains(".kicad_pro"));
+
+    // With no zones there is nothing to check.
+    let start = BOARD.find("(zone").unwrap();
+    bench.write("design/main.kicad_pcb", &format!("{})", &BOARD[..start]));
+    let board = bench
+        .load_with("9.0.9", PLOT, BoardOptions::default())
+        .unwrap();
+    assert_eq!(board.fill, FillCheck::Fits);
 }
 
 #[test]
@@ -471,42 +572,6 @@ fn back_drills_are_compared_once() {
     }
 }
 
-/// A track in the copper of another net, which nothing in the plots shows.
-#[test]
-fn stale_fills_are_found() {
-    let _one = one_at_a_time();
-    let bench = Bench::new();
-    let old = bench.load().unwrap();
-    assert_eq!(old.stale_fills, [""; 0]);
-    bench.edit(
-        "design/main.kicad_pcb",
-        "(zone (net 1)",
-        "(segment (start 5 1) (end 6 1) (width 0.2) (layer \"In2.Cu\") (net 2)) (zone (net 1)",
-    );
-    bench.edit(
-        "plots/gerbers/board-In2_Cu.g2",
-        "M02*",
-        "X5000000Y-1000000D03*\nM02*",
-    );
-    let new = bench.load().unwrap();
-    assert_eq!(new.stale_fills.len(), 1);
-    assert!(new.stale_fills[0].contains("GND on In2.Cu"));
-    // The zone changed and its copper did not.
-    bench.write("design/main.kicad_pcb", BOARD);
-    bench.edit(
-        "design/main.kicad_pcb",
-        "(xy 9 0) (xy 9 9)",
-        "(xy 9 0) (xy 9 12)",
-    );
-    let new = bench.load().unwrap();
-    let notes = compare_designs(&old.design, &new.design, &Cancel::default());
-    assert!(notes.stale_fills[0].contains("outline"), "{notes:?}");
-    assert_eq!(
-        compare_designs(&old.design, &old.design, &Cancel::default()).stale_fills,
-        [""; 0]
-    );
-}
-
 #[test]
 fn saved_plot_settings_are_listed() {
     let _one = one_at_a_time();
@@ -519,8 +584,8 @@ fn saved_plot_settings_are_listed() {
     );
     let new = bench.load().unwrap();
     assert!(new.warnings[0].contains("subtractmaskfromsilk yes"));
-    let notes = compare_designs(&old.design, &new.design, &Cancel::default());
-    assert!(notes.warnings[0].contains("subtractmaskfromsilk: old not set, new yes"));
+    let warnings = compare_designs(&old.design, &new.design);
+    assert!(warnings[0].contains("subtractmaskfromsilk: old not set, new yes"));
 }
 
 #[test]

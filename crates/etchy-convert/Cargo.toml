@@ -10,6 +10,8 @@ authors.workspace = true
 
 [dependencies]
 etchy-circuit = { path = "../etchy-circuit" }
+# Compares the copper of a board with that after a refill.
+etchy-core = { path = "../etchy-core" }
 etchy-kicad = { path = "../etchy-kicad" }
 # Stops KiCad with everything it started: a process group on Unix and a job
 # object on Windows, neither of which std can stop. MIT OR Apache-2.0.
@@ -21,13 +23,10 @@ process-wrap = { version = "11", default-features = false, features = [
     "kill-on-drop",
 ] }
 quick-xml = "0.41"
+rayon = "1"
 serde_json.workspace = true
 tempfile = "3"
 thiserror.workspace = true
-
-[dev-dependencies]
-# Compares the plots of real boards in the tests.
-etchy-core = { path = "../etchy-core" }
 
 [features]
 # Builds the stand-in for kicad-cli that the tests run. Never shipped.

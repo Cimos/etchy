@@ -221,27 +221,22 @@ What backs it:
   and templates that can be opened.
 - **Copper that is out of date is said, not hidden.** KiCad saves a board with whatever
   copper its zones had, and plots that. So a track moved into a zone and not filled again
-  makes no difference in the plots. etchy says that the fill may be out of date, first of
-  all warnings and beside the result in every output, when:
-  - copper of another net, a hole, the board's edge or a keepout is in a zone's copper, or
-    closer to it than the zone's clearance;
-  - a zone's copper is outside of its outline;
-  - a zone's net, outline, priority or fill settings changed, or the clearances in the design
-    rules or net classes did, and its copper is the same as before;
-  - the board's edge changed at a zone, or something that copper went around is gone, and the
-    copper is the same, or a pad of the zone's own net is new or changed and its copper is not.
-
-  The check has a limit on its work, so that a made-up board can't keep etchy busy for ever.
-  KiCad's largest demos need less than a fifth of it. If it is reached, the same places say
-  that the check was not done to its end.
-
-  The exit code does not change for this, as for any warning. On KiCad's demos it speaks up
-  for 2 of 18 boards, and filling those again in KiCad does change that copper. It was also
-  measured with 250 random edits of Mad_RP2040, each filled again by KiCad 10 to see what is
-  true: 193 of the 200 that made the copper out of date were reported. In the other 7 a track
-  or via was deleted, which is listed as a change itself, and up to 0.65 mm² of copper that
-  would grow into its place was not mentioned. There was no warning without a cause: in 5 more
-  a zone's clearance had changed, and filling it again gave the same copper.
+  makes no difference in the plots. etchy does not judge that itself: it gives KiCad 10 a
+  second copy with no copper in its zones, has it fill them, and compares the copper layers
+  with those of the saved board. If they differ, every output says so beside the result and
+  first of all warnings, for each side and layer: "B.Cu: refilling adds 84.0 mm² and removes
+  3.0 mm²". The exit code stays as it is, unless you give `--fail-on-stale-fill`, which exits 1.
+  - Differences up to 25 microns thick do not count. The same KiCad fills a board in exactly
+    the same way each time, on all of its demos. A board filled by KiCad 9 and again by 10
+    differs by slivers, of 20 microns at the most where nothing else had changed.
+  - On KiCad's own filler, `kicad-cli --check-zones` and pcbnew give the same copper. A test
+    changes everything that decides a fill, from text on copper and the gap of a pad to the
+    net class of a net, and each has to be found.
+  - Where it could not be checked, that is said in the same places, and `--fail-on-stale-fill`
+    exits 2: KiCad 9 can't fill zones from the command line, the clearances are missing when
+    the `.kicad_pro` file is not beside the board, and KiCad gets five minutes for it.
+  - Many boards are out of date. Of the 18 demos of KiCad 10 that etchy opens, it says so for
+    DEMOS, and KiCad does change them.
 
 As with schematics, both designs are read before any program is run, no program is run from
 their folders, and KiCad gets only a copy with etchy's own file names:
@@ -265,11 +260,8 @@ What is not compared:
 - **Copper that makes no difference.** The result is about the board that is made, not
   about objects. A track under a filled area of its own net can be moved or removed with
   nothing listed, because the copper is the same.
-- **Zones as drawn.** A zone's saved copper is compared. etchy never fills zones, and says
-  when the copper may be out of date, as above. It can't tell every case: rules that ask for
-  more than the zone's own clearance are not looked at, and neither are custom pads, and pads
-  and vias whose rings are left out where nothing connects. With clearances in the design
-  rules, only copper that touches is found.
+- **Zones as saved.** A zone's saved copper is compared, and not what KiCad would fill in now.
+  etchy says when the two differ, as above.
 - **The plot settings saved in the board.** Every board is plotted the same way. If a board
   has settings that would give the maker other files, such as silkscreen cut away at the
   mask, layers drawn on all others, or another origin, etchy lists them, and lists where the

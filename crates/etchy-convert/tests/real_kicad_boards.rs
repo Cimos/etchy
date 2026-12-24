@@ -11,8 +11,8 @@ use std::time::Duration;
 use std::{env, fs};
 
 use etchy_convert::{
-    all_stale_fills, compare_designs, find_kicad, load_board, match_drills, run, BoardOptions,
-    Cancel, FindOptions, NativeBoard, Tool,
+    compare_designs, find_kicad, load_board, match_drills, run, BoardOptions, Cancel, FillCheck,
+    FindOptions, NativeBoard, Tool,
 };
 use etchy_core::{board_from_bytes, compare_detailed, Board, BoardDiff, LayerStatus};
 
@@ -55,7 +55,7 @@ fn compare(old: &NativeBoard, new: &NativeBoard) -> BoardDiff {
         sources: vec![],
         folders: vec![],
         left_out: vec![],
-        stale_fills: vec![],
+        fill: b.fill.clone(),
         warnings: vec![],
         design: b.design.clone(),
     };
@@ -140,12 +140,12 @@ fn mad_rp2040_boards() {
         load(&mad("new"), &tool).unwrap(),
     );
     assert_eq!((&old.warnings, &new.warnings), (&vec![], &vec![]));
-    // Its rings on the inner layers do touch the filled areas, also in the Gerbers of
-    // that release: KiCad drew them later than it filled the zones.
-    assert_eq!(old.stale_fills.len(), 3, "{:?}", old.stale_fills);
-    assert_eq!(new.stale_fills, [""; 0]);
-    let notes = compare_designs(&old.design, &new.design, &Cancel::default());
-    assert_eq!(notes.stale_fills, [""; 0]);
+    // They have no project beside them, so KiCad could not fill their zones as they were.
+    assert!(
+        matches!(old.fill, FillCheck::Unchecked(_)),
+        "{:?}",
+        old.fill
+    );
     let diff = compare(&old, &new);
     assert_eq!(diff.report.layers.len(), 13);
     assert_eq!(changed(&diff).len(), 10, "{:?}", changed(&diff));
@@ -444,132 +444,214 @@ fn a_track_under_a_fill_makes_no_difference() {
     );
 }
 
-/// Changes that the plots can't show, because no one filled the zones again.
-#[test]
-fn stale_fills_are_said_where_the_plots_are_silent() {
-    let Some(tool) = kicad() else { return };
-    let text = fs::read_to_string(mad("new")).unwrap();
-    let before = load(&mad("new"), &tool).unwrap();
-    let copper = [
-        "top-copper",
-        "inner-copper1",
-        "inner-copper2",
-        "bottom-copper",
-    ];
-    let added = |item: &str| {
-        let end = text.trim_end().len() - 1;
-        format!("{}{item}\n)\n", &text[..end])
-    };
-    // Middle of the ground plane on In2.Cu.
-    let track = |net: u32| {
-        format!(
-            "\t(segment (start 196.5 107) (end 197.5 107) (width 0.2) (layer \"In2.Cu\") (net {net}) \
-             (uuid \"00000000-0000-4000-8000-000000000001\"))"
-        )
-    };
-    let gnd: u32 = {
-        let line = text
-            .lines()
-            .find(|l| l.ends_with(" \"GND\")") && l.contains("(net "));
-        line.unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
-    let zone = item(&text, "\t(zone", "(uuid \"827ce465-");
-    let edits = [
-        ("another net", added(&track(gnd + 1)), "a track of"),
-        ("its own net", added(&track(gnd)), ""),
-        (
-            "clearance",
-            once(
-                &text,
-                zone,
-                &once(zone, "(clearance 0.1524)", "(clearance 0.16)"),
-            ),
-            "clearance",
-        ),
-        (
-            "priority",
-            once(
-                &text,
-                zone,
-                &once(zone, "\t\t(hatch", "\t\t(priority 7)\n\t\t(hatch"),
-            ),
-            "priority",
-        ),
-        (
-            "outline",
-            once(&text, zone, &moved_in(zone, "(polygon", "xy", -1.0)),
-            "outline",
-        ),
-    ];
-    for (what, edited, part) in edits {
-        assert_ne!(edited, text, "{what}");
-        let new = load_text(&edited, &tool).unwrap();
-        let changed = changed(&compare(&before, &new));
-        assert!(
-            !changed.iter().any(|c| copper.contains(&c.as_str())),
-            "{what}: {changed:?}"
+/// A board whose outline is one shape, with a plane on each side that this KiCad has filled,
+/// and the project that goes with it.
+struct Filled {
+    text: String,
+    project: String,
+}
+
+impl Filled {
+    fn new(tool: &Tool) -> Self {
+        let pads = |x: u32, net: &str| {
+            format!(
+                r#"(footprint "a:b" (layer "F.Cu") (at {x} 10) (property "Reference" "R{x}" (at 0 0) (layer "F.Fab"))
+                (pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu" "*.Mask") (net "GND"))
+                (pad "2" smd rect (at 5 0) (size 2 2) (layers "F.Cu") (net "{net}")))"#
+            )
+        };
+        let zone = |layer: &str| {
+            format!(
+                r#"(zone (net "GND") (layer "{layer}") (hatch edge 0.5) (connect_pads (clearance 0.3))
+                (min_thickness 0.25) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.4))
+                (polygon (pts (xy 1 1) (xy 49 1) (xy 49 29) (xy 1 29))))"#
+            )
+        };
+        let text = format!(
+            r#"(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
+            (general (thickness 1.6)) (paper "A4")
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user)
+            (25 "Edge.Cuts" user) (35 "F.Fab" user)) (setup (pad_to_mask_clearance 0))
+            (gr_rect (start 0 0) (end 50 30) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+            {} {}
+            (segment (start 10 20) (end 20 20) (width 0.3) (layer "F.Cu") (net "SDA"))
+            (via (at 40 20) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "SDA"))
+            {} {})"#,
+            pads(10, "SDA"),
+            pads(30, "SCL"),
+            zone("F.Cu"),
+            zone("B.Cu")
         );
-        let notes = compare_designs(&before.design, &new.design, &Cancel::default());
-        let said = all_stale_fills(&before.stale_fills, &new.stale_fills, &notes.stale_fills);
-        let said = said.join("\n");
-        assert_eq!(said.is_empty(), part.is_empty(), "{what}: {said}");
-        assert!(said.contains(part), "{what}: {said}");
+        let project = r#"{ "meta": { "version": 3 }, "board": { "design_settings": { "rules": {
+            "min_copper_edge_clearance": 0.5 } } }, "net_settings": { "meta": { "version": 4 },
+            "classes": [ { "name": "Default", "clearance": 0.2, "track_width": 0.2, "priority": 2147483647 },
+            { "name": "Wide", "clearance": 1.0, "track_width": 0.2, "priority": 0 } ],
+            "netclass_patterns": [ { "netclass": "Default", "pattern": "NOTHING" } ] } }"#;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("x.kicad_pcb");
+        fs::write(&path, text).unwrap();
+        fs::write(path.with_extension("kicad_pro"), project).unwrap();
+        let out = folder.path().join("drc.txt");
+        let args = ["pcb", "drc", "--refill-zones", "--save-board", "--output"].map(OsStr::new);
+        let args = [&args[..], &[out.as_os_str(), path.as_os_str()]].concat();
+        let limit = Duration::from_secs(120);
+        assert!(run(tool, &args, limit, &Cancel::default()).unwrap().ok);
+        let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+        assert!(text.contains("(filled_polygon"));
+        Self {
+            text,
+            project: project.into(),
+        }
+    }
+
+    fn check(&self, text: &str, project: &str, tool: &Tool) -> FillCheck {
+        let (_folder, path) = folder_with(text);
+        fs::write(path.with_extension("kicad_pro"), project).unwrap();
+        load(&path, tool).unwrap().fill
+    }
+
+    fn with(&self, item: &str) -> String {
+        let end = self.text.trim_end().len() - 1;
+        format!("{}{item}\n)\n", &self.text[..end])
     }
 }
 
-/// The same with a board that KiCad 10 has saved. It writes other things than the version
-/// that made the board: nets by name, and no ids for teardrops.
+/// Everything that decides how KiCad fills a zone, changed without filling it again.
 #[test]
-fn stale_fills_are_found_in_a_board_saved_again() {
+fn a_fill_that_is_out_of_date_is_always_found() {
     let Some(tool) = kicad().filter(is_ten) else {
         return;
     };
-    let (_folder, path) = folder_with(&fs::read_to_string(mad("new")).unwrap());
-    let args = ["pcb", "upgrade", "--force"].map(OsStr::new);
-    let args = [&args[..], &[path.as_os_str()]].concat();
-    let limit = Duration::from_secs(120);
-    assert!(run(&tool, &args, limit, &Cancel::default()).unwrap().ok);
-    // On Windows KiCad ends lines in another way.
-    let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
-    let before = load(&path, &tool).unwrap();
-    assert_eq!(before.stale_fills, [""; 0]);
-
-    let zone = item(&text, "\t(zone", "(uuid \"827ce465-");
-    let track = item(&text, "\t(segment", "(end 173.8141 56.7566)");
-    let edge = item(&text, "\t(gr_arc", "(layer \"Edge.Cuts\")");
-    let edits = [
-        (
-            once(
-                &text,
-                zone,
-                &once(zone, "(clearance 0.1524)", "(clearance 0.16)"),
-            ),
-            "its clearance or pad connections changed",
+    let b = Filled::new(&tool);
+    assert_eq!(b.check(&b.text, &b.project, &tool), FillCheck::Fits);
+    let font = "(effects (font (size 1.5 1.5) (thickness 0.3)))";
+    let stroke = "(stroke (width 0.3) (type solid))";
+    let added = [
+        r#"(segment (start 20 25) (end 30 25) (width 0.3) (layer "F.Cu") (net "SCL"))"#.to_string(),
+        r#"(arc (start 20 25) (mid 25 27) (end 30 25) (width 0.3) (layer "F.Cu") (net "SCL"))"#.into(),
+        r#"(via (at 25 25) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "SCL"))"#.into(),
+        format!(r#"(gr_text "TEXT" (at 25 25) (layer "F.Cu") {font})"#),
+        format!(r#"(gr_text_box "BOX" (start 20 23) (end 30 27) (layer "F.Cu") {font} (border yes) {stroke})"#),
+        format!(r#"(gr_curve (pts (xy 20 25) (xy 23 22) (xy 27 28) (xy 30 25)) {stroke} (layer "F.Cu"))"#),
+        format!(r#"(gr_circle (center 25 25) (end 27 25) {stroke} (fill no) (layer "F.Cu"))"#),
+        format!(r#"(gr_arc (start 20 25) (mid 25 27) (end 30 25) {stroke} (layer "F.Cu"))"#),
+        format!(r#"(gr_poly (pts (xy 20 25) (xy 25 27) (xy 30 25)) {stroke} (fill yes) (layer "F.Cu"))"#),
+        format!(r#"(gr_rect (start 20 24) (end 30 26) {stroke} (fill no) (layer "Edge.Cuts"))"#),
+        format!(
+            r#"(dimension (type orthogonal) (layer "F.Cu") (pts (xy 20 24) (xy 30 24)) (height 2) (orientation 0)
+            (format (prefix "") (suffix "") (units 3) (units_format 0) (precision 4))
+            (style (thickness 0.2) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward)
+            (extension_height 0.58642) (extension_offset 0.5) (keep_text_aligned yes))
+            (gr_text "10" (at 25 25) (layer "F.Cu") {font}))"#
         ),
-        (once(&text, track, ""), "still goes around it"),
-        (
-            once(&text, edge, &moved(edge, "start", 0.5)),
-            "the board's edge changed",
+        format!(
+            r#"(table (column_count 1) (layer "F.Cu") (border (external yes) (header no) {stroke})
+            (separators (rows no) (cols no) {stroke}) (column_widths 8) (row_heights 4)
+            (cells (table_cell "T" (start 20 23) (end 28 27) (margins 1 1 1 1) (span 1 1) (layer "F.Cu") {font})))"#
         ),
+        r#"(zone (net 0) (net_name "") (layer "F.Cu") (hatch edge 0.5) (connect_pads (clearance 0))
+            (min_thickness 0.25) (keepout (tracks allowed) (vias allowed) (pads allowed)
+            (copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))
+            (polygon (pts (xy 20 23) (xy 28 23) (xy 28 27) (xy 20 27))))"#
+            .into(),
     ];
-    for (edited, part) in edits {
-        assert_ne!(edited, text);
-        let new = load_text(&edited, &tool).unwrap();
-        let notes = compare_designs(&before.design, &new.design, &Cancel::default());
-        let said = notes.stale_fills.join("\n");
-        assert!(said.contains(part), "{part}: {said}");
+    let mut cases: Vec<(String, String, String)> = Vec::new();
+    for item in added {
+        cases.push((item[..30].into(), b.with(&item), b.project.clone()));
     }
+    // In the first pad or footprint of its kind, and in the zone.
+    let pad = "(pad \"1\" thru_hole";
+    let after = |start: &str, more: &str| -> String {
+        let at = b.text.find(start).unwrap();
+        let line = at + b.text[at..].find('\n').unwrap();
+        format!("{}\n{more}{}", &b.text[..line], &b.text[line..])
+    };
+    let other_pad = "(pad \"2\" smd";
+    for (what, text) in [
+        ("pad clearance", after(other_pad, "(clearance 1.5)")),
+        ("pad thermal gap", after(pad, "(thermal_gap 1)")),
+        ("pad thermal bridge", after(pad, "(thermal_bridge_width 1)")),
+        ("pad zone_connect", after(pad, "(zone_connect 2)")),
+        ("no connection", after(pad, "(zone_connect 0)")),
+        (
+            "footprint clearance",
+            after("(layer \"F.Cu\")\n\t\t(uuid", "(clearance 1.5)"),
+        ),
+        (
+            "footprint zone_connect",
+            after("(layer \"F.Cu\")\n\t\t(uuid", "(zone_connect 2)"),
+        ),
+        (
+            "zone clearance",
+            once(&b.text, "(clearance 0.3)", "(clearance 0.6)"),
+        ),
+        (
+            "zone thermal gap",
+            once(&b.text, "(thermal_gap 0.3)", "(thermal_gap 0.8)"),
+        ),
+        ("zone outline", once(&b.text, "(xy 49 1)", "(xy 45 1)")),
+        (
+            "zone net",
+            once(
+                &b.text,
+                "\t(zone\n\t\t(net \"GND\")",
+                "\t(zone\n\t\t(net \"SDA\")",
+            ),
+        ),
+        (
+            "a track gone",
+            once(&b.text, item(&b.text, "\t(segment", "SDA"), ""),
+        ),
+        ("the edge", once(&b.text, "(end 50 30)", "(end 46 30)")),
+    ] {
+        assert_ne!(text, b.text, "{what}");
+        cases.push((what.into(), text, b.project.clone()));
+    }
+    for (what, from, to) in [
+        (
+            "a net in another class",
+            "\"netclass\": \"Default\", \"pattern\": \"NOTHING\"",
+            "\"netclass\": \"Wide\", \"pattern\": \"SDA\"",
+        ),
+        (
+            "the class changed",
+            "\"clearance\": 0.2",
+            "\"clearance\": 0.9",
+        ),
+        (
+            "the edge's clearance",
+            "clearance\": 0.5",
+            "clearance\": 2.5",
+        ),
+    ] {
+        cases.push((what.into(), b.text.clone(), once(&b.project, from, to)));
+    }
+    let mut wrong = Vec::new();
+    for (what, text, project) in &cases {
+        let check = b.check(text, project, &tool);
+        eprintln!("{what}: {check:?}");
+        if !matches!(check, FillCheck::Stale(_)) {
+            wrong.push(format!("{what}: {check:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Copper of its own net in the middle of a plane changes nothing.
+    let own = r#"(segment (start 20 25) (end 30 25) (width 0.3) (layer "F.Cu") (net "GND"))"#;
+    assert_eq!(b.check(&b.with(own), &b.project, &tool), FillCheck::Fits);
 }
 
-/// `moved` for the first `(name x y)` after `start`.
-fn moved_in(item: &str, start: &str, name: &str, by: f64) -> String {
-    let at = item.find(start).unwrap();
-    format!("{}{}", &item[..at], moved(&item[at..], name, by))
+/// KiCad 9 has no way to fill zones from the command line.
+#[test]
+fn kicad_9_does_not_check_fills_and_says_so() {
+    let Some(tool) = kicad().filter(|t| !is_ten(t)) else {
+        return;
+    };
+    let (_folder, path) = folder_with(&fs::read_to_string(mad("new")).unwrap());
+    fs::write(path.with_extension("kicad_pro"), "{}").unwrap();
+    match load(&path, &tool).unwrap().fill {
+        FillCheck::Unchecked(why) => assert!(why.contains("KiCad 10 can"), "{why}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Vias drilled again from one side, which KiCad 10 writes to two files each.
@@ -638,8 +720,8 @@ fn switched_off_layers_and_saved_plot_settings() {
         "{:?}",
         new.warnings
     );
-    let notes = compare_designs(&before.design, &new.design, &Cancel::default());
-    assert!(notes.warnings[0].contains("subtractmaskfromsilk"));
+    let warnings = compare_designs(&before.design, &new.design);
+    assert!(warnings[0].contains("subtractmaskfromsilk"));
     let out = tempfile::tempdir().unwrap();
     let args = ["gerbers", "--layers", "B.SilkS", "--board-plot-params"];
     assert!(raw(&tool, &path, out.path(), &args));
@@ -1213,7 +1295,7 @@ fn read_all(folder: &Path, tool: &Tool) -> (usize, Vec<String>) {
             board.files.len(),
             start.elapsed(),
             board.left_out,
-            board.stale_fills,
+            board.fill,
             board.warnings
         );
         if let Err(e) = same_as_the_design(&path, tool, &board) {

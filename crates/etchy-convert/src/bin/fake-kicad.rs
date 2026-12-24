@@ -10,7 +10,8 @@
 //! - `print TEXT`, `complain TEXT`: written to output and to error output
 //! - `flood N`: writes N bytes to both
 //! - `start PROGRAM`: runs another program and waits for it, as a script would
-//! - `sleep SECONDS`, `exit CODE`
+//! - `sleep SECONDS`, `exit CODE`, and `refill-exit CODE` if zones are to be filled
+//! - `save-if-refill FOLDER`: copies the folder of the input to FOLDER if they are
 //! - `copy FILE`: writes FILE's content to the path after `--output`
 //! - `copy-named`: the same, for the file that `test_netlist` in the project names
 //! - `copy-filled FILE`: the same as `copy`, with the input's path in place of
@@ -18,8 +19,8 @@
 //!   copied sheets start with, before their number. `complain` fills these in too
 //! - `record FILE`: writes the arguments and the current folder to FILE
 //! - `litter FILE`: writes FILE beside the input, as KiCad does
-//! - `plots FOLDER`: copies the files in FOLDER/gerbers or FOLDER/drill to the folder
-//!   after `--output`, depending on what is asked for
+//! - `plots FOLDER`: copies the files in FOLDER/gerbers, FOLDER/refilled or FOLDER/drill
+//!   to the folder after `--output`, depending on what is asked for
 //! - `plots-if WORD FOLDER`: the same, if the input has WORD in it
 //! - `sparse FILE MIB`: writes an empty file of that size to the folder after `--output`
 //! - `print-filled TEXT`, `complain-filled TEXT`: with the folder after `--output` in
@@ -70,7 +71,15 @@ fn main() {
                 let status = process::Command::new(value).arg("run").status();
                 status.expect("start the program");
             }
-            "exit" => process::exit(value.parse().expect("a code")),
+            "refill-exit" if !args.iter().any(|a| a == "--check-zones") => {}
+            "save-if-refill" => {
+                let input = Path::new(args.last().expect("an input"));
+                if args.iter().any(|a| a == "--check-zones") {
+                    let from = input.parent().expect("a folder");
+                    save(from, Path::new(value), &mut String::new());
+                }
+            }
+            "exit" | "refill-exit" => process::exit(value.parse().expect("a code")),
             "copy" | "copy-named" => {
                 let at = args.iter().position(|a| a == "--output");
                 let to = &args[at.expect("--output is given") + 1];
@@ -114,10 +123,11 @@ fn main() {
                     _ => value.split_once(' ').expect("a word and a folder"),
                 };
                 if input.contains(word) {
-                    let kind = if args.iter().any(|a| a == "gerbers") {
-                        "gerbers"
-                    } else {
-                        "drill"
+                    let has = |word: &str| args.iter().any(|a| a == word);
+                    let kind = match (has("gerbers"), has("--check-zones")) {
+                        (true, true) => "refilled",
+                        (true, false) => "gerbers",
+                        _ => "drill",
                     };
                     let folder = Path::new(folder).join(kind);
                     for entry in fs::read_dir(folder).expect("the plots") {

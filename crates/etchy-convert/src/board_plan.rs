@@ -136,6 +136,9 @@ const MAX_UNFILLED: usize = 10_000;
 
 pub(crate) type Point = (i64, i64);
 
+/// The name in [`Drawn`] for the copper of a zone.
+pub(crate) const FILLED_AREA: &str = "filled area";
+
 fn bad<T>(what: impl Into<String>) -> Result<T, ConvertError> {
     Err(ConvertError::Design(what.into()))
 }
@@ -266,14 +269,14 @@ const ABOVE: [&str; 3] = ["F.SilkS", "F.Paste", "F.Mask"];
 const BELOW: [&str; 4] = ["B.Mask", "B.Paste", "B.SilkS", "Edge.Cuts"];
 
 /// The layers of a board, by KiCad's own names.
-pub(crate) struct Layers {
+struct Layers {
     copper: Vec<String>,
     /// All that the board has, the copper first.
     all: Vec<String>,
 }
 
 impl Layers {
-    pub fn read(root: &Node) -> Result<Self, ConvertError> {
+    fn read(root: &Node) -> Result<Self, ConvertError> {
         let mut tables = lists(root, "layers");
         let (Some(table), None) = (tables.next(), tables.next()) else {
             return bad("does not have one table of layers");
@@ -341,7 +344,7 @@ impl Layers {
         [some(&ABOVE), self.copper.clone(), some(&BELOW)].concat()
     }
 
-    pub fn find(&self, name: &str) -> Option<LayerSet> {
+    fn find(&self, name: &str) -> Option<LayerSet> {
         let at = self.all.iter().position(|n| n == name)?;
         Some(LayerSet::one(at))
     }
@@ -359,26 +362,15 @@ impl Layers {
         layers.fold(LayerSet::default(), LayerSet::with)
     }
 
-    pub fn names(&self, layers: LayerSet) -> Vec<String> {
+    fn names(&self, layers: LayerSet) -> Vec<String> {
         let all = self.all.iter().enumerate();
         all.filter(|(at, _)| layers.has(*at))
             .map(|(_, name)| name.clone())
             .collect()
     }
 
-    pub fn all_copper(&self) -> LayerSet {
+    fn all_copper(&self) -> LayerSet {
         self.copper(0, self.copper.len() - 1)
-    }
-
-    /// The copper from the first to the last of these.
-    pub fn between(&self, layers: LayerSet) -> LayerSet {
-        let on = |at: &usize| layers.has(*at);
-        let first = (0..self.copper.len()).find(on);
-        let last = (0..self.copper.len()).rev().find(on);
-        match (first, last) {
-            (Some(first), Some(last)) => self.copper(first, last),
-            _ => LayerSet::default(),
-        }
     }
 
     /// The layers that a name in the file stands for: itself, or several for `*.Cu`.
@@ -394,12 +386,6 @@ impl Layers {
             }
             _ => self.find(name),
         }
-    }
-
-    /// Every layer named for an item, leaving out those that the board does not have.
-    pub fn set_of(&self, node: &Node) -> LayerSet {
-        let sets = names_of(node).filter_map(|name| self.named(name));
-        sets.fold(LayerSet::default(), LayerSet::with)
     }
 }
 
@@ -839,7 +825,7 @@ impl Reader<'_> {
             let points = points.filter(|p| head(p) == Some("xy")).take(20);
             let points = points.map(point).collect::<Result<Vec<_>, _>>()?;
             if !points.is_empty() {
-                self.expect(on, area, "filled area", points)?;
+                self.expect(on, area, FILLED_AREA, points)?;
                 filled = filled.with(on);
             }
         }

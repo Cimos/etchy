@@ -20,9 +20,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   KiCad plots both, and etchy checks that every track, via, pad, filled area and
   hole of the file is in the plots. All outputs, gates and waivers work. JSON gets a
   `native` object with the KiCad version and the layers left out. A copper area that
-  was never filled is an error, unless `--allow-unfilled-zones` is given. Where a saved
-  fill no longer fits the board, every output says beside the result that the copper may
-  be out of date, since a change can be hidden under it.
+  was never filled is an error, unless `--allow-unfilled-zones` is given. With
+  KiCad 10 etchy also says when filling the zones again would change the copper, on which
+  layers and by how much, since a change can be hidden under an old fill.
+  `--fail-on-stale-fill` makes that exit 1.
 - The desktop viewer shows the same schematic comparison as a list with search,
   folding, and a net's pins on both sides. It reloads when any sheet changes.
   Settings has a field for the `kicad-cli` to use.

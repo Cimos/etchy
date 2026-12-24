@@ -129,8 +129,9 @@ etchy old/main.kicad_pcb new/main.kicad_pcb
 KiCad plots the outline, all copper, mask, paste, silkscreen and the drills. etchy
 then checks that every track, via, pad, filled area and hole of the file is there, and
 stops if one is missing. Copper areas are used as saved: one that was never filled is
-an error, unless you give `--allow-unfilled-zones`. If a fill no longer fits the board,
-the result says that the copper may be out of date. Drawing layers are left out, and the
+an error, unless you give `--allow-unfilled-zones`. KiCad 10 also fills the zones of a copy
+again, and if that changes the copper, the result says that the fill is out of date, on which
+layers and by how much. `--fail-on-stale-fill` makes that exit 1. Drawing layers are left out, and the
 report names them. A board can't be compared with a folder of Gerbers.
 
 ## Install

@@ -250,71 +250,85 @@ fn unfilled_zone_exits_2_and_names_the_option() {
 fn a_stale_fill_is_said_beside_the_result() {
     let _one = one_at_a_time();
     let b = Bench::new();
-    let zone = r#"(zone (net "GND") (layer "B.Cu") (connect_pads (clearance 0.2)) (fill yes)
+    let zone = r#"(zone (net "GND") (layer "B.Cu") (fill yes)
         (polygon (pts (xy 20 0) (xy 29 0) (xy 29 9) (xy 20 9)))
         (filled_polygon (layer "B.Cu") (pts (xy 20 0) (xy 29 0) (xy 29 9) (xy 20 9))))"#;
-    let old = b.read(PAIR[0]);
-    let old = old.replacen("(segment", &format!("{zone} (segment"), 1);
-    b.write(PAIR[0], &old);
-    let track = r#"(segment (start 23 3) (end 25 3) (width 0.2) (layer "B.Cu") (net "SDA"))"#;
-    b.write(
-        "moved/main.kicad_pcb",
-        &old.replacen("(segment", &format!("{track} (segment"), 1),
-    );
-    let plot = gerber("Copper,L2,Bot", &[(20, 0), (29, 9), (23, 3), (25, 3)]);
-    b.write("plots-old/gerbers/board-B_Cu.gbl", &plot);
-    let args = |more: &[&'static str]| [&[PAIR[0], "moved/main.kicad_pcb"][..], more].concat();
-
-    let clean = b.etchy(&[PAIR[0], PAIR[0]]);
+    let plot = |right: i64| {
+        let points = [(20, 0), (right, 0), (right, -9), (20, -9), (20, 0)];
+        let points = points
+            .iter()
+            .enumerate()
+            .map(|(n, (x, y))| format!("X{x}000000Y{y}000000D0{}*\n", if n == 0 { 2 } else { 1 }));
+        let area = format!("G01*\nG36*\n{}G37*\nM02*", points.collect::<String>());
+        gerber("Copper,L2,Bot", &[(29, 9)]).replace("M02*", &area)
+    };
+    for side in ["old", "new"] {
+        let board = format!("{side}/main.kicad_pcb");
+        let text = b.read(&board);
+        b.write(
+            &board,
+            &text.replacen("(segment", &format!("{zone} (segment"), 1),
+        );
+        b.write(&format!("{side}/main.kicad_pro"), "{}");
+        for (folder, right) in [("gerbers", 29), ("refilled", 29)] {
+            let track = b.read(&format!("plots-{side}/gerbers/board-F_Cu.gtl"));
+            b.write(&format!("plots-{side}/{folder}/board-F_Cu.gtl"), &track);
+            b.write(
+                &format!("plots-{side}/{folder}/board-B_Cu.gbl"),
+                &plot(right),
+            );
+        }
+    }
+    let clean = b.etchy(&[PAIR[0], PAIR[0], "--fail-on-stale-fill"]);
+    assert_eq!(clean.code, 0, "{clean:?}");
     assert!(
         clean.stdout.contains("result: no differences\n"),
         "{clean:?}"
     );
-    assert!(!clean.stdout.contains("out of date"), "{clean:?}");
+    assert!(!clean.stdout.contains("copper fill"), "{clean:?}");
 
-    let ran = b.etchy(&args(&["--html", "stale.html"]));
+    b.write("plots-old/refilled/board-B_Cu.gbl", &plot(27));
+    let same = |more: &[&'static str]| b.etchy(&[&[PAIR[0], PAIR[0]][..], more].concat());
+    let ran = same(&["--html", "stale.html"]);
     assert_eq!(ran.code, 0, "{ran:?}");
-    let beside = "result: no differences in the plots\nBUT the copper fill may be out of date";
+    let beside = "result: no differences in the plots\nBUT the copper fill is out of date";
     assert!(ran.stdout.contains(beside), "{ran:?}");
     assert!(
         ran.stdout.contains("refill all zones in KiCad (B)"),
         "{ran:?}"
     );
-    let first = "warnings:\n  - in the new board, the copper fill of the zone GND on B.Cu";
+    let first = "warnings:\n  - in both boards, the copper fill is out of date: \
+                 B.Cu: refilling removes 18.0 mm² (KiCad 10.0.9)\n";
     assert!(ran.stderr.contains(first), "{ran:?}");
-    assert!(
-        ran.stderr.contains("a track of SDA at 23.00, 3.00 mm"),
-        "{ran:?}"
-    );
 
     let html = b.read("stale.html");
     let body = &html[html.find("</header>").unwrap()..];
     assert!(
-        body[..200].contains("the copper fill may be out of date"),
+        body[..200].contains("the copper fill is out of date"),
         "{body}"
     );
     assert!(!html.contains("are identical"), "{html}");
 
-    let ran = b.etchy(&args(&["--format", "md"]));
+    let ran = same(&["--format", "md"]);
     assert!(!ran.stdout.contains("No differences found"), "{ran:?}");
-    let beside = "**No differences in the plots.**\n\n⚠️ **The copper fill may be out of date";
+    let beside = "**No differences in the plots.**\n\n⚠️ **The copper fill is out of date";
     assert!(ran.stdout.contains(beside), "{ran:?}");
 
-    let ran = b.etchy(&args(&["--format", "json"]));
-    assert_eq!(ran.code, 0, "{ran:?}");
+    // For CI that wants to stop on it.
+    let ran = same(&["--fail-on-stale-fill"]);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    let result =
+        "no differences in the plots, but the copper fill is out of date — gate FAIL, exit 1";
+    assert!(ran.stdout.contains(result), "{ran:?}");
+    let ran = same(&["--format", "json", "--fail-on-stale-fill"]);
+    assert_eq!(ran.code, 1, "{ran:?}");
     let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
     assert_eq!(json["any_changes"], false);
-    let said = json["native"]["stale_fills"][0].as_str().unwrap();
-    assert!(said.contains("the zone GND on B.Cu"));
-    assert_eq!(json["warnings"][0], said);
+    assert_eq!(json["gate"]["stale_fill"], true);
+    assert_eq!(json["gate"]["passed"], false);
+    assert_eq!(json["warnings"][0], json["native"]["stale_fills"][0]);
 
-    // With other changes, beside those.
-    b.write(
-        PAIR[1],
-        &b.read(PAIR[1])
-            .replacen("(segment", &format!("{zone} {track} (segment"), 1),
-    );
-    b.write("plots-new/gerbers/board-B_Cu.gbl", &plot);
+    // One side only, with other changes.
     let ran = b.pair(&[]);
     assert_eq!(ran.code, 1, "{ran:?}");
     assert!(
@@ -322,11 +336,31 @@ fn a_stale_fill_is_said_beside_the_result() {
             .contains("differences found\nBUT the copper fill"),
         "{ran:?}"
     );
+    assert!(ran
+        .stderr
+        .contains("- in the old board, the copper fill is out of date"));
+    assert!(!ran.stderr.contains("in the new board"), "{ran:?}");
     let ran = b.pair(&["--format", "md"]);
     assert!(
-        ran.stdout[..300].contains("The copper fill may be out of date"),
+        ran.stdout[..300].contains("The copper fill is out of date"),
         "{ran:?}"
     );
+
+    // What can't be checked is not taken for a fill that fits.
+    fs::remove_file(b.path("old/main.kicad_pro")).unwrap();
+    let ran = same(&[]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let beside = "result: no differences in the plots\nBUT the copper fill was not checked";
+    assert!(ran.stdout.contains(beside), "{ran:?}");
+    let ran = same(&["--fail-on-stale-fill"]);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(ran.stderr.contains(".kicad_pro"), "{ran:?}");
+    let ran = b.etchy(&[
+        "plots-old/gerbers",
+        "plots-new/gerbers",
+        "--fail-on-stale-fill",
+    ]);
+    assert_eq!(ran.code, 2, "{ran:?}");
 }
 
 /// Names from a design can't write what they want on the terminal.

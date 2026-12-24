@@ -131,6 +131,11 @@ struct Cli {
     #[arg(long, requires = "waivers")]
     fail_on_stale_waivers: bool,
 
+    /// KiCad boards only: fail (exit 1) when the saved copper of a zone is out of date, so
+    /// that filling it again would change the board. Exits 2 when that can't be checked.
+    #[arg(long)]
+    fail_on_stale_fill: bool,
+
     /// KiCad boards only: compare although a zone has no saved copper. KiCad leaves
     /// such a zone out of the plot, so etchy stops without this. The zones are named
     /// in a warning.
@@ -392,6 +397,7 @@ impl Gate {
             stale_only: self.stale_fails(waived)
                 && !self.over(report, waived)
                 && self.drill_count_layers(report).is_empty(),
+            stale_fill: false,
             differs: report.any_changes(),
             scope: self.scope(),
             changed_area_mm2: area,
@@ -434,6 +440,9 @@ struct GateVerdict {
     /// unwaived change alone is within the gate and no hole counts changed.
     #[serde(skip)]
     stale_only: bool,
+    /// With `--fail-on-stale-fill`: a copper fill is out of date, which fails the gate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale_fill: bool,
     /// Whether anything changed at all (geometry or drill counts), regardless
     /// of the gate.
     #[serde(skip)]
@@ -504,7 +513,14 @@ impl GateVerdict {
     /// geometry differs: say so plainly rather than a bare "differences found"
     /// next to an exit 0. Never hides that geometry differs.
     fn summary_result_line(&self) -> String {
-        if self.stale_only {
+        if self.stale_fill {
+            let found = if self.differs {
+                "differences found"
+            } else {
+                "no differences"
+            };
+            format!("result: {found}, but the copper fill is out of date — gate FAIL, exit 1 (--fail-on-stale-fill)")
+        } else if self.stale_only {
             // Nothing over the gate, but a stale waiver fails the run.
             let stale = self.waivers.as_ref().map_or(0, |w| w.stale_waivers);
             format!(
@@ -715,6 +731,9 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         );
     }
     let is_board = boards.contains(&true) || cli.subdir.as_deref().is_some_and(board::is_board);
+    if cli.fail_on_stale_fill && !is_board {
+        anyhow::bail!("--fail-on-stale-fill applies to KiCad boards only");
+    }
     if cli.allow_unfilled_zones && !is_board {
         anyhow::bail!("--allow-unfilled-zones applies to KiCad boards only");
     }
@@ -858,7 +877,18 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // Apply the CI gate once, here, so the printed verdict and the exit code are
     // derived from the same computation (#258): stdout can no longer say
     // "differences found" while the process exits 0 unqualified.
-    let verdict = gate.verdict(&report, waived.as_ref());
+    let mut verdict = gate.verdict(&report, waived.as_ref());
+    if cli.fail_on_stale_fill {
+        let native = native
+            .as_ref()
+            .context("--fail-on-stale-fill applies to KiCad boards")?;
+        if let Some(why) = native.unchecked_fills.first() {
+            anyhow::bail!("--fail-on-stale-fill: {why}");
+        }
+        verdict.configured = true;
+        verdict.stale_fill = !native.stale_fills.is_empty();
+        verdict.passed &= !verdict.stale_fill;
+    }
     if verdict.configured {
         say(verdict.describe());
     }

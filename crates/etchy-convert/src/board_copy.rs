@@ -40,6 +40,8 @@ pub(crate) struct Copied {
     pub board: Vec<u8>,
     pub project: Option<Vec<u8>>,
     pub notes: Vec<String>,
+    /// The same board with no copper in its zones, for KiCad to fill them.
+    pub without_fills: Option<Vec<u8>>,
 }
 
 /// The board and its project as KiCad is to read them. `name` is the board's file name.
@@ -52,6 +54,7 @@ pub(crate) fn copy_board(
     root: Node,
     project: Option<&Value>,
     name: &str,
+    for_refill: bool,
 ) -> Result<Copied, ConvertError> {
     check_growth(&root, project)?;
     let fill = Fill {
@@ -80,12 +83,33 @@ pub(crate) fn copy_board(
         from = place.end;
     }
     board.extend_from_slice(&bytes[from..]);
-    changes.check(&board)?;
+    let root = changes.check(&board)?;
+    let without_fills = for_refill.then(|| without_fills(&board, &root));
     Ok(Copied {
         board,
         project,
         notes,
+        without_fills,
     })
+}
+
+/// Leaves out whole items of a copy that has been checked, so nothing can come in by that.
+fn without_fills(board: &[u8], root: &Node) -> Vec<u8> {
+    let items = root.as_list().unwrap_or_default().iter();
+    let of_footprint = |item: &Node| matches!(head(item), Some("footprint" | "module"));
+    let mut out = Vec::with_capacity(board.len());
+    let mut from = 0;
+    for item in items {
+        let inside = item.as_list().filter(|_| of_footprint(item));
+        for zone in inside.unwrap_or(std::slice::from_ref(item)) {
+            for area in lists(zone, "filled_polygon").filter(|_| head(zone) == Some("zone")) {
+                out.extend_from_slice(&board[from..area.span.start.offset]);
+                from = area.span.end.offset;
+            }
+        }
+    }
+    out.extend_from_slice(&board[from..]);
+    out
 }
 
 /// What is written in place of a part of the file. Text of the design is only ever in
@@ -290,7 +314,7 @@ impl Changes {
 
     /// Reads the copy as KiCad will and looks for anything that etchy did not mean to
     /// write.
-    fn check(&self, board: &[u8]) -> Result<(), ConvertError> {
+    fn check(&self, board: &[u8]) -> Result<Node, ConvertError> {
         let (root, nodes) = read_counted(board)?;
         let wrong = |what: &str| bad(format!("can't be copied safely: {what}"));
         if nodes != self.nodes {
@@ -327,7 +351,7 @@ impl Changes {
         }
         match meant.next() {
             Some(_) => wrong("the copy lacks a font"),
-            None => Ok(()),
+            None => Ok(root),
         }
     }
 }
@@ -565,9 +589,9 @@ impl Fill<'_> {
     }
 }
 
-/// Refuses a small file that could become a huge text in KiCad. This is only an upper
-/// limit, and does not say what a text will be: each variable counts as the longest string
-/// anywhere in the files, grown by the most variables that any value has.
+/// Refuses a small file that could become a huge text in KiCad. This is only a rough guard:
+/// one text through values with the most variables that any has, down to the longest string
+/// anywhere, and all variables of the board once.
 fn check_growth(root: &Node, project: Option<&Value>) -> Result<(), ConvertError> {
     let signs = ["${", "@{", "{dollar}", "{brace}"];
     let count = |text: &str| -> usize { signs.iter().map(|s| text.matches(s).count()).sum() };
@@ -607,7 +631,7 @@ fn check_growth(root: &Node, project: Option<&Value>) -> Result<(), ConvertError
         }
     }
     let one = longest.saturating_mul(most.saturating_pow(KICAD_LEVELS));
-    match one.saturating_mul(uses) <= MAX_GROWN {
+    match one.max(longest.saturating_mul(uses)) <= MAX_GROWN {
         true => Ok(()),
         false => {
             bad("has text that KiCad could make more than 200 MB of when it fills in the variables")
@@ -699,7 +723,13 @@ mod tests {
     fn copy(body: &str, project: Option<Value>) -> Result<(String, String, Vec<String>), String> {
         let text = format!("{START} {body})");
         let root = read_tree(text.as_bytes()).map_err(|e| e.to_string())?;
-        let copied = copy_board(text.as_bytes(), root, project.as_ref(), "my.v1.kicad_pcb");
+        let copied = copy_board(
+            text.as_bytes(),
+            root,
+            project.as_ref(),
+            "my.v1.kicad_pcb",
+            false,
+        );
         let copied = copied.map_err(|e| e.to_string())?;
         let board = String::from_utf8(copied.board).unwrap();
         read_tree(board.as_bytes()).unwrap();
@@ -970,7 +1000,6 @@ mod tests {
             }})
         };
         assert!(copy(text, Some(chain(2, 10))).is_ok());
-        assert!(copy(&text.repeat(400), Some(chain(2, 10_000))).is_err());
         assert!(copy(text, Some(chain(100, 10_000))).is_err());
         // The same with fields, which are named after their part.
         let fields = field("A", &"${U1:B}".repeat(400)) + &field("B", &"${U1:C}".repeat(400));
@@ -1007,6 +1036,12 @@ mod tests {
                 "{other}"
             );
         }
+        // A large board: many parts with their reference drawn, one with a long description,
+        // and a title with several variables.
+        let parts = field("Description", &"x".repeat(20_000))
+            + &r#"(footprint "f" (fp_text user "${REFERENCE}" (layer "F.Fab")))"#.repeat(5_000);
+        let title = r#"(title_block (comment 1 "${TITLE} ${REVISION} ${COMPANY}"))"#;
+        assert!(copy(&(parts + title), None).is_ok());
         // Long notes on a board, and what a usual title or part has.
         let usual = "(gr_text \"${TITLE} ${REVISION} ${COMPANY} ${ISSUE_DATE}\") ".repeat(20)
             + &field("Note", "${VALUE} ${REFERENCE}").repeat(50);

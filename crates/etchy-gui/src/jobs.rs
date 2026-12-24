@@ -894,7 +894,7 @@ mod tests {
                 read_with: read_with.into(),
                 left_out: vec!["F.Fab".into()],
                 folders: vec![std::path::PathBuf::from("/b").join(label)],
-                stale_fills: vec![],
+                fill: Default::default(),
                 design: Default::default(),
             })),
         })
@@ -958,27 +958,26 @@ mod tests {
         app.src_old = Some(native("a", "KiCad 10.0.9", &[TOP]));
         app.src_new = Some(native("b", "KiCad 10.0.9", &[TOP]));
         app.run_now(app.compare_request());
-        assert!(!app.fill_may_be_stale());
+        assert!(app.beside_result().is_empty());
         let warnings = app.diff.report.warnings.len();
 
         if let Some(LoadedSource::Board(b)) = &mut app.src_new {
-            let said = "the copper fill of the zone GND on F.Cu may be out of date: x";
             let info = NativeInfo {
                 read_with: "KiCad 10.0.9".into(),
                 left_out: vec![],
                 folders: vec![],
-                stale_fills: vec![said.into()],
+                fill: etchy_convert::FillCheck::Stale("x".into()),
                 design: Default::default(),
             };
             b.native = Some(std::sync::Arc::new(info));
         }
         app.run_now(app.compare_request());
-        assert!(app.fill_may_be_stale());
+        assert!(!app.beside_result().is_empty());
         assert_eq!(app.diff.report.warnings.len(), warnings + 1);
         assert!(app.diff.report.warnings[0].starts_with("in the new board, the copper fill"));
         draw(&mut app);
         app.run_now(app.swap_request());
-        assert!(app.fill_may_be_stale());
+        assert!(!app.beside_result().is_empty());
         assert!(app.diff.report.warnings[0].starts_with("in the old board"));
 
         // The same words in a fab pack are only a file's name.
@@ -989,7 +988,7 @@ mod tests {
             &egui::Context::default(),
         );
         settle(&mut app);
-        assert!(!app.fill_may_be_stale());
+        assert!(app.beside_result().is_empty());
     }
 
     #[test]

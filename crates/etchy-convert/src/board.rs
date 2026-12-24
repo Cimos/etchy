@@ -11,13 +11,13 @@ use etchy_kicad::Node;
 
 use crate::board_copy::copy_board;
 use crate::board_plan::{
-    kicad_for, plan_tree, read_tree, BoardPlan, Drawn, DrillFile, Layers, Point, UnfilledZone,
+    kicad_for, plan_tree, read_tree, BoardPlan, Drawn, DrillFile, Point, UnfilledZone, FILLED_AREA,
 };
-use crate::fills::{stale_between, Fills};
 use crate::kicad::{folders_of, is_about_the_computer, read_up_to, without_time};
 use crate::kicad::{EXPORT_LIMIT, TESTED};
 use crate::netlist::major_version;
 use crate::opening::{tidy, Opener};
+use crate::refill::{self, FillCheck, REFILL_LIMIT};
 use crate::sheets::has_extension;
 use crate::tool::{first_words, is_inside, run_within, Bounds, Cancel, Output, Tool};
 use crate::ConvertError;
@@ -47,9 +47,9 @@ pub struct NativeBoard {
     pub folders: Vec<PathBuf>,
     /// Layers with something on them that are not compared.
     pub left_out: Vec<String>,
-    /// Zones whose saved copper does not fit the rest of the board. A change can be
-    /// hidden by that, so these go before everything else.
-    pub stale_fills: Vec<String>,
+    /// Whether the saved copper of the zones is up to date. A change can be hidden if not,
+    /// so this goes before everything else.
+    pub fill: FillCheck,
     pub warnings: Vec<String>,
     /// For [`compare_designs`].
     pub design: Arc<DesignFacts>,
@@ -58,47 +58,11 @@ pub struct NativeBoard {
 /// What is compared of two boards besides their plots.
 #[derive(Debug, Default)]
 pub struct DesignFacts {
-    fills: Fills,
     plot_settings: BTreeMap<String, String>,
 }
 
-/// What two boards say about each other that is in no plot.
-#[derive(Debug, Default)]
-pub struct DesignNotes {
-    /// Like [`NativeBoard::stale_fills`].
-    pub stale_fills: Vec<String>,
-    pub warnings: Vec<String>,
-}
-
-/// Everything there is to say about stale fills of two boards, for a report.
-pub fn all_stale_fills(old: &[String], new: &[String], between: &[String]) -> Vec<String> {
-    let both = old.iter().filter(|line| new.contains(line));
-    let both = both.map(|line| format!("in both boards, {line}"));
-    let old_only = old.iter().filter(|line| !new.contains(line));
-    let old_only = old_only.map(|line| format!("in the old board, {line}"));
-    let new_only = new.iter().filter(|line| !old.contains(line));
-    let new_only = new_only.map(|line| format!("in the new board, {line}"));
-    let between = between.iter().cloned();
-    between
-        .chain(new_only)
-        .chain(both)
-        .chain(old_only)
-        .collect()
-}
-
-/// Whether a warning is one of those that say a fill may be out of date.
-pub fn is_about_stale_fill(warning: &str) -> bool {
-    warning.contains("the copper fill") && warning.contains("be out of date")
-}
-
-/// What to say beside a result when there are stale fills.
-pub const STALE_RESULT: &str =
-    "the copper fill may be out of date, so changes can be missing here: refill all zones in \
-     KiCad (B), save and compare again";
-
-/// Compares what is not in the plots: zones that changed while their copper did not, and
-/// the plot settings.
-pub fn compare_designs(old: &DesignFacts, new: &DesignFacts, cancel: &Cancel) -> DesignNotes {
+/// Compares what is in no plot: the settings for plots. Returns warnings.
+pub fn compare_designs(old: &DesignFacts, new: &DesignFacts) -> Vec<String> {
     let (o, n) = (&old.plot_settings, &new.plot_settings);
     let names: BTreeSet<&String> = o.keys().chain(n.keys()).collect();
     let names = names
@@ -116,10 +80,7 @@ pub fn compare_designs(old: &DesignFacts, new: &DesignFacts, cancel: &Cancel) ->
             differ.join("; ")
         ));
     }
-    DesignNotes {
-        stale_fills: stale_between(&old.fills, &new.fills, cancel),
-        warnings,
-    }
+    warnings
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -272,13 +233,28 @@ pub fn load_board(
             settings.join(", ")
         ));
     }
-    let facts = Layers::read(&root).map(|layers| DesignFacts {
-        fills: Fills::read(&root, &layers, project.as_ref(), rules.as_deref(), cancel),
+    let facts = Arc::new(DesignFacts {
         plot_settings: plan.plot_settings.clone(),
     });
-    let facts = Arc::new(facts.map_err(|e| about(path, e))?);
+    let is_area = |d: &Drawn| d.what == FILLED_AREA;
+    let has_zones = !plan.unfilled.is_empty()
+        || !plan.without_copper.is_empty()
+        || plan.drawn.iter().any(is_area);
+    let no_refill = if !has_zones {
+        Some(FillCheck::Fits)
+    } else if major < Some(10) {
+        let why = format!("{} {} can't fill zones by itself", tool.name, tool.version);
+        Some(FillCheck::Unchecked(why + ", but KiCad 10 can"))
+    } else if project.is_none() {
+        // KiCad would fill with clearances that are not those of the design.
+        let why = "the board's .kicad_pro file, which has the clearances, is not beside it";
+        Some(FillCheck::Unchecked(why.into()))
+    } else {
+        None
+    };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let copied = copy_board(&board, root, project.as_ref(), &name).map_err(|e| about(path, e))?;
+    let copied = copy_board(&board, root, project.as_ref(), &name, no_refill.is_none())
+        .map_err(|e| about(path, e))?;
     drop(board);
     drop(one_tree);
     warnings.extend(plan.notes.iter().cloned());
@@ -293,34 +269,50 @@ pub fn load_board(
         fs::create_dir(&path).map_err(|e| ConvertError::file(&path, e))?;
         Ok::<_, ConvertError>(path)
     };
-    // The same names on both sides, so that the files KiCad writes have the same too.
-    let files = [
-        ("board.kicad_pcb", Some(&copied.board)),
-        ("board.kicad_pro", copied.project.as_ref()),
-        ("board.kicad_dru", rules.as_ref()),
-    ];
-    // KiCad runs twice at the same time, each with folders of its own. In one folder
-    // KiCad 9 reads what the other is still writing, and could lose the project.
-    let [plot, drill] = ["plot", "drill"].map(|kind| {
+    // KiCad runs several times at once, each with folders of its own. In one folder KiCad 9
+    // reads what the other is still writing, and could lose the project.
+    let folders_for = |kind: &str, board: Option<&Vec<u8>>| {
         let made = Folders {
             design: folder(&format!("{kind}-design"))?,
             cache: folder(&format!("{kind}-cache"))?,
             output: folder(&format!("{kind}-output"))?,
         };
-        for (name, bytes) in &files {
+        // The same names on both sides, so that the files KiCad writes have the same too.
+        let files = [
+            ("board.kicad_pcb", board),
+            ("board.kicad_pro", copied.project.as_ref()),
+            ("board.kicad_dru", rules.as_ref()),
+        ];
+        for (name, bytes) in files {
             if let Some(bytes) = bytes {
                 let path = made.design.join(name);
                 fs::write(&path, bytes).map_err(|e| ConvertError::file(&path, e))?;
             }
         }
         Ok::<_, ConvertError>(made)
-    });
-    let (plot, drill) = (plot?, drill?);
+    };
+    let plot = folders_for("plot", Some(&copied.board))?;
+    let drill = folders_for("drill", Some(&copied.board))?;
+    let refill = match &copied.without_fills {
+        None => None,
+        board => Some(folders_for("refill", board.as_ref())?),
+    };
 
     let layers = plan.layers.join(",");
     let gerbers = ["pcb", "export", "gerbers", "--layers", &layers];
     let drills = ["pcb", "export", "drill", "--excellon-separate-th"];
-    let export = |args: &[&str], at: &Folders| -> Result<Output, ConvertError> {
+    let copper: Vec<&String> = plan.layers.iter().filter(|l| l.ends_with(".Cu")).collect();
+    let only_copper: Vec<&str> = copper.iter().map(|l| l.as_str()).collect();
+    let only_copper = only_copper.join(",");
+    let refills = [
+        "pcb",
+        "export",
+        "gerbers",
+        "--check-zones",
+        "--layers",
+        &only_copper,
+    ];
+    let export = |args: &[&str], at: &Folders, limit| -> Result<Output, ConvertError> {
         let mut args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         let input = at.design.join("board.kicad_pcb");
         args.extend([
@@ -333,7 +325,7 @@ pub fn load_board(
             folders: &[("KICAD_CACHE_HOME", &at.cache)],
             output: Some((&at.output, MAX_ALL)),
         };
-        let mut out = run_within(tool, &args, EXPORT_LIMIT, cancel, &bounds)?;
+        let mut out = run_within(tool, &args, limit, cancel, &bounds)?;
         for text in [&mut out.stdout, &mut out.stderr] {
             *text = plain(text, at, &name);
         }
@@ -348,14 +340,17 @@ pub fn load_board(
         Ok(out)
     };
     let said = thread::scope(|s| {
-        let plots = s.spawn(|| export(&gerbers, &plot));
-        let drills = export(&drills, &drill);
-        match plots.join() {
-            Ok(plots) => [plots, drills],
+        let refill = refill.as_ref();
+        let refilled = refill.map(|at| s.spawn(|| export(&refills, at, REFILL_LIMIT)));
+        let plots = s.spawn(|| export(&gerbers, &plot, EXPORT_LIMIT));
+        let drills = export(&drills, &drill, EXPORT_LIMIT);
+        let done = |run: thread::ScopedJoinHandle<_>| match run.join() {
+            Ok(said) => said,
             Err(panic) => std::panic::resume_unwind(panic),
-        }
+        };
+        (done(plots), drills, refilled.map(done))
     });
-    let [plots, drills] = said;
+    let (plots, drills, refilled) = said;
     let said = [plots?, drills?];
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
@@ -386,7 +381,20 @@ pub fn load_board(
             }
         }
     }
-    let stale_fills = facts.fills.problems(cancel);
+    let fill = match (no_refill, &refill, refilled) {
+        (None, Some(at), Some(refilled)) => {
+            let copper: Vec<&str> = copper.iter().map(|l| l.as_str()).collect();
+            let changes = refilled
+                .map_err(|e| e.to_string())
+                .and_then(|_| changes_of_refill(&plan, &files, &copper, at, &what, cancel));
+            match changes {
+                Ok(changes) if changes.is_empty() => FillCheck::Fits,
+                Ok(changes) => FillCheck::Stale(format!("{} ({what})", changes.join("; "))),
+                Err(why) => FillCheck::Unchecked(why),
+            }
+        }
+        (check, ..) => check.unwrap_or_default(),
+    };
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
     }
@@ -397,10 +405,47 @@ pub fn load_board(
         sources,
         folders,
         left_out: plan.left_out,
-        stale_fills,
+        fill,
         warnings,
         design: facts,
     })
+}
+
+/// How a refill changes the plots of the copper layers. An error says why there is no answer.
+fn changes_of_refill(
+    plan: &BoardPlan,
+    files: &[(String, Vec<u8>)],
+    copper: &[&str],
+    at: &Folders,
+    what: &str,
+    cancel: &Cancel,
+) -> Result<Vec<String>, String> {
+    let mut written = written_files(&at.output, what).map_err(|e| e.to_string())?;
+    let (mut saved, mut refilled) = (BTreeMap::new(), BTreeMap::new());
+    for layer in copper {
+        let is_it = |name: &str| is_plot_of(name, layer);
+        let name = written.keys().find(|name| is_it(name)).cloned();
+        let name = name.ok_or(format!("{what} did not plot {layer} with its zones filled"))?;
+        let bytes = written.remove(&name).unwrap_or_default();
+        // Everything but the filled areas has to be there as before.
+        let place = plan.all_layers.iter().position(|l| l == layer);
+        let drawn = plan.drawn.iter().filter(|d| d.what != FILLED_AREA);
+        let drawn = drawn.filter(|d| place.is_some_and(|place| d.layers.has(place)));
+        let (_, function) = plot_of(layer, copper.len());
+        check_plot(&bytes, &function, drawn)
+            .map_err(|e| format!("with zones filled by {what}, the plot of {layer} {e}"))?;
+        refilled.insert(*layer, bytes);
+        let own = files.iter().find(|(name, _)| is_it(name));
+        saved.insert(*layer, own.map_or(&[][..], |(_, bytes)| bytes));
+    }
+    refill::compare(&saved, &refilled, cancel)
+}
+
+/// Whether a file that KiCad wrote is the plot of a layer.
+fn is_plot_of(name: &str, layer: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or("", |(stem, _)| stem);
+    let (stems, _) = plot_of(layer, 0);
+    stems.iter().any(|s| stem.strip_prefix("board-") == Some(s))
 }
 
 /// What one run of KiCad gets for itself.
@@ -582,12 +627,8 @@ fn check(
         .collect();
     let mut files = Vec::new();
     for layer in &plan.layers {
-        let (stems, function) = plot_of(layer, copper.len());
-        let is_it = |name: &&String| {
-            let stem = name.rsplit_once('.').map_or("", |(stem, _)| stem);
-            stems.iter().any(|s| stem.strip_prefix("board-") == Some(s))
-        };
-        let Some(name) = written.keys().find(is_it).cloned() else {
+        let (_, function) = plot_of(layer, copper.len());
+        let Some(name) = written.keys().find(|n| is_plot_of(n, layer)).cloned() else {
             return Err(format!("reported success but did not plot {layer}"));
         };
         let bytes = written.remove(&name).unwrap_or_default();
