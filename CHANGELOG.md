@@ -9,6 +9,11 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Fixed
+- The desktop viewer opens on Windows without a graphics driver, as in a virtual machine
+  or some remote sessions. It draws with Direct3D there. Before, starting it did nothing
+  and showed no error. If no way of drawing works, a message now says so.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

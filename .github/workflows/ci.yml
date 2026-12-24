@@ -139,6 +139,22 @@ jobs:
       - name: Test
         run: cargo test --no-fail-fast --locked --workspace --features "$TEST_TOOLS"
 
+      # These machines have no graphics driver, so this is what someone in a virtual
+      # machine gets. The viewer has to stay open.
+      - name: Viewer opens without a graphics driver
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process target/debug/etchy-gui.exe -PassThru -RedirectStandardError viewer.txt
+          $null = $p.Handle
+          Start-Sleep 25
+          $p.Refresh()
+          Get-Content viewer.txt
+          if ($p.HasExited) { throw "the viewer closed with exit code $($p.ExitCode)" }
+          if ($p.MainWindowHandle -eq 0) { throw 'the viewer has no window' }
+          "window: $($p.MainWindowTitle)"
+          $p.Kill()
+
   # Schematics and boards compared with real KiCad 9 and 10, in KiCad's own images pinned by
   # digest. Only a few small crates are built, so there is no cache. Most of the
   # time goes on pulling the two images.
