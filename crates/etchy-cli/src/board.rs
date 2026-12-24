@@ -5,9 +5,9 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use etchy_convert::{
     all_stale_fills, board_folders, compare_designs, how_read, load_board, match_drills,
-    text_is_drawn, BoardOptions, ConvertError, NativeBoard, TextChange, STALE_RESULT,
+    BoardOptions, ConvertError, NativeBoard, STALE_RESULT,
 };
-use etchy_core::{Board, DiffReport, GerberFormat, LayerStatus};
+use etchy_core::{Board, GerberFormat};
 use serde::Serialize;
 
 use crate::circuit::start_kicad;
@@ -29,38 +29,9 @@ pub(crate) struct Native {
     /// under it, whatever the result says. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stale_fills: Vec<String>,
-    /// Text that is drawn as it is written, and stands for something else than before. Its
-    /// layer has changed by that. Omitted when empty.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    text_changes: Vec<TextOf>,
     /// For the report's list of warnings.
     #[serde(skip)]
     warnings: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct TextOf {
-    layer: String,
-    text: String,
-    owner: String,
-    old: String,
-    new: String,
-    #[serde(skip)]
-    change: TextChange,
-}
-
-impl From<TextChange> for TextOf {
-    fn from(change: TextChange) -> Self {
-        let own = change.clone();
-        Self {
-            layer: own.layer,
-            text: own.text,
-            owner: own.owner,
-            old: own.old,
-            new: own.new,
-            change,
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -88,31 +59,10 @@ impl Native {
         self.not_clean(html)
     }
 
-    /// A text whose value changed has to be in the plots. If something covers it, there is
-    /// no telling what else is hidden, so that is no result at all.
-    pub(crate) fn check_texts(&self, report: &DiffReport) -> Result<()> {
-        let changed = report
-            .layers
-            .iter()
-            .filter(|l| l.status != LayerStatus::Unchanged);
-        let files = changed.flat_map(|l| [&l.label_old, &l.label_new]).flatten();
-        let files: Vec<&str> = files.map(String::as_str).collect();
-        for text in &self.text_changes {
-            if !text_is_drawn(&text.change, files.iter().copied()) {
-                anyhow::bail!(
-                    "{}, but that does not show in the plot of the layer",
-                    text.change
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// Puts what can hide a change before all other warnings.
     pub(crate) fn add_warnings(&self, warnings: &mut Vec<String>) {
         let own = self.stale_fills.iter().chain(&self.warnings).cloned();
-        let texts = self.text_changes.iter().map(|t| t.change.to_string());
-        warnings.splice(0..0, texts.chain(own).collect::<Vec<_>>());
+        warnings.splice(0..0, own);
     }
 
     /// "No differences" is only half of the truth if there is something beside it.
@@ -204,7 +154,6 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
             left_out: std::mem::take(&mut new.left_out),
         },
         stale_fills: all_stale_fills(&old.stale_fills, &new.stale_fills, &notes.stale_fills),
-        text_changes: notes.text_changes.into_iter().map(TextOf::from).collect(),
         warnings: notes.warnings,
     };
     let read = |side: NativeBoard| -> Result<Loaded> {

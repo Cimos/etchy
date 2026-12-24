@@ -866,12 +866,8 @@ impl Texts {
         fs::write(self.folder.path().join(name), text).unwrap();
     }
 
-    fn try_load(&self, tool: &Tool) -> Result<NativeBoard, String> {
-        load(&self.folder.path().join("board-v1.kicad_pcb"), tool)
-    }
-
     fn load(&self, tool: &Tool) -> NativeBoard {
-        self.try_load(tool).unwrap()
+        load(&self.folder.path().join("board-v1.kicad_pcb"), tool).unwrap()
     }
 }
 
@@ -894,14 +890,10 @@ fn text_variables_are_compared_as_plotted() {
         ("${FILEPATH}", "FILEPATH"),
         ("${CURRENT_DATE}", "CURRENT_DATE"),
         ("${NOT_THERE}", "${NOT_THERE}"),
-        // The same with KiCad's signs for the brackets.
-        ("{dollar}{brace}FILEPATH}", "FILEPATH"),
-        ("{dollar}{brace}FILENAME}", "board-v1.kicad_pcb"),
         ("{dollar}{brace}REV}", "A"),
     ];
     if is_ten(&tool) {
         cases.extend([
-            ("a{slash}{dollar}{brace}FILEPATH}", "a/FILEPATH"),
             ("${U1:VALUE}", "V1"),
             ("@{1+1}", "2"),
             ("${CURRENT_TIME_HH_MM_SS}", "CURRENT_TIME_HH_MM_SS"),
@@ -913,68 +905,16 @@ fn text_variables_are_compared_as_plotted() {
         assert_eq!(drawn, plain(stands_for), "{text}");
         assert_ne!(drawn, plain("other"), "{text}");
     }
-    // Written twice or more, KiCad would draw the signs, or fill in what etchy did not see
-    // if etchy wrote them once less.
-    let signs = |t: &str| t.replace('{', "{brace}").replace('$', "{dollar}");
-    let twice = signs(&signs("${FILEPATH}"));
+    // Harder ones are left to KiCad, with a warning if its copy or the date can be in them.
     for text in [
-        twice.clone(),
-        signs(&twice),
-        ["${FILENAME} ", &twice].concat(),
-        ["${FILENAME} ", &signs(&twice)].concat(),
+        "{dollar}{brace}FILEPATH}",
+        "${${REV}}",
+        "${FILENAME",
+        "@{now()}",
     ] {
-        let e = Texts::new(&text).try_load(&tool).unwrap_err();
-        assert!(e.contains("signs for brackets"), "{text}: {e}");
-    }
-    let slash = plain("${FILENAME} {brace}slash} {slash}");
-    assert_eq!(slash, plain("board-v1.kicad_pcb {brace}slash} /"));
-    assert_ne!(slash, plain("board-v1.kicad_pcb / /"));
-    // KiCad 10 finds variables that others are the parts of, so these are drawn as they are
-    // written, and what they stand for is compared apart from the plots.
-    for (text, a, b) in [
-        ("${${A}}", "FILEPATH}", ""),
-        ("${FILE${A}}", "PATH}", ""),
-        ("${J1${A}${B}}", ":FILE", "PATH"),
-        ("${${A}}", "FILEPATH", ""),
-        ("${A}{FILEPATH}", "$", ""),
-        ("$${A}", "{FILEPATH}", ""),
-        ("${A}PATH}", "${FILE", ""),
-        ("$${B}{FILEPATH}", "", ""),
-    ] {
-        let with = |a: &str| {
-            let board = Texts::new(text);
-            let project = format!(r#"{{ "text_variables": {{ "A": "{a}", "B": "{b}" }} }}"#);
-            board.write("board-v1.kicad_pro", &project);
-            board.load(&tool)
-        };
-        let board = with(a);
-        assert!(
-            board
-                .warnings
-                .iter()
-                .any(|w| w.contains("as it is written")),
-            "{text}"
-        );
-        let none = Cancel::default();
-        let same = compare_designs(&board.design, &with(a).design, &none);
-        assert_eq!(same.text_changes, [], "{text}");
-        assert_eq!(silk(&board), silk(&with(a)), "{text}");
-        if text.contains("${A}") {
-            let other = with("other${");
-            let said = compare_designs(&board.design, &other.design, &none).text_changes;
-            assert_eq!(said[0].layer, "F.SilkS", "{text}");
-            assert_eq!(changed(&compare(&board, &other)), ["top-silk"], "{text}");
-        }
-    }
-    // Without an end the rest is the name.
-    assert_eq!(plain("a ${FILEPATH"), plain("a FILEPATH"));
-
-    if is_ten(&tool) {
-        for text in ["@{now()}", "@{random()}", "@{vcsidentifier()}"] {
-            let board = Texts::new(text);
-            assert_eq!(silk(&board.load(&tool)), silk(&board.load(&tool)));
-            assert!(board.load(&tool).warnings[0].contains(text));
-        }
+        let board = Texts::new(text).load(&tool).warnings;
+        let said = board.iter().any(|w| w.contains("may not be real"));
+        assert!(said, "{text}: {board:?}");
     }
 
     // And a change of the project alone shows.
@@ -987,14 +927,13 @@ fn text_variables_are_compared_as_plotted() {
     assert_eq!(changed(&diff), ["top-silk"]);
 }
 
-/// Each case changes one value on a board with two footprints. If KiCad itself plots
-/// something else then, etchy has to list a change, whatever it makes of the text.
+/// Each case changes one value on a board with two footprints. Where KiCad plots something
+/// else for the design itself, it has to do so for etchy's copy, and nowhere else.
 #[test]
-fn a_text_that_kicad_plots_otherwise_is_never_missed() {
+fn texts_change_where_kicad_changes_them() {
     let Some(tool) = kicad() else { return };
     // Each text has a strip of its own on the board. `true` is for those of U1, the others
-    // belong to no footprint. `${BR}` is a bracket, so that etchy does not leave the text to
-    // KiCad.
+    // belong to no footprint. `${BR}` is a bracket, and `${N}` a part of a name.
     let id = "00000000-0000-4000-8000-000000000001";
     let by_id = format!("${{{id}:X}}${{BR}}");
     let cases = [
@@ -1017,7 +956,9 @@ fn a_text_that_kicad_plots_otherwise_is_never_missed() {
         ("${U1:FOOTPRINT_NAME}${BR}", false),
         ("${TITLE} ${A}${BR}", false),
         ("@{'${A}' + '}'}", false),
-        // These KiCad fills in.
+        ("{dollar}{brace}A} {brace}dollar}{brace}brace}A}", false),
+        ("{dollar}{brace}X}", true),
+        ("${${N}${A}} \\\\${A}", false),
         (
             "${X} ${NET_NAME(1)} ${PIN_NAME(1)} ${FOOTPRINT_NAME} ${A} ${TITLE}",
             true,
@@ -1026,16 +967,18 @@ fn a_text_that_kicad_plots_otherwise_is_never_missed() {
     ];
     let font = "(effects (font (size 1 1) (thickness 0.1)))";
     let strip = |n: usize| 20 + 5 * n;
+    // Those of U1 are there once more, hidden, and the others are locked.
     let texts = |of_footprint: bool| -> String {
         let all = cases.iter().enumerate();
         let own = all.filter(|(_, (_, own))| *own == of_footprint);
         let one = |(n, (text, _)): (usize, &(&str, bool))| match of_footprint {
             true => format!(
-                "(fp_text user \"{text}\" (at 50 {}) (layer \"F.SilkS\") {font}) ",
+                "(fp_text user \"{text}\" (at 50 {0}) (layer \"F.SilkS\") {font}) \
+                 (fp_text user \"{text}\" (at 50 {0}) (layer \"F.SilkS\") (hide yes) {font}) ",
                 strip(n) - 10
             ),
             false => format!(
-                "(gr_text \"{text}\" (at 60 {}) (layer \"F.SilkS\") {font}) ",
+                "(gr_text \"{text}\" (locked yes) (at 60 {}) (layer \"F.SilkS\") {font}) ",
                 strip(n)
             ),
         };
@@ -1115,30 +1058,26 @@ fn a_text_that_kicad_plots_otherwise_is_never_missed() {
         (ours, silk, theirs(folder.path()))
     };
     let (before, our_before, their_before) = read(first);
-    let (mut seen, mut more) = (0, Vec::new());
+    let mut seen = 0;
     for change in changes {
         let (now, ours, theirs) = read(change);
         for (n, (text, _)) in cases.iter().enumerate() {
             assert!(!in_strip(&ours, n).is_empty(), "{text}");
             let differs = in_strip(&their_before, n) != in_strip(&theirs, n);
             let listed = in_strip(&our_before, n) != in_strip(&ours, n);
-            assert!(listed || !differs, "{text}: {change:?}");
+            assert_eq!(listed, differs, "{text}: {change:?}");
             seen += usize::from(differs);
-            if listed && !differs {
-                more.push(*text);
-            }
         }
         // And those are differences for the comparison too.
         let layers = changed(&compare(&before, &now));
-        assert!(
+        let any = (0..cases.len()).any(|n| in_strip(&their_before, n) != in_strip(&theirs, n));
+        assert_eq!(
             layers.iter().any(|l| l == "top-silk"),
+            any,
             "{change:?}: {layers:?}"
         );
     }
-    eprintln!(
-        "KiCad plots {seen} changes; {} listed that it does not: {more:?}",
-        more.len()
-    );
+    eprintln!("KiCad plots {seen} changes, and etchy lists the same");
     // KiCad 9 fills in fewer of them.
     assert!(seen > 20, "{seen}");
 }

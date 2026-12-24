@@ -816,7 +816,6 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     let mut report = report_with_load_warnings(&diff, ow, nw, of, nf);
 
     if let Some(native) = &native {
-        native.check_texts(&report)?;
         native.add_warnings(&mut report.warnings);
     }
 

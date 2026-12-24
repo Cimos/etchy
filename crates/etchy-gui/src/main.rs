@@ -3731,21 +3731,7 @@ fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<Boa
         let notes = etchy_convert::compare_designs(&o.design, &n.design, &Default::default());
         let between = &notes.stale_fills;
         // What can hide a change comes first.
-        let stale = etchy_convert::all_stale_fills(&o.stale_fills, &n.stale_fills, between);
-        let changed = d.report.layers.iter();
-        let changed = changed.filter(|l| l.status != etchy_core::LayerStatus::Unchanged);
-        let files = changed.flat_map(|l| [&l.label_old, &l.label_new]).flatten();
-        let files: Vec<&str> = files.map(String::as_str).collect();
-        for text in &notes.text_changes {
-            let drawn = etchy_convert::text_is_drawn(text, files.iter().copied());
-            // It must be on the canvas, or nothing is.
-            anyhow::ensure!(
-                drawn,
-                "{text}, but that does not show in the plot of the layer"
-            );
-        }
-        let mut first: Vec<String> = notes.text_changes.iter().map(|t| t.to_string()).collect();
-        first.extend(stale);
+        let mut first = etchy_convert::all_stale_fills(&o.stale_fills, &n.stale_fills, between);
         first.push(etchy_convert::how_read(
             &o.read_with,
             &o.left_out,

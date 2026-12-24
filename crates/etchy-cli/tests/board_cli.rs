@@ -329,74 +329,13 @@ fn a_stale_fill_is_said_beside_the_result() {
     );
 }
 
-/// Text that is drawn as it is written has a number for its values in the plot, so a
-/// change of them is a change of its layer.
-#[test]
-fn a_change_behind_text_drawn_as_written_is_one_of_its_layer() {
-    let _one = one_at_a_time();
-    let b = Bench::new();
-    let with = |layer: &str| {
-        let text = format!(r#"(gr_text "${{${{A}}}}" (at 5 5) (layer "{layer}")) (segment"#);
-        for (side, value) in [("old", "REV1"), ("new", "REV2")] {
-            let board = format!("{side}/main.kicad_pcb");
-            let plain = b.read(&board);
-            let plain = plain.replacen("(end 25 10)", "(end 20 10)", 1);
-            let from = plain.find("(segment").unwrap();
-            let start = plain.find("(gr_text \"${").unwrap_or(from);
-            let new = format!(
-                "{}{text}{}",
-                &plain[..start],
-                &plain[from + "(segment".len()..]
-            );
-            b.write(&board, &new);
-            let project = format!(r#"{{ "text_variables": {{ "A": "{value}" }} }}"#);
-            b.write(&format!("{side}/main.kicad_pro"), &project);
-        }
-    };
-    with("F.Cu");
-    let line = "changed on F.Cu: the text \"${${A}}\", old \"${REV1}\", new \"${REV2}\"";
-    let ran = b.pair(&["--html", "text.html"]);
-    assert_eq!(ran.code, 1, "{ran:?}");
-    assert!(
-        ran.stderr.contains(&format!("warnings:\n  - {line}")),
-        "{ran:?}"
-    );
-    assert!(ran.stdout.contains("result: differences found"), "{ran:?}");
-    assert!(b.read("text.html").contains("changed on F.Cu"));
-    assert!(b
-        .pair(&["--format", "md"])
-        .stdout
-        .contains("changed on F.Cu"));
-    assert_eq!(b.pair(&["--gate-layers", "copper"]).code, 1);
-    assert_eq!(b.pair(&["--gate-layers", "silk"]).code, 0);
-    let ran = b.pair(&["--format", "json", "--gate-layers", "copper"]);
-    let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
-    let change = &json["native"]["text_changes"][0];
-    assert_eq!(change["layer"], "F.Cu");
-    assert_eq!(
-        (&change["old"], &change["new"]),
-        (&"${REV1}".into(), &"${REV2}".into())
-    );
-    assert_eq!(json["gate"]["passed"], false, "{json}");
-
-    // The plots of B.Cu are the same. Something could be over the text, but whatever it
-    // is, there is no result.
-    with("B.Cu");
-    for more in [&[][..], &["--gate-layers", "silk"]] {
-        let ran = b.pair(more);
-        assert_eq!(ran.code, 2, "{ran:?}");
-        assert!(ran.stderr.contains("does not show in the plot"), "{ran:?}");
-    }
-    assert_eq!(b.etchy(&[PAIR[0], PAIR[0]]).code, 0);
-}
-
 /// Names from a design can't write what they want on the terminal.
 #[test]
 fn characters_that_steer_the_terminal_are_spelled_out() {
     let _one = one_at_a_time();
     let b = Bench::new();
     let bad = "a\u{1b}[2K\u{202e}b\u{200b}";
-    let text = format!("(gr_text \"{bad}${{${{A}}}}\" (at 5 5) (layer \"F.Cu\")) (segment");
+    let text = format!("(gr_text \"{bad}${{FILEPATH\" (at 5 5) (layer \"F.Cu\")) (segment");
     let board = b.read(PAIR[0]).replacen("(segment", &text, 1);
     b.write(PAIR[0], &board);
     for format in ["summary", "md"] {

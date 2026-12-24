@@ -288,15 +288,14 @@ What is not compared:
 - **Text in a font you don't have.** KiCad takes another one and etchy shows its message.
   Both sides are drawn the same way, but not as on a computer with the font.
 
-KiCad can make a variable out of text that it has just filled in. So text with a variable in
-the name of another, such as `${${A}}`, or with a variable whose value has a `$`, `@`, `{` or
-`}` in it, is drawn as it is written, with a number: `$($(A)) #1a2b3c4d`. The number stands for
-everything the text uses, looked up where the text is: in its own footprint, in the one it
-names, in the title block and the project. If a value changes, so does the number, and that is
-a change of the layer like any other, listed with the old and the new value. If a name leads
-nowhere, everything counts that it could stand for, and etchy says that it can't be sure. If
-the number is covered by something else on the layer, etchy stops with an error. Text with
-KiCad's signs for brackets (`{dollar}`, `{brace}`) written twice over is refused.
+KiCad fills in the variables of texts itself, and the plots show what it made of them. Only
+what comes from outside the design is taken out before: in a plain text, the date, the time,
+the path and git's state are drawn as their names, and the name of the file is that of the
+design. Where these are in a text in a harder way, such as `${${A}}` or behind KiCad's signs
+for brackets, KiCad draws the date, or the name and place of etchy's copy. etchy warns that a
+difference there may not be real. A text with variables, or the value of one, of more than
+10,000 characters or with more than 10 brackets in brackets is refused, as KiCad could make a
+huge text of it.
 
 A zone that was filled and has no copper on a layer, as where another zone covers it, is a
 warning. One that was never filled is an error. An item on a layer that is switched off is

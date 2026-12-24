@@ -9,7 +9,7 @@ use std::{env, fs, thread};
 
 use etchy_kicad::Node;
 
-use crate::board_copy::{copy_board, NamedText};
+use crate::board_copy::copy_board;
 use crate::board_plan::{
     kicad_for, plan_tree, read_tree, BoardPlan, Drawn, DrillFile, Layers, Point, UnfilledZone,
 };
@@ -60,7 +60,6 @@ pub struct NativeBoard {
 pub struct DesignFacts {
     fills: Fills,
     plot_settings: BTreeMap<String, String>,
-    named: Vec<NamedText>,
 }
 
 /// What two boards say about each other that is in no plot.
@@ -68,8 +67,6 @@ pub struct DesignFacts {
 pub struct DesignNotes {
     /// Like [`NativeBoard::stale_fills`].
     pub stale_fills: Vec<String>,
-    /// What changed in texts that are drawn as they are written.
-    pub text_changes: Vec<TextChange>,
     pub warnings: Vec<String>,
 }
 
@@ -99,93 +96,6 @@ pub const STALE_RESULT: &str =
     "the copper fill may be out of date, so changes can be missing here: refill all zones in \
      KiCad (B), save and compare again";
 
-/// A text that is drawn as it is written, and stands for something else than before. It
-/// has a number in the plots that is different then, so it is a change of its layer.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TextChange {
-    /// By KiCad's name.
-    pub layer: String,
-    /// As it is written, such as `${${A}}`.
-    pub text: String,
-    /// The reference of its footprint, or nothing.
-    pub owner: String,
-    pub old: String,
-    pub new: String,
-}
-
-impl std::fmt::Display for TextChange {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let start = |text: &str| -> String { text.chars().take(60).collect() };
-        let of = match self.owner.is_empty() {
-            true => String::new(),
-            false => format!(" of {}", start(&self.owner)),
-        };
-        write!(
-            f,
-            "changed on {}: the text \"{}\"{of}",
-            self.layer,
-            start(&self.text)
-        )?;
-        match self.old == self.new {
-            true => write!(f, ", in something that it uses or could use"),
-            false => write!(
-                f,
-                ", old \"{}\", new \"{}\"",
-                start(&self.old),
-                start(&self.new)
-            ),
-        }
-    }
-}
-
-/// Whether a change of a text is in the plots, where something could cover it. `changed`
-/// has the names of the files whose layers differ.
-pub fn text_is_drawn<'a>(change: &TextChange, changed: impl IntoIterator<Item = &'a str>) -> bool {
-    let (stems, _) = plot_of(&change.layer, 0);
-    changed.into_iter().any(|file| {
-        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-        stems.iter().any(|s| stem.strip_prefix("board-") == Some(s))
-    })
-}
-
-/// Compares each text with the one at its place, or else with one that was moved.
-fn text_changes(old: &[NamedText], new: &[NamedText]) -> Vec<TextChange> {
-    let mut left: Vec<&NamedText> = new.iter().collect();
-    let mut before: Vec<&NamedText> = old.iter().collect();
-    let mut changes = Vec::new();
-    for with_place in [true, false] {
-        let key = |n: &NamedText| -> (String, String, String, String) {
-            let at = if with_place {
-                n.at.clone()
-            } else {
-                String::new()
-            };
-            (n.layer.clone(), n.text.clone(), n.owner.clone(), at)
-        };
-        let mut by_key: BTreeMap<_, Vec<&NamedText>> = BTreeMap::new();
-        for text in before.drain(..).rev() {
-            by_key.entry(key(text)).or_default().push(text);
-        }
-        left.retain(|text| {
-            let Some(was) = by_key.get_mut(&key(text)).and_then(Vec::pop) else {
-                return true;
-            };
-            if was.meaning.mark != text.meaning.mark {
-                changes.push(TextChange {
-                    layer: text.layer.clone(),
-                    text: text.text.clone(),
-                    owner: text.owner.clone(),
-                    old: was.meaning.text.clone(),
-                    new: text.meaning.text.clone(),
-                });
-            }
-            false
-        });
-        before = by_key.into_values().flatten().collect();
-    }
-    changes
-}
-
 /// Compares what is not in the plots: zones that changed while their copper did not, and
 /// the plot settings.
 pub fn compare_designs(old: &DesignFacts, new: &DesignFacts, cancel: &Cancel) -> DesignNotes {
@@ -208,7 +118,6 @@ pub fn compare_designs(old: &DesignFacts, new: &DesignFacts, cancel: &Cancel) ->
     }
     DesignNotes {
         stale_fills: stale_between(&old.fills, &new.fills, cancel),
-        text_changes: text_changes(&old.named, &new.named),
         warnings,
     }
 }
@@ -366,17 +275,14 @@ pub fn load_board(
     let facts = Layers::read(&root).map(|layers| DesignFacts {
         fills: Fills::read(&root, &layers, project.as_ref(), rules.as_deref(), cancel),
         plot_settings: plan.plot_settings.clone(),
-        named: Vec::new(),
     });
-    let mut facts = facts.map_err(|e| about(path, e))?;
+    let facts = Arc::new(facts.map_err(|e| about(path, e))?);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let copied = copy_board(&board, root, project.as_ref(), &name, &plan.layers)
-        .map_err(|e| about(path, e))?;
+    let copied = copy_board(&board, root, project.as_ref(), &name).map_err(|e| about(path, e))?;
     drop(board);
     drop(one_tree);
     warnings.extend(plan.notes.iter().cloned());
     warnings.extend(copied.notes);
-    facts.named = copied.named;
 
     let temp = tempfile::Builder::new()
         .prefix("etchy-")
@@ -493,7 +399,7 @@ pub fn load_board(
         left_out: plan.left_out,
         stale_fills,
         warnings,
-        design: Arc::new(facts),
+        design: facts,
     })
 }
 

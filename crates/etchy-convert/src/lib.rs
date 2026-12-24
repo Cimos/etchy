@@ -16,15 +16,14 @@ mod names;
 mod netlist;
 mod opening;
 mod sheets;
-mod text_values;
 mod tool;
 mod units;
 mod variables;
 
 pub use board::{
     all_stale_fills, board_and_settings, board_files, board_folders, compare_designs, how_read,
-    is_about_stale_fill, is_board, load_board, match_drills, missing_drills, text_is_drawn,
-    BoardOptions, DesignFacts, DesignNotes, NativeBoard, TextChange, STALE_RESULT,
+    is_about_stale_fill, is_board, load_board, match_drills, missing_drills, BoardOptions,
+    DesignFacts, DesignNotes, NativeBoard, STALE_RESULT,
 };
 pub use board_plan::{plan_board, BoardPlan, UnfilledZone};
 pub use error::ConvertError;
