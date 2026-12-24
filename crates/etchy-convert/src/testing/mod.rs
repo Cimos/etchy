@@ -158,7 +158,12 @@ pub fn run_script(tool: &crate::Tool, forbidden: &[PathBuf]) -> String {
 pub fn with_harness(drawing: &Drawing, entry: &str) -> Vec<u8> {
     let entry = format!("RECORD=216|OwnerIndexAdditionalList=T|Name={entry}");
     let connector = "RECORD=215|Location.X=900|Location.Y=900|XSize=60|YSize=60".to_string();
+    with_later(drawing, &[connector, entry])
+}
+
+/// A sheet with these records in the stream for harnesses.
+pub fn with_later(drawing: &Drawing, records: &[String]) -> Vec<u8> {
     let main = stream(&drawing.0, drawing.0.len());
-    let later = stream(&[connector, entry], 2);
+    let later = stream(records, records.len());
     file(&[(MAIN, main), ("Additional", later)])
 }

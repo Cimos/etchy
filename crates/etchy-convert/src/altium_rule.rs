@@ -214,9 +214,9 @@ struct BusNet<'a> {
 /// them, and the nets of buses.
 type OnSheet<'a> = (BTreeMap<usize, &'a str>, BTreeSet<usize>, Vec<BusNet<'a>>);
 
-/// An entry of a harness connector: its name, the harness line it is on, and whether
-/// anything is on it.
-type Entry = (String, Option<usize>, bool);
+/// The entries of each harness connector by name, with the harness line that each is on and
+/// whether anything is on it.
+type Entries = HashMap<usize, HashMap<String, (Option<usize>, bool)>>;
 
 /// What is at an end of bus entries.
 struct End<'a> {
@@ -246,6 +246,8 @@ struct Rule<'a> {
     bus_nets: Vec<BusNet<'a>>,
     /// The entries that each harness type has anywhere, with the type of a harness in it.
     types: HashMap<&'a str, BTreeMap<String, &'a str>>,
+    /// The work to look up all entries of each type.
+    type_sizes: HashMap<&'a str, usize>,
 }
 
 /// Refuses the project if it has a connection that is not on the list.
@@ -266,6 +268,7 @@ pub(crate) fn check_joins(tree: &Tree, work: &Work<'_>) -> Result<(), ConvertErr
         labels: HashMap::new(),
         bus_nets: Vec::new(),
         types: HashMap::new(),
+        type_sizes: HashMap::new(),
     };
     let mut is_needed = false;
     for (sheet, own) in tree.sheets.iter().enumerate() {
@@ -575,7 +578,7 @@ impl<'a> Rule<'a> {
             on_harness.extend(group.things.iter().map(|t| (*t, harness)));
         }
         // The entries of each connector, and the harness line that each of them is on.
-        let mut entries: HashMap<usize, Vec<Entry>> = HashMap::new();
+        let mut entries: Entries = HashMap::new();
         self.work.steps(&[read.len() + 1, 10])?;
         for own in read {
             let What::HarnessEntry(connector) = own.thing.what else {
@@ -590,7 +593,7 @@ impl<'a> Rule<'a> {
             entries
                 .entry(connector)
                 .or_default()
-                .push((name, inner, is_met));
+                .insert(name, (inner, is_met));
         }
         // The lines whose connectors have something on every entry.
         let has_nets = self.whole_harnesses(sheet, &all, &kind_of_group, &entries, true)?;
@@ -776,11 +779,18 @@ impl<'a> Rule<'a> {
 
     /// Whether a sheet has no connector for a harness and the harnesses in it, or has every
     /// entry of all of them.
-    fn has_whole_type(&self, harness: &str, on_sheet: &HashMap<&str, BTreeSet<&String>>) -> bool {
+    fn has_whole_type(
+        &self,
+        harness: &str,
+        on_sheet: &HashMap<&str, BTreeSet<&String>>,
+    ) -> Result<bool, ConvertError> {
         let mut types: BTreeSet<&str> = BTreeSet::new();
         let mut next = vec![harness];
         while let Some(harness) = next.pop() {
             if let (true, Some(own)) = (types.insert(harness), self.types.get(harness)) {
+                // The entries are gone through here and compared below.
+                let size = self.type_sizes.get(harness).copied().unwrap_or(0);
+                self.work.steps(&[2, size + 1])?;
                 next.extend(own.values().copied().filter(|inner| !inner.is_empty()));
             }
         }
@@ -789,7 +799,8 @@ impl<'a> Rule<'a> {
             let own = on_sheet.get(harness);
             own.is_some_and(|own| wanted.into_iter().all(|(name, _)| own.contains(name)))
         };
-        types.iter().all(|harness| !on_sheet.contains_key(harness)) || types.iter().all(is_whole)
+        let has_none = types.iter().all(|harness| !on_sheet.contains_key(harness));
+        Ok(has_none || types.iter().all(is_whole))
     }
 
     /// The harness lines whose connectors have every entry of the harness, also those of the
@@ -799,7 +810,7 @@ impl<'a> Rule<'a> {
         sheet: usize,
         all: &BTreeMap<usize, Group>,
         kinds: &BTreeMap<usize, Line>,
-        entries: &HashMap<usize, Vec<Entry>>,
+        entries: &Entries,
         met: bool,
     ) -> Result<BTreeSet<usize>, ConvertError> {
         let read = &self.read[sheet];
@@ -807,7 +818,7 @@ impl<'a> Rule<'a> {
         // As often as there are harnesses in each other, and then no more changes.
         loop {
             let mut found = Vec::new();
-            self.work.steps(&[all.len() + 1, entries.len() + 1])?;
+            self.work.steps(&[all.len() + 1])?;
             for (n, group) in all.iter().filter(|(n, _)| kinds[n] == Line::Harness) {
                 if whole.contains(n) {
                     continue;
@@ -816,10 +827,15 @@ impl<'a> Rule<'a> {
                 let connectors: Vec<&Read<'_>> = on.filter(|r| r.kind == Kind::Connector).collect();
                 let harness = connectors.first().map(|c| c.thing.harness.as_str());
                 let wanted = harness.and_then(|h| self.types.get(h));
+                // Every entry can be looked up on every connector.
+                let size = harness.and_then(|h| self.type_sizes.get(h)).copied();
+                self.work
+                    .steps(&[connectors.len() + 1, size.unwrap_or(0) + 1])?;
+                self.work.steps(&[group.things.len() + 1])?;
                 let has = |name: &String, inner: &str| {
                     let own = connectors.iter().filter_map(|c| entries.get(&c.number));
-                    let mut own = own.flatten().filter(|(other, ..)| other == name);
-                    own.any(|(_, line, is_met)| match inner {
+                    let mut own = own.filter_map(|own| own.get(name));
+                    own.any(|(line, is_met)| match inner {
                         "" => *is_met || !met,
                         _ => line.is_some_and(|line| whole.contains(&line)),
                     })
@@ -848,7 +864,7 @@ impl<'a> Rule<'a> {
         spots: &BTreeMap<Point, Spot>,
         lines: &[(Line, &[Point])],
         group_of: &[usize],
-        entries: &HashMap<usize, Vec<Entry>>,
+        entries: &Entries,
         has_nets: &BTreeSet<usize>,
     ) -> Result<(), ConvertError> {
         let read = &self.read[sheet];
@@ -863,9 +879,10 @@ impl<'a> Rule<'a> {
                     .get(&own.number)
                     .into_iter()
                     .flatten()
-                    .map(|(name, ..)| name),
+                    .map(|(name, _)| name),
             );
         }
+        let mut whole_types: HashMap<&str, bool> = HashMap::new();
         for (n, group) in all.iter().filter(|(n, _)| kinds[n] == Line::Harness) {
             let on: Vec<&Read<'_>> = group.things.iter().map(|t| &read[*t]).collect();
             let ports = on.iter().filter(|r| r.thing.what == What::Port).count();
@@ -881,7 +898,16 @@ impl<'a> Rule<'a> {
             if let (Some(port), true) = (port, goes_on) {
                 // It takes the nets of a harness from the connectors on the sheet, also where
                 // those are on other lines.
-                if !self.has_whole_type(&port.thing.harness, &on_sheet) {
+                let harness = port.thing.harness.as_str();
+                let is_whole = match whole_types.get(harness) {
+                    Some(is_whole) => *is_whole,
+                    None => {
+                        let is_whole = self.has_whole_type(harness, &on_sheet)?;
+                        whole_types.insert(harness, is_whole);
+                        is_whole
+                    }
+                };
+                if !is_whole {
                     let what = format!(
                         "a harness that goes on to another sheet at {}, on a sheet with a \
                          connector for the harness {} that lacks an entry it has elsewhere",
@@ -1297,6 +1323,8 @@ impl<'a> Rule<'a> {
                 return self.refuse(n, own.thing.at[0], &format!("{} {why}", own.text()));
             }
         }
+        let size = |own: &BTreeMap<String, &str>| own.keys().map(|name| name.len() + 10).sum();
+        self.type_sizes = types.iter().map(|(of, own)| (*of, size(own))).collect();
         self.types = types;
         Ok(())
     }
@@ -1632,7 +1660,7 @@ mod tests {
     use super::*;
     use crate::altium_joins::table;
     use crate::testing::joins::{accepts, cases, forms, Case};
-    use crate::testing::{with_harness, Drawing};
+    use crate::testing::{with_harness, with_later, Drawing};
 
     fn wrong_in(case: &Case) -> Vec<String> {
         let key = (case.place, case.a.min(case.b), case.a.max(case.b));
@@ -1830,6 +1858,25 @@ mod tests {
             let e = check(&sheets, &Work::with(&cancel, 1_000_000_000, 1_000_000)).unwrap_err();
             assert!(e.contains("too much text"), "{e}");
         }
+        // Every entry of a harness against every connector on a line, and against every line.
+        let mut later: Vec<String> = Vec::new();
+        for _ in 0..500 {
+            later.push("RECORD=215|XSize=60|YSize=60".into());
+            later.push(format!("RECORD=217|OwnerIndex={}|Text=U", later.len() - 1));
+        }
+        let owner = later.len();
+        later.push("RECORD=215|XSize=60|YSize=60|Location.X=500".into());
+        later.push(format!("RECORD=217|OwnerIndex={owner}|Text=U"));
+        for n in 0..500 {
+            later.push(format!(
+                "RECORD=216|OwnerIndex={owner}|Name=E{n}|DistanceFromTop={}",
+                n + 1
+            ));
+        }
+        later.push("RECORD=218|LocationCount=2|X1=-500".into());
+        let sheets = [("a.SchDoc", with_later(&Drawing::new(), &later))];
+        let e = check(&sheets, &Work::with(&cancel, 1_000_000, 1_000_000)).unwrap_err();
+        assert!(e.contains("far too much"), "{e}");
         let mut d = Drawing::new();
         for n in 0..100 {
             d.add(format!("RECORD=25|Text=D{n}X[0..1023]|Location.X={n}"));
