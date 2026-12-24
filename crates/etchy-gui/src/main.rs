@@ -134,6 +134,8 @@ mod native {
         }
         let open = |(renderer, multisampling)| {
             let native_options = eframe::NativeOptions {
+                #[cfg(windows)]
+                wgpu_options: direct3d(),
                 viewport: viewport.clone(),
                 renderer,
                 multisampling,
@@ -183,6 +185,22 @@ mod native {
             ))
             .show();
         ExitCode::from(2)
+    }
+
+    /// Direct3D with the shader compiler that is part of Windows. By default it looks for
+    /// `dxcompiler.dll` first, also in the current folder, which can be a design from
+    /// someone else.
+    #[cfg(windows)]
+    fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
+        use eframe::{egui_wgpu, wgpu};
+        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        let instance = &mut setup.instance_descriptor;
+        instance.backends = wgpu::Backends::DX12;
+        instance.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        egui_wgpu::WgpuConfiguration {
+            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        }
     }
 
     /// The renderers to try in turn, with the samples per pixel for each. Some drivers have
