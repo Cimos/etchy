@@ -222,9 +222,8 @@ pub(crate) fn check_joins(tree: &Tree, work: &Work<'_>) -> Result<(), ConvertErr
         on_harness: Vec::new(),
     };
     let mut is_needed = false;
-    for sheet in 0..tree.sheets.len() {
+    for (sheet, own) in tree.sheets.iter().enumerate() {
         let read = rule.read_things(sheet)?;
-        let own = &tree.sheets[sheet];
         is_needed |= !own.buses.is_empty()
             || !own.harness_lines.is_empty()
             || read.iter().any(Read::is_special);
