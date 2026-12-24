@@ -73,11 +73,15 @@ def inside(path, folders):
     """Whether a path is in one of these folders, given by their identity: where it is
     named, where it really is, or at any link between. Whoever can change a link decides
     where it leads. Every folder above a place is a place on the way as well, but not where
-    a drive letter stands for a folder, so those above the real path are looked at too."""
+    a drive letter stands for a folder, so those above the real one are looked at too."""
     if not folders:
         return False
-    if any(identity(place) in folders for place in places(path)):
-        return True
+    for place in places(path):
+        if identity(place) in folders:
+            return True
+        # A drive can be a folder of a design by another name.
+        if os.path.dirname(place) == place and any(identity(p) in folders for p in above(os.path.realpath(place))):
+            return True
     return any(identity(place) in folders for place in above(os.path.realpath(path)))
 
 
@@ -186,10 +190,14 @@ def guard(folder):
     def text(path):
         return os.fsdecode(os.fspath(path))
 
+    def paths_in(args):
+        # Only for events that are about files. Others can have any bytes, such as the code
+        # of a module that is imported late, and Windows takes only UTF-8 for a path.
+        # A number stands for a file that is open already.
+        return [text(a) for a in args if isinstance(a, (str, bytes, os.PathLike))]
+
     def allowed(event, args):
         family = event.partition(".")[0]
-        # A number stands for a file that is open already.
-        paths = [text(a) for a in args if isinstance(a, (str, bytes, os.PathLike))]
         if event == "open":
             if isinstance(args[0], int):
                 return True
@@ -198,13 +206,14 @@ def guard(folder):
             writes = writes or isinstance(flags, int) and flags & write_flags
             return not writes and not is_remote(path)
         if event == "ctypes.dlopen":
+            paths = paths_in(args)
             name = os.path.basename(paths[0]) if paths else ""
             local = bool(paths) and not is_remote(paths[0]) and not inside(paths[0], folder)
             return local and bool(icu.fullmatch(name))
         if event.startswith(starts) or family in families:
             return False
         if event in only_read:
-            return not any(map(is_remote, paths))
+            return not any(map(is_remote, paths_in(args)))
         return family not in changes or event in ("os.putenv", "os.unsetenv")
 
     def check(event, args):

@@ -266,16 +266,16 @@ fn is_inside_by(
         Ok(place) => folders.contains(&place),
         Err(_) => true,
     };
-    // Every folder above a place is a place on the way as well.
-    if on_the_way(&path, is_design) {
-        return true;
-    }
-    // A drive letter can stand for a folder, and then the folders above that are not on
-    // the way.
-    match fs::canonicalize(&path) {
-        Ok(real) => real.ancestors().any(is_design),
-        Err(_) => identity(&path).is_err(),
-    }
+    // Every folder above a place is a place on the way as well. Only a drive letter can
+    // stand for a folder, and then those above that folder are looked at too.
+    on_the_way(&path, |place| {
+        is_design(place)
+            || (place.parent().is_none()
+                && match fs::canonicalize(place) {
+                    Ok(real) => real.ancestors().any(is_design),
+                    Err(_) => identity(place).is_err(),
+                })
+    })
 }
 
 /// With links followed, so that one folder can't pass under two names.
@@ -582,12 +582,22 @@ mod tests {
             .into_iter()
             .find(|d| !Path::new(&format!(r"{d}\")).exists() && subst(&[d.as_ref(), bin.as_ref()]))
             .expect("a free drive letter");
-        let found = is_inside(
-            Path::new(&format!(r"{drive}\x.exe")),
-            &[t.path().join("design")],
-        );
+        let design = [t.path().join("design")];
+        let at = |name: &str| std::path::PathBuf::from(format!(r"{drive}\{name}"));
+        // Also one that is not there, and a link in the design that leads out of it.
+        let found = is_inside(&at("x.exe"), &design) && is_inside(&at(""), &design);
+        let tools = t.path().join("tools");
+        fs::create_dir(&tools).unwrap();
+        let link = bin.join("out");
+        let is_linked = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &tools])
+            .status();
+        let is_linked = is_linked.is_ok_and(|s| s.success());
+        let found = found && (!is_linked || is_inside(&at(r"out\x.exe"), &design));
+        let outside = is_inside(&tools.join("x.exe"), &design);
         subst(&[drive.as_ref(), "/D".as_ref()]);
-        assert!(found);
+        assert!(found && is_linked && !outside);
     }
 
     /// On Windows and macOS `DESIGN` is `design`. Elsewhere it is another folder, and
