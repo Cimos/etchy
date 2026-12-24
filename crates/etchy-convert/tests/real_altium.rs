@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
+use etchy_circuit::BoardNet;
 use etchy_convert::altium_joins::{cell, table, Row, TABLE};
 use etchy_convert::testing::joins::{accepts, cases, forms, longer_ways, threes, Case, Project};
 use etchy_convert::testing::random;
@@ -636,18 +637,14 @@ fn boards_are_read_whole_from_the_copy() {
             };
             if !number.is_empty() {
                 let nets = wanted.entry(format!("{part}.{number}")).or_default();
-                nets.extend(Some(net.to_string()).filter(|net| !net.is_empty()));
+                nets.insert(net.to_string());
             }
         }
-        let alone = board
-            .unconnected
-            .iter()
-            .map(|pin| (pin.to_string(), BTreeSet::new()));
-        let pins = board
-            .pins
-            .iter()
-            .map(|(pin, nets)| (pin.to_string(), nets.clone()));
-        let got: BTreeMap<_, _> = pins.chain(alone).collect();
+        let name = |net: &Option<BoardNet>| net.as_ref().map_or(String::new(), |n| n.name.clone());
+        let pins = board.pins.iter();
+        let got: BTreeMap<_, _> = pins
+            .map(|(pin, nets)| (pin.to_string(), nets.iter().map(name).collect()))
+            .collect();
         eprintln!("{}: {} pins", path.display(), got.len());
         assert_eq!(got, wanted);
     }

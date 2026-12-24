@@ -206,15 +206,20 @@ numbers that name parts and pins are used to find the same pin on both sides.
   part, pad or net is left out.
 - **It is only a warning.** The board does not decide what is in the list of changes, and
   never changes the exit code. A design that is refused stays refused.
-- **It comes first if it has to.** If the list has no net change and a board does not agree,
-  the check is shown above the list. If the two boards do not agree in the same way, it also
-  says that a net change may be missing.
-- **It says how much was compared:** the number of pins that agree, and how many pins of the
-  schematic have no pad or are on a part that the board does not have. Without a board, or
-  with one that can't be read, it says that nothing was checked, and why.
-- Names of nets do not matter, only which pins are together. If several pads have the number
-  of one pin, the pin counts as on the nets of all of them. In Altium the pads are found as
-  the symbol says.
+- **It comes first if it has to.** If the two boards do not agree with their schematics in the
+  same way, and some of those pins are in no net change of the list, the check is shown above
+  the list. It names the pins and says that a net change may be missing. It is also above the
+  list if that has no net change and a board does not agree.
+- **It says how much was compared:** the number of pins that agree, and how many could not be
+  compared. Those have no pad, are on a part that the board does not have or that is marked as
+  not on the board, or are only joined with pins that the other side does not have. Without a
+  board, or with one that can't be read, it says that nothing was checked, and why.
+- Names of nets do not matter, only which pins are together. Two nets of one name in an
+  Altium board are still two.
+- **A pin can have several pads,** with one number or, in Altium, as the symbol says. If they
+  are not all on one net, the pin is named and does not count as agreeing. It does not join
+  the nets of its pads either: a net that is whole only through such a pin is reported as cut.
+  In a KiCad board an opening for paste that has no net is not counted as a pad.
 
 What it does not show:
 

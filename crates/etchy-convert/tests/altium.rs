@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use etchy_circuit::WarningKind;
+use etchy_circuit::{Pin, WarningKind};
 use etchy_convert::testing::{fake_python, pcb_doc, write_project, Drawing};
 use etchy_convert::{
     altium_board_nets, compare_schematics, design_files, design_folders, find_altium_python,
@@ -1442,8 +1442,8 @@ fn several_boards_are_read_and_one_can_fail() {
         let board = boards[n].as_ref().unwrap();
         assert_eq!(board.file, files[n]);
         let pins: Vec<String> = board.pins.keys().map(|p| p.to_string()).collect();
-        assert_eq!(pins, ["R1.1", "R1.2", "U1.7"]);
-        assert_eq!(board.unconnected.len(), 1);
+        assert_eq!(pins, ["R1.1", "R1.2", "U1.7", "U1.8"]);
+        assert_eq!(board.pins[&Pin::new("U1", "8")], [None].into());
     }
     let errors: Vec<&str> = boards
         .iter()
@@ -1503,7 +1503,7 @@ fn a_project_is_checked_against_the_boards_that_it_lists() {
     ];
     let text = summary(&load("new", &drawing(), &boards));
     for part in [
-        "! The list has no net change, but",
+        "! The boards of the two revisions do not agree with their schematics in the same way",
         "  old: 4 pins agree with one.PcbDoc.",
         "! new: 2 of 4 pins agree with one.PcbDoc.",
         "new: panel.PcbDoc not checked: only 0 of its 2 parts are on the schematic",
@@ -1522,12 +1522,13 @@ fn a_project_is_checked_against_the_boards_that_it_lists() {
         &[("1.PcbDoc", &one), ("2.PcbDoc", &two)],
     ));
     assert!(
-        text.contains("new: 2 pins agree with 1.PcbDoc.\n  new: 2 pins agree with 2.PcbDoc."),
+        text.contains("new: 1 pin agrees with 1.PcbDoc. 1 pin could not be compared: 1 pin is only joined with \
+             pins that the other side does not have (R1.2).\n  new: 1 pin agrees with 2.PcbDoc."),
         "{text}"
     );
     let text = summary(&load("half", &drawing(), &[("1.PcbDoc", &one)]));
     assert!(
-        text.contains("1 part is not on the board (R2). The board may be behind"),
+        text.contains("1 part is not on the board (R2), and 1 pin is only"),
         "{text}"
     );
 

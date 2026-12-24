@@ -872,3 +872,33 @@ fn a_broken_connection_is_named_by_the_board() {
     let same = compare_schematics(&broken, &broken).unwrap();
     assert!(same.board_lines().first && !same.any_changes());
 }
+
+/// A pin gets a second pad, and that one and all pads after it go to another net. Nothing on
+/// the board joins the two halves of GND then.
+#[test]
+fn a_net_that_only_one_pin_holds_together_is_cut() {
+    let Some(tool) = kicad() else { return };
+    let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    for (path, bytes) in contents(&Path::new(&demos).join("interf_u")) {
+        fs::write(temp.path().join(path.file_name().unwrap()), bytes).unwrap();
+    }
+    let path = temp.path().join("interf_u.kicad_sch");
+    let load = || load_schematic(&path, &tool, &Cancel::default()).unwrap();
+    let good = load();
+    let board = path.with_extension("kicad_pcb");
+    let text = fs::read_to_string(&board).unwrap();
+    let part = text.find("\"Reference\" \"U1\"").unwrap();
+    let pad = part + text[part..].find("(pad \"10\"").unwrap();
+    let rest = text[pad..].replace("\"GND\"", "\"GND_B\"");
+    let end = pad + text[pad..].find("(pad \"11\"").unwrap();
+    fs::write(&board, format!("{}{rest}", &text[..end])).unwrap();
+    let report = compare_schematics(&good, &load()).unwrap();
+    let lines = report.board_lines();
+    eprintln!("{:#?}", lines.lines);
+    let has = |part: &str| lines.lines.iter().any(|(_, text)| text.contains(part));
+    assert!(lines.first && has("new: joined on the schematic, apart on the board: GND is"));
+    assert!(has("1 pin has pads that are not all on one net (U1.10)"));
+}

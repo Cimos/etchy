@@ -259,7 +259,8 @@ fn pads_to_pins(
         ..BoardNets::default()
     };
     for (pad, nets) in &board.pins {
-        count(pad, nets.iter().map(|net| net.len() + 50).sum())?;
+        let names = nets.iter().flatten().map(|net| net.name.len());
+        count(pad, names.map(|name| name + 50).sum())?;
         for pin in to_pins(pad) {
             out.pins
                 .entry(pin)
@@ -267,11 +268,6 @@ fn pads_to_pins(
                 .extend(nets.iter().cloned());
         }
     }
-    for pad in &board.unconnected {
-        count(pad, 0)?;
-    }
-    let alone = board.unconnected.iter().flat_map(to_pins);
-    out.unconnected = alone.filter(|pin| !out.pins.contains_key(pin)).collect();
     Ok(out)
 }
 
@@ -1879,6 +1875,23 @@ mod tests {
         assert!(count_units(&said, &Work::new(&Cancel::default())).is_err());
     }
 
+    /// The pads of one pin are not joined by it, also if they have numbers of their own.
+    #[test]
+    fn a_pin_with_several_pads_keeps_all_their_nets() {
+        let to_pin = |pads: [&'static str; 3]| pads.map(|pad| (pad, ["1"].into())).into();
+        let maps: PadMaps<'_> = HashMap::from([("U1", to_pin(["1", "7", "33"]))]);
+        let nets = [("1", Some("GND")), ("7", Some("GND_B")), ("33", None)];
+        let nets = nets.map(|(pad, net)| (Pin::new("U1", pad), [net.map(Into::into)].into()));
+        let board = BoardNets {
+            pins: nets.into(),
+            ..BoardNets::default()
+        };
+        let cancel = Cancel::default();
+        let got = pads_to_pins(board, &maps, &Work::new(&cancel)).unwrap();
+        let all = [None, Some("GND".into()), Some("GND_B".into())];
+        assert_eq!(got.pins, [(Pin::new("U1", "1"), all.into())].into());
+    }
+
     /// One pad for many pins, each time with the names of its nets.
     #[test]
     fn pads_times_pins_are_limited() {
@@ -1886,7 +1899,11 @@ mod tests {
         let pads = HashMap::from([("1", numbers.iter().map(String::as_str).collect())]);
         let maps: PadMaps<'_> = HashMap::from([("U1", pads)]);
         let board = |part: &str| BoardNets {
-            pins: [(Pin::new(part, "1"), ["N".repeat(1000)].into())].into(),
+            pins: [(
+                Pin::new(part, "1"),
+                [Some("N".repeat(1000).as_str().into())].into(),
+            )]
+            .into(),
             ..BoardNets::default()
         };
         let cancel = Cancel::default();

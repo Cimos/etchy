@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::{env, fs};
 
 use cfb::CompoundFile;
-use etchy_circuit::{check_board, BoardResult, Circuit, Pin};
+use etchy_circuit::{check_board, BoardNet, BoardPins, BoardResult, Circuit, Pin};
 use etchy_kicad::{parse_tree, Limits, Node};
 use serde::Deserialize;
 
@@ -43,11 +43,8 @@ const TIME_LIMIT: Duration = Duration::from_secs(180);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BoardNets {
     pub file: PathBuf,
-    /// Pads with a net. Several pads can have one number, and then the pin is on the nets
-    /// of all of them.
-    pub pins: BTreeMap<Pin, BTreeSet<String>>,
-    /// Pads that are on no net.
-    pub unconnected: BTreeSet<Pin>,
+    /// Several pads can have one number, and then the pin has the nets of all of them.
+    pub pins: BoardPins,
     /// Parts that the board says are only on it, such as mounting holes.
     pub board_only: BTreeSet<String>,
     pub warnings: Vec<String>,
@@ -59,34 +56,26 @@ impl BoardNets {
         &mut self,
         part: &str,
         pad: &str,
-        net: Option<&str>,
+        net: Option<BoardNet>,
         work: &Work<'_>,
     ) -> Result<(), ConvertError> {
-        let names = [part, pad, net.unwrap_or_default()];
+        let names = [part, pad, net.as_ref().map_or("", |net| &net.name)];
         if names.iter().any(|name| name.len() > MAX_NAME) {
             return Err(ConvertError::Design(format!(
                 "a part, pad or net of the board has a name of over {MAX_NAME} bytes"
             )));
         }
         work.text(&[names.iter().map(|name| name.len() + 50).sum()])?;
-        let pin = Pin::new(part, pad);
-        match net.filter(|net| !net.is_empty()) {
-            Some(net) => {
-                self.unconnected.remove(&pin);
-                self.pins.entry(pin).or_default().insert(net.into());
-            }
-            None if self.pins.contains_key(&pin) => {}
-            None => {
-                self.unconnected.insert(pin);
-            }
-        }
+        self.pins
+            .entry(Pin::new(part, pad))
+            .or_default()
+            .insert(net);
         Ok(())
     }
 
     /// The numbers of the parts that have pads.
     pub fn parts(&self) -> BTreeSet<&str> {
-        let pins = self.pins.keys().chain(&self.unconnected);
-        pins.map(|pin| pin.part.as_str()).collect()
+        self.pins.keys().map(|pin| pin.part.as_str()).collect()
     }
 
     /// What stands in the way of telling the pads apart.
@@ -171,10 +160,11 @@ pub fn kicad_board_nets(path: &Path, cancel: &Cancel) -> Result<BoardNets, Conve
                 }
                 _ => None,
             };
-            Some((own, net.map(without_count)))
+            let net = net.map(without_count).filter(|net| !net.is_empty());
+            Some((own, net, is_on_copper(pad)))
         });
         if number.is_empty() || number == "REF**" {
-            nameless += usize::from(pads.any(|(_, net)| net.is_some_and(|net| !net.is_empty())));
+            nameless += usize::from(pads.any(|(_, net, _)| net.is_some()));
             continue;
         }
         *numbers.entry(number.into()).or_default() += 1;
@@ -185,12 +175,27 @@ pub fn kicad_board_nets(path: &Path, cancel: &Cancel) -> Result<BoardNets, Conve
         if is_board_only {
             out.board_only.insert(number.into());
         }
-        for (pad, net) in pads {
-            out.add(number, pad, net, work)?;
+        for (pad, net, is_on_copper) in pads {
+            if net.is_none() && !is_on_copper {
+                // It says nothing about the other pads of the pin.
+                out.pins.entry(Pin::new(number, pad)).or_default();
+                continue;
+            }
+            out.add(number, pad, net.map(BoardNet::from), work)?;
         }
     }
     out.check_parts(numbers, nameless);
     Ok(out)
+}
+
+/// A pad can be only an opening for paste or in the mask.
+fn is_on_copper(pad: &[Node]) -> bool {
+    let layers = pad.iter().find(|node| name_of(node) == Some("layers"));
+    let layers = layers.and_then(Node::as_list);
+    layers.is_none_or(|all| {
+        let mut names = all.iter().filter_map(Node::text);
+        names.any(|name| name.ends_with(".Cu"))
+    })
 }
 
 /// Pins that are marked as not connected can share a net on the schematic, and the board
@@ -212,20 +217,31 @@ fn lists_in_board(bytes: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
     let mut out = Vec::new();
     let mut depth = 0_usize;
     let mut start = 0;
-    let mut in_text = false;
+    let mut is_new_line = true;
     let mut at = 0;
+    let end_of = |from: usize, is_end: fn(&u8) -> bool| {
+        let end = bytes[from..].iter().position(is_end);
+        end.map_or(bytes.len(), |end| from + end)
+    };
     while at < bytes.len() {
         let here = at;
         at += 1;
+        let is_first = is_new_line;
+        is_new_line = match bytes[here] {
+            b'\n' => true,
+            blank => is_new_line && blank.is_ascii_whitespace(),
+        };
         match bytes[here] {
-            b'\\' if in_text => at += 1,
-            b'"' => in_text = !in_text,
-            _ if in_text => {}
-            // The rest of the line is a comment.
-            b'#' => {
-                let line = bytes[at..].iter().position(|b| *b == b'\n');
-                at = line.map_or(bytes.len(), |end| at + end);
-            }
+            blank if blank.is_ascii_whitespace() => {}
+            b'"' => loop {
+                at = end_of(at.min(bytes.len()), |b| matches!(b, b'"' | b'\\')) + 1;
+                if bytes.get(at - 1) != Some(&b'\\') {
+                    break;
+                }
+                at += 1;
+            },
+            // As in KiCad, a comment is a line that starts with this.
+            b'#' if is_first => at = end_of(at, |b| *b == b'\n'),
             b'(' => {
                 if depth == 0 && first_word(&bytes[here..]) != b"kicad_pcb" {
                     return Err("it is not a KiCad board");
@@ -244,7 +260,8 @@ fn lists_in_board(bytes: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
                     _ => {}
                 }
             }
-            _ => {}
+            // Quotes and `#` inside a word are part of it.
+            _ => at = end_of(at, |b| b.is_ascii_whitespace() || matches!(b, b'(' | b')')),
         }
     }
     Err("it ends too early, or is not a KiCad board")
@@ -253,7 +270,7 @@ fn lists_in_board(bytes: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
 /// The word that a list starts with.
 fn first_word(list: &[u8]) -> &[u8] {
     let list = list.strip_prefix(b"(").unwrap_or(list).trim_ascii_start();
-    let is_end = |b: &u8| b.is_ascii_whitespace() || b"()\"".contains(b);
+    let is_end = |b: &u8| b.is_ascii_whitespace() || b"()".contains(b);
     &list[..list.iter().position(is_end).unwrap_or(list.len())]
 }
 
@@ -556,15 +573,15 @@ fn joined(
     }
     // Two nets of one name are still two.
     let mut same: BTreeMap<&str, usize> = BTreeMap::new();
-    let nets: Vec<String> = answer
+    let nets: Vec<BoardNet> = answer
         .nets
         .iter()
         .map(|name| {
             let count = same.entry(name).or_default();
             *count += 1;
-            match *count {
-                1 => name.clone(),
-                n => format!("{name} ({n})"),
+            BoardNet {
+                name: name.clone(),
+                copy: *count - 1,
             }
         })
         .collect();
@@ -586,7 +603,7 @@ fn joined(
         if part.number().is_empty() {
             nameless.extend(net.map(|_| at));
         } else if !pad.is_empty() {
-            out.add(part.number(), pad, net.map(String::as_str), work)
+            out.add(part.number(), pad, net.cloned(), work)
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -695,13 +712,9 @@ fn compared(
     let all: Vec<BTreeSet<String>> = boards.iter().map(parts).collect();
     let one = |(n, board): (usize, BoardNets)| {
         let way = way_to(root, &board.file);
-        let mut pins = board.pins;
-        for pin in board.unconnected {
-            pins.entry(pin).or_default();
-        }
         let work = Work::with(cancel, MAX_STEPS, 0);
         let count = |steps: usize| work.steps(&[steps]);
-        let mut check = match check_board(circuit, &pins, &board.board_only, count) {
+        let mut check = match check_board(circuit, &board.pins, &board.board_only, count) {
             Ok(check) => check,
             Err(e) => {
                 return BoardResult::NotChecked {
@@ -715,13 +728,15 @@ fn compared(
             others.any(|(_, parts)| parts.contains(part))
         };
         let mut left_out = 0;
-        check.parts_missing.retain(|part| {
-            let is_elsewhere = elsewhere(part);
-            if is_elsewhere {
-                left_out += circuit.parts()[part].pins.len();
-            }
-            !is_elsewhere
-        });
+        for parts in [&mut check.parts_missing, &mut check.parts_left_out] {
+            parts.retain(|part| {
+                let is_elsewhere = elsewhere(part);
+                if is_elsewhere {
+                    left_out += circuit.parts()[part].pins.len();
+                }
+                !is_elsewhere
+            });
+        }
         check.pins_not_checked -= left_out;
         BoardResult::Checked {
             board: way,
@@ -746,12 +761,15 @@ mod tests {
 
     /// Every pin with its nets, as `R1.1 GND`.
     fn list(board: &BoardNets) -> Vec<String> {
+        let name = |net: &Option<BoardNet>| match net {
+            None => "-".to_string(),
+            Some(net) => net.name.clone() + &"'".repeat(net.copy),
+        };
         let pins = board.pins.iter().map(|(pin, nets)| {
-            let nets: Vec<&str> = nets.iter().map(String::as_str).collect();
+            let nets: Vec<String> = nets.iter().map(name).collect();
             format!("{pin} {}", nets.join("+"))
         });
-        let alone = board.unconnected.iter().map(|pin| format!("{pin} -"));
-        pins.chain(alone).collect()
+        pins.collect()
     }
 
     #[test]
@@ -790,11 +808,36 @@ mod tests {
             (footprint "R" (property "Reference" "R1") (pad "2" smd rect (net "B"))))"#,
         )
         .unwrap();
-        assert_eq!(list(&board), ["H1.1 GND", "R1.1 A", "R1.2 B", "U1.1 A+B"]);
+        assert_eq!(list(&board), ["H1.1 GND", "R1.1 A", "R1.2 B", "U1.1 -+A+B"]);
         assert_eq!(board.board_only, ["H1".to_string()].into());
         assert_eq!(board.parts(), ["H1", "R1", "U1"].into());
         assert!(board.warnings[0].contains("one number") && board.warnings[0].ends_with(": R1"));
         assert!(board.warnings[1].starts_with("1 parts on the board"));
+    }
+
+    /// An opening for paste has the number of its pad, and nothing to connect.
+    #[test]
+    fn a_pad_that_is_not_copper_is_not_unconnected() {
+        let board = kicad(
+            r#"(kicad_pcb (footprint "U" (property "Reference" "U1")
+              (pad "1" smd rect (layers "F.Paste")) (pad "1" smd rect (layers "F.Cu" "F.Mask") (net "A"))
+              (pad "2" smd rect (layers "*.Cu")) (pad "2" smd rect (layers "F.Cu") (net "A"))
+              (pad "3" smd rect (layers "F.Paste"))))"#,
+        );
+        assert_eq!(list(&board.unwrap()), ["U1.1 A", "U1.2 -+A", "U1.3 "]);
+    }
+
+    /// KiCad 5 writes these without quotes.
+    #[test]
+    fn a_hash_or_quote_inside_a_word_belongs_to_it() {
+        let board = kicad(
+            "(kicad_pcb (net 1 /CS#) (net 2 A\"B)\n  # one \" or (\n(module R (fp_text reference R1)
+             (pad 1 smd rect (net 1 /CS#)) (pad 2 smd rect (net 2 A\"B)) (pad 3 smd rect (net 1))))",
+        );
+        assert_eq!(
+            list(&board.unwrap()),
+            ["R1.1 /CS#", "R1.2 A\"B", "R1.3 /CS#"]
+        );
     }
 
     #[test]
@@ -814,7 +857,8 @@ mod tests {
             assert_eq!(without_count(net), net);
         }
         // Brackets in text, and quotes with a backslash before them.
-        let text = r#"(kicad_pcb # a ") comment
+        let text = r#"(kicad_pcb
+            # a ") comment
             (footprint "a)\" (net" (property "Reference" "R1")
             (pad "1" smd rect (net "N(1)\\"))))"#;
         assert_eq!(list(&kicad(text).unwrap()), [r"R1.1 N(1)\"]);
@@ -866,7 +910,7 @@ mod tests {
             |stored: &Stored, answer| joined(path, stored, answer, &Work::with(&cancel, 0, 10_000));
         let board = own(&stored(3, 7), answer()).unwrap();
         // The number that the board shows, and nets of one name as two.
-        let expected = ["R1_CH1.1 A", "R1_CH1.2 A (2)", "U1.EP GND", "U1.3 -"];
+        let expected = ["R1_CH1.1 A", "R1_CH1.2 A'", "U1.3 -", "U1.EP GND"];
         assert_eq!(list(&board), expected);
         assert!(board.warnings[0].starts_with("1 parts"));
         let e = own(&stored(3, 8), answer()).unwrap_err();
@@ -894,7 +938,7 @@ mod tests {
         }
         let mut board = BoardNets::default();
         let work = Work::with(&cancel, 0, 1_000);
-        let mut add = |n: usize| board.add(&format!("R{n}"), "1", Some("NET"), &work);
+        let mut add = |n: usize| board.add(&format!("R{n}"), "1", Some("NET".into()), &work);
         assert!(add(1).is_ok());
         assert!((2..100).any(|n| add(n).is_err()));
 

@@ -642,7 +642,12 @@ mod tests {
         use etchy_circuit::{check_board, BoardResult};
         let with = |apart: bool| {
             let mut s = schematic(&[("R1", "1k", 2)], &[("A", "R1.1 R1.2")]);
-            let net = |n: u8| [format!("N{}", if apart { n } else { 0 })].into();
+            let net = |n: u8| {
+                [Some(
+                    format!("N{}", if apart { n } else { 0 }).as_str().into(),
+                )]
+                .into()
+            };
             let pins = [1, 2].map(|n| (Pin::new("R1", n.to_string()), net(n)));
             let no_limit = |_| Ok::<_, ()>(());
             let check =

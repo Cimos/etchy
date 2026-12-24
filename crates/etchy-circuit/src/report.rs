@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::board_report::{board_lines, BoardLines, BoardResult, HEADING};
+use crate::board_report::{board_lines, BoardLines, BoardResult, Listed, HEADING};
 use crate::nets::{sheet_paths_changed, NetChange, NetChanges, NetKind, SheetRename};
 use crate::parts::same_value;
 use crate::variants::VariantChange;
@@ -223,15 +223,8 @@ impl CircuitReport {
 
     /// What to say about the boards, under [`Self::BOARD_HEADING`].
     pub fn board_lines(&self) -> BoardLines {
-        let renumbered = self.parts.iter().filter_map(|p| match p {
-            PartChange::Renumbered { old, new } => Some((old.as_str(), new.as_str())),
-            _ => None,
-        });
-        let only_names = [NetKind::Renamed, NetKind::AutoRenamed];
-        let mut changes = self.nets.changes.iter();
-        let any_net_change = changes.any(|c| !only_names.contains(&c.kind));
-        let (old, new) = (&self.old.boards, &self.new.boards);
-        board_lines(old, new, &renumbered.collect(), any_net_change)
+        let listed = Listed::new(&self.parts, &self.nets.changes);
+        board_lines(&self.old.boards, &self.new.boards, &listed)
     }
 
     pub const BOARD_HEADING: &'static str = HEADING;
@@ -1281,10 +1274,10 @@ Read with KiCad 10.0.5
     }
 
     fn checked(schematic: &Circuit, board: &[(&str, &str)]) -> BoardResult {
-        let mut pins: BTreeMap<Pin, BTreeSet<String>> = BTreeMap::new();
+        let mut pins = crate::BoardPins::new();
         for (name, own) in board {
             for pin in crate::testing::pins(own) {
-                pins.entry(pin).or_default().insert(name.to_string());
+                pins.entry(pin).or_default().insert(Some((*name).into()));
             }
         }
         BoardResult::Checked {
@@ -1375,7 +1368,7 @@ No changes.
         let lines: Vec<String> = r.summary().lines().map(String::from).collect();
         assert_eq!(lines[0], "CHECKED AGAINST THE BOARD");
         assert!(
-            lines[1].starts_with("! The list has no net change, but"),
+            lines[1].contains("same way, and no net change in the list has R3.1. A net change"),
             "{lines:?}"
         );
         assert_eq!(lines[2], "  old: 6 pins agree with main.kicad_pcb.");
@@ -1384,7 +1377,7 @@ No changes.
         assert!(lines[4].starts_with("! new: apart on the schematic, joined on the board: A, B"));
         assert!(lines[5].starts_with("! new: joined on") && lines[5].contains("(R3.1 / "));
 
-        // With a net change in the list it is at the end, without that line.
+        // With that net change in the list it is at the end, without that line.
         let other = three(&[("A", "R1.1 R2.1"), ("B", "R1.2 R2.2 R3.2")]);
         let own = vec![checked(&other, &NETS)];
         let r = with_boards((&c, &other), vec![checked(&c, &NETS)], own);
@@ -1394,6 +1387,34 @@ No changes.
             "{text}"
         );
         assert!(!text.contains("may be missing"), "{text}");
+
+        // Another net change in the list does not hide it.
+        let nets = [("A", "R1.1 R2.1 R3.1"), ("B", "R1.2 R3.2")];
+        let other = three(&nets);
+        let r = with_boards(
+            (&c, &other),
+            vec![checked(&c, &NETS)],
+            vec![checked(
+                &other,
+                &[moved[0], ("B", "R1.2 R3.2 R3.1"), ("-", "R2.2")],
+            )],
+        );
+        let lines = r.board_lines();
+        assert!(
+            lines.first && lines.lines[0].1.contains("the list has R3.1. A net"),
+            "{lines:?}"
+        );
+
+        // A board that was not changed with the schematic is explained by the list.
+        let other = three(&[("A", "R1.1 R2.1"), ("B", "R1.2 R2.2 R3.2 R3.1")]);
+        let r = with_boards(
+            (&c, &other),
+            vec![checked(&c, &NETS)],
+            vec![checked(&other, &NETS)],
+        );
+        let lines = r.board_lines();
+        assert!(!lines.first && lines.lines.iter().any(|(mark, _)| *mark == '!'));
+        assert!(!r.summary().contains("may be missing"));
 
         // A rename is no net change, and does not make it another mismatch.
         let renamed = three(&[("AA", NETS[0].1), NETS[1]]);
@@ -1431,7 +1452,7 @@ No changes.
         assert_eq!(lines.len(), 1 + 5 + 1, "{lines:?}");
         assert!(lines[0]
             .1
-            .contains("20 pins could not be compared: 10 parts are not on the board"));
+            .contains("30 pins could not be compared: 10 parts are not on the board"));
         assert!(
             lines[0].1.contains("(R31, R32, R33, R34 and 6 more)"),
             "{lines:?}"
@@ -1441,6 +1462,61 @@ No changes.
             lines[6].1.contains("and 5 more, which the JSON report has"),
             "{lines:?}"
         );
+    }
+
+    /// The same pin is apart in both, and the list says what else is new on that net.
+    #[test]
+    fn a_net_that_grows_does_not_make_its_mismatch_another_one() {
+        let nets = |to: usize| {
+            let mut own = all_pins(1, to);
+            own.push_str("U1.400");
+            own
+        };
+        let c = |to| circuit(vec![part("U1", "u", "", 400)], &[("A", &nets(to))]);
+        let on_board =
+            |c: &Circuit, to| vec![checked(c, &[("A", &all_pins(1, to)), ("X", "U1.400")])];
+        let (old, new) = (c(300), c(350));
+        let r = with_boards((&old, &new), on_board(&old, 300), on_board(&new, 350));
+        assert!(!r.board_lines().first, "{}", r.summary());
+        // Not so if another pin is apart as well.
+        let mut wrong = all_pins(1, 350).replace("U1.7 ", "");
+        wrong.push_str("U1.400");
+        let own = vec![checked(&new, &[("A", &wrong), ("X", "U1.7")])];
+        let r = with_boards((&old, &new), on_board(&old, 300), own);
+        assert!(
+            r.board_lines().lines[0]
+                .1
+                .contains("has U1.400, U1.7. A net"),
+            "{}",
+            r.summary()
+        );
+    }
+
+    #[test]
+    fn what_a_board_can_not_answer_is_counted_with_the_reason() {
+        let mut parts: Vec<_> = three(&NETS).parts().values().cloned().collect();
+        parts[2].fields.insert(FIELD_ON_BOARD.into(), "no".into());
+        let c = circuit(
+            parts,
+            &[("A", "R1.1 R2.1"), ("B", "R1.2 R3.2"), ("C", "R2.2 R3.1")],
+        );
+        let own = || {
+            vec![checked(
+                &c,
+                &[
+                    ("A", "R1.1 R2.1"),
+                    ("A2", "R2.1"),
+                    ("B", "R1.2"),
+                    ("C", "R2.2"),
+                ],
+            )]
+        };
+        let text = with_boards((&c, &c), own(), own()).summary();
+        let want = "  both: 1 of 2 pins agree with main.kicad_pcb. 1 pin has pads that are not \
+                    all on one net (R2.1). 4 pins could not be compared: 1 part is marked as not \
+                    on the board (R3), and 2 pins are only joined with pins that the other side \
+                    does not have (R1.2, R2.2).\n";
+        assert!(text.contains(want), "{text}");
     }
 
     /// Two revisions whose mismatches only differ in what is not kept.
