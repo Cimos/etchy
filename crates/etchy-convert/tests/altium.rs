@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use etchy_circuit::WarningKind;
-use etchy_convert::testing::{fake_python, write_project, Drawing};
+use etchy_circuit::{Pin, WarningKind};
+use etchy_convert::testing::{fake_python, pcb_doc, write_project, Drawing};
 use etchy_convert::{
-    compare_schematics, design_files, design_folders, find_altium_python, find_altium_python_in,
-    load_altium, Cancel, ConvertError, FindOptions, Places, Schematic, Tool,
+    altium_board_nets, compare_schematics, design_files, design_folders, find_altium_python,
+    find_altium_python_in, load_altium, Cancel, ConvertError, FindOptions, Places, Schematic, Tool,
 };
 
 const VERSION: &str = "2026.11.26";
@@ -1409,4 +1409,164 @@ fn messages_have_the_designs_own_names() {
     );
     let s = b.load(&[("main.SchDoc", &drawing())], "");
     assert_eq!(s.warnings[0].text, "altium_monkey: skipping main.SchDoc");
+}
+
+#[test]
+fn several_boards_are_read_and_one_can_fail() {
+    let b = Bench::with(
+        "own = AltiumPcbDoc.from_file.__func__\n\
+         def from_file(cls, path):\n    board = own(cls, path)\n    \
+         assert not any(n.name == 'FAIL' for n in board.nets), 'no good'\n    return board\n\
+         AltiumPcbDoc.from_file = classmethod(from_file)",
+    );
+    let write = |name: &str, bytes: Vec<u8>| {
+        fs::write(b.at(name), bytes).unwrap();
+        b.at(name)
+    };
+    let parts = ["|SOURCEDESIGNATOR=R1", "|SOURCEDESIGNATOR=U1"];
+    let good = pcb_doc(
+        &parts,
+        &["|NAME=A", "|NAME=GND"],
+        &["0,1,0", "0,2,1", "1,7,1", "1,8,", ",1,1"],
+    );
+    let files = [
+        write("one.PcbDoc", good.clone()),
+        write("text.PcbDoc", b"not a board".to_vec()),
+        write("fails.PcbDoc", pcb_doc(&parts, &["|NAME=FAIL"], &[])),
+        b.at("gone.PcbDoc"),
+        write("two.PcbDoc", good),
+    ];
+    let read = |cancel: &Cancel| altium_board_nets(&files, &b.tool, &[], cancel);
+    let boards = read(&Cancel::default()).unwrap();
+    for n in [0, 4] {
+        let board = boards[n].as_ref().unwrap();
+        assert_eq!(board.file, files[n]);
+        let pins: Vec<String> = board.pins.keys().map(|p| p.to_string()).collect();
+        assert_eq!(pins, ["R1.1", "R1.2", "U1.7", "U1.8"]);
+        assert_eq!(board.pins[&Pin::new("U1", "8")], [None].into());
+    }
+    let errors: Vec<&str> = boards
+        .iter()
+        .filter_map(|b| b.as_ref().err().map(String::as_str))
+        .collect();
+    assert_eq!(errors[0], "it is not an Altium board");
+    assert!(errors[1].contains("AssertionError: no good"), "{errors:?}");
+    assert!(errors[2].contains("no such file"), "{errors:?}");
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert!(matches!(read(&cancel), Err(ConvertError::Cancelled)));
+}
+
+/// `drawing()` joins R1.2 and R2.1, and leaves R1.1 and R2.2 alone.
+#[test]
+fn a_project_is_checked_against_the_boards_that_it_lists() {
+    let b = Bench::new();
+    let parts = ["|SOURCEDESIGNATOR=R1", "|SOURCEDESIGNATOR=R2"];
+    let nets = ["|NAME=X", "|NAME=Y", "|NAME=Z"];
+    let good = pcb_doc(&parts, &nets, &["0,1,0", "0,2,1", "1,1,1", "1,2,2"]);
+    // R2.1 is not joined to R1.2 here.
+    let other = pcb_doc(&parts, &nets, &["0,1,0", "0,2,1", "1,1,", "1,2,2"]);
+    let strange = pcb_doc(
+        &["|SOURCEDESIGNATOR=Q1", "|SOURCEDESIGNATOR=Q2"],
+        &nets,
+        &["0,1,0", "1,1,1"],
+    );
+    let listed = |names: &[&str]| -> String {
+        let line = |(n, name): (usize, &&str)| format!("[Document9{n}]\nDocumentPath={name}\n");
+        names.iter().enumerate().map(line).collect()
+    };
+    let load = |side: &str, sheet: &Drawing, boards: &[(&str, &[u8])]| {
+        let names: Vec<&str> = boards.iter().map(|(name, _)| *name).collect();
+        let path = b.project(side, &[("main.SchDoc", sheet)], &listed(&names));
+        for (name, bytes) in boards {
+            fs::write(b.at(side).join(name), bytes).unwrap();
+        }
+        b.try_load(&path).unwrap()
+    };
+    let old = load("old", &drawing(), &[("one.PcbDoc", &good)]);
+    assert!(old.files.iter().any(|f| f.ends_with("one.PcbDoc")));
+    let summary = |new: &Schematic| {
+        let report = compare_schematics(&old, new).unwrap();
+        assert!(!report.any_changes());
+        report.summary()
+    };
+    let text = summary(&load("same", &drawing(), &[("one.PcbDoc", &good)]));
+    assert!(
+        text.starts_with("CHECKED AGAINST THE BOARD\n  both: 4 pins agree with one.PcbDoc."),
+        "{text}"
+    );
+
+    let boards: [(&str, &[u8]); 3] = [
+        ("one.PcbDoc", &other),
+        ("panel.PcbDoc", &strange),
+        ("bad.PcbDoc", b"x"),
+    ];
+    let text = summary(&load("new", &drawing(), &boards));
+    for part in [
+        "! The boards of the two revisions do not agree with their schematics in the same way",
+        "  old: 4 pins agree with one.PcbDoc.",
+        "! new: 2 of 4 pins agree with one.PcbDoc.",
+        "new: panel.PcbDoc not checked: only 0 of its 2 parts are on the schematic",
+        "new: bad.PcbDoc not checked: it is not an Altium board",
+        "new: joined on the schematic, apart on the board: B is (no net), Y there (R1.2 / R2.1)",
+    ] {
+        assert!(text.contains(part), "{part} is not in\n{text}");
+    }
+
+    // Two boards of one design, each with one of the parts.
+    let half = |n: usize, pads: &[&str]| pcb_doc(&parts[n..=n], &nets, pads);
+    let (one, two) = (half(0, &["0,1,0", "0,2,1"]), half(1, &["0,1,0", "0,2,1"]));
+    let text = summary(&load(
+        "two",
+        &drawing(),
+        &[("1.PcbDoc", &one), ("2.PcbDoc", &two)],
+    ));
+    assert!(
+        text.contains("new: 1 pin agrees with 1.PcbDoc. 1 pin could not be compared: 1 pin is only joined with \
+             pins that the other side does not have (R1.2).\n  new: 1 pin agrees with 2.PcbDoc."),
+        "{text}"
+    );
+    let text = summary(&load("half", &drawing(), &[("1.PcbDoc", &one)]));
+    assert!(
+        text.contains("1 part is not on the board (R2), and 1 pin is only"),
+        "{text}"
+    );
+
+    // The footprint of R1 has its pads the other way round, and the symbol says so.
+    let mut turned = drawing();
+    let map = turned.add("RECORD=46|OwnerIndex=7");
+    for (pin, pad) in [(1, 2), (2, 1)] {
+        turned.add(format!(
+            "RECORD=47|OwnerIndex={map}|DesIntf={pin}|DesImpCount=1|DesImp0={pad}"
+        ));
+    }
+    let board = pcb_doc(
+        &parts,
+        &nets,
+        &["0,2,0", "0,1,1", "1,1,1", "1,2,2", "0,3,1"],
+    );
+    let own = load("turned", &turned, &[("one.PcbDoc", &board)]);
+    let report = compare_schematics(&own, &own).unwrap().summary();
+    assert!(
+        report.contains("both: 4 pins agree with one.PcbDoc. 1 pad has no pin (R1.pad 3)"),
+        "{report}"
+    );
+}
+
+/// Python fails at the boards only. The schematics are compared all the same.
+#[test]
+fn a_python_that_fails_at_boards_is_said() {
+    let b = Bench::with("def from_file(cls, path):\n    raise SystemExit('no boards today')\nAltiumPcbDoc.from_file = classmethod(from_file)");
+    let path = b.project(
+        "design",
+        &[("main.SchDoc", &drawing())],
+        "[Document9]\nDocumentPath=b.PcbDoc\n",
+    );
+    fs::write(b.at("design/b.PcbDoc"), pcb_doc(&[], &[], &[])).unwrap();
+    let s = b.try_load(&path).unwrap();
+    let text = compare_schematics(&s, &s).unwrap().summary();
+    assert!(
+        text.contains("Board b.PcbDoc not checked:") && text.contains("no boards today"),
+        "{text}"
+    );
 }

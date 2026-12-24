@@ -135,6 +135,9 @@ python3 -m venv ~/altium-monkey
 export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
 ```
 
+If the design has its board beside it, etchy also checks that schematic and board join the
+same pins, and names those that they don't. That is a warning and no change.
+
 What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST.md#schematics).
 
 ## Install

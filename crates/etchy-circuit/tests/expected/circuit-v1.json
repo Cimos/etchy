@@ -10,14 +10,16 @@
     "parts": 412,
     "nets": 268,
     "variants": 0,
-    "warnings": []
+    "warnings": [],
+    "boards": []
   },
   "new": {
     "label": "new/main.kicad_sch",
     "parts": 413,
     "nets": 268,
     "variants": 0,
-    "warnings": []
+    "warnings": [],
+    "boards": []
   },
   "parts": [
     {

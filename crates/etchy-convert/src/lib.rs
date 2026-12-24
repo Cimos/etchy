@@ -16,6 +16,7 @@ mod altium_rule;
 mod altium_sheet;
 mod altium_text;
 mod altium_tree;
+mod board_nets;
 mod error;
 mod kicad;
 mod kinds;
@@ -35,6 +36,7 @@ mod work;
 pub use altium::{read_altium_json, AltiumNetlist, SheetUse, UnitUse};
 pub use altium_load::load_altium;
 pub use altium_project::{read_project, AltiumProject};
+pub use board_nets::{altium_board_nets, kicad_board_nets, BoardNets};
 pub use error::ConvertError;
 pub use kicad::{
     compare_schematics, design_files, design_folders, is_schematic, load_schematic,

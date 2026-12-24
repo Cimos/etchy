@@ -17,7 +17,7 @@ pub const FIELD_ON_BOARD: &str = "on board";
 pub const FIELD_SYMBOL: &str = "symbol";
 
 /// One pin of one part. Displays as `U4.8`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct Pin {
     pub part: String,
     pub number: String,

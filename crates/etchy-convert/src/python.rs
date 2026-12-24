@@ -159,9 +159,33 @@ pub(crate) fn read_with_python(
     limit: Duration,
     cancel: &Cancel,
 ) -> Result<Output, ConvertError> {
-    let files: [OsString; 2] = [project.into(), output.into()];
+    ask_about("read", tool, project, output, forbidden, limit, cancel)
+}
+
+/// Runs the script on a folder of boards that etchy wrote.
+pub(crate) fn read_boards_with_python(
+    tool: &Tool,
+    folder: &Path,
+    output: &Path,
+    forbidden: &[PathBuf],
+    limit: Duration,
+    cancel: &Cancel,
+) -> Result<Output, ConvertError> {
+    ask_about("boards", tool, folder, output, forbidden, limit, cancel)
+}
+
+fn ask_about(
+    command: &str,
+    tool: &Tool,
+    what: &Path,
+    output: &Path,
+    forbidden: &[PathBuf],
+    limit: Duration,
+    cancel: &Cancel,
+) -> Result<Output, ConvertError> {
+    let files: [OsString; 2] = [what.into(), output.into()];
     let files = files.each_ref().map(OsString::as_os_str);
-    let args = arguments("read", &files, forbidden);
+    let args = arguments(command, &files, forbidden);
     run_apart(tool, &args, limit, cancel, Environment::Least, forbidden)
 }
 

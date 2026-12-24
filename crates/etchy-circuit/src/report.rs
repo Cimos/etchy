@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::board_report::{board_lines, BoardLines, BoardResult, Listed, HEADING};
 use crate::nets::{sheet_paths_changed, NetChange, NetChanges, NetKind, SheetRename};
 use crate::parts::same_value;
 use crate::variants::VariantChange;
@@ -24,6 +25,9 @@ pub struct SideInfo {
     pub variants: usize,
     /// Every warning in full. The readable formats group repeated ones.
     pub warnings: Vec<Warning>,
+    /// How the schematic agrees with its boards, or why that was not checked. Empty if the
+    /// caller has nothing to say about it.
+    pub boards: Vec<BoardResult>,
 }
 
 /// The whole result. Its JSON form has its own schema, apart from the board
@@ -86,7 +90,18 @@ impl CircuitReport {
             .map(|r| r.name.chars().count());
         // One very long name should not push every other row to the right.
         let width = names.filter(|n| *n <= 30).max().unwrap_or(0).max(10);
+        let boards = self.board_lines();
+        let mut about_boards = String::new();
+        if !boards.lines.is_empty() {
+            about_boards = format!("{}\n", HEADING.to_uppercase());
+            for (mark, line) in &boards.lines {
+                about_boards += &format!("{mark} {line}\n");
+            }
+        }
         let mut out = String::new();
+        if boards.first {
+            out += &about_boards;
+        }
         for section in sections.iter().filter(|s| s.count > 0) {
             out += &format!("{} ({})\n", section.title.to_uppercase(), section.count);
             for row in &section.rows {
@@ -100,6 +115,9 @@ impl CircuitReport {
                     out += &format!("{:width$}   {}\n", "", row.other.join(", "));
                 }
             }
+        }
+        if !boards.first {
+            out += &about_boards;
         }
         if !out.is_empty() {
             out.push('\n');
@@ -118,6 +136,18 @@ impl CircuitReport {
             md(&clean(&self.old.label)),
             md(&clean(&self.new.label))
         );
+        let boards = self.board_lines();
+        let mut about_boards = String::new();
+        if !boards.lines.is_empty() {
+            about_boards = format!("\n**{HEADING}**\n\n");
+            for (mark, line) in &boards.lines {
+                let mark = if *mark == '!' { "`!` " } else { "" };
+                about_boards += &format!("- {mark}{}\n", md(line));
+            }
+        }
+        if boards.first {
+            out += &about_boards;
+        }
         for section in sections.iter().filter(|s| s.count > 0) {
             out += &format!(
                 "\n**{} ({})**\n\n| | Name | Change |\n|---|---|---|\n",
@@ -131,6 +161,9 @@ impl CircuitReport {
                 }
                 out += &format!("| `{}` | {} | {change} |\n", row.mark, md(&row.name));
             }
+        }
+        if !boards.first {
+            out += &about_boards;
         }
         for line in self.closing(&sections) {
             out += &format!("\n{}\n", md(&line));
@@ -147,6 +180,18 @@ impl CircuitReport {
              <title>etchy circuit changes: {old} → {new}</title>\n{STYLE}</head><body>\n\
              <h1>Circuit changes</h1>\n<p>{old} → {new}</p>\n"
         );
+        let boards = self.board_lines();
+        let mut about_boards = String::new();
+        if !boards.lines.is_empty() {
+            about_boards = format!("<h2>{HEADING}</h2>\n<table>\n");
+            for (mark, line) in &boards.lines {
+                about_boards += &format!("<tr><td>{mark}</td><td>{}</td></tr>\n", html(line));
+            }
+            about_boards += "</table>\n";
+        }
+        if boards.first {
+            out += &about_boards;
+        }
         for section in sections.iter().filter(|s| s.count > 0) {
             out += &format!("<h2>{} ({})</h2>\n<table>\n", section.title, section.count);
             for row in &section.rows {
@@ -163,6 +208,9 @@ impl CircuitReport {
             }
             out += "</table>\n";
         }
+        if !boards.first {
+            out += &about_boards;
+        }
         for line in self.closing(&sections) {
             out += &format!("<p>{}</p>\n", html(&line));
         }
@@ -172,6 +220,14 @@ impl CircuitReport {
     pub fn json(&self) -> String {
         serde_json::to_string_pretty(self).expect("the report has only text keys")
     }
+
+    /// What to say about the boards, under [`Self::BOARD_HEADING`].
+    pub fn board_lines(&self) -> BoardLines {
+        let listed = Listed::new(&self.parts, &self.nets.changes);
+        board_lines(&self.old.boards, &self.new.boards, &listed)
+    }
+
+    pub const BOARD_HEADING: &'static str = HEADING;
 
     /// The rows behind every readable format, for a viewer that draws its own.
     pub fn sections(&self) -> [Section; 5] {
@@ -324,6 +380,7 @@ impl CircuitReport {
             read(&self.new)
         ));
         lines.push(format!("Read with {}", clean(&self.read_with)));
+        lines.extend(self.board_lines().notes);
         if self.by_designator_only {
             lines.push(COMPARED_BY_DESIGNATOR.into());
         }
@@ -711,7 +768,7 @@ fn is_capacitor(part: &Part) -> bool {
         && !part.fields.get(FIELD_VALUE).is_some_and(zero)
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(crate) fn count(n: usize, what: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} {what}{s}")
 }
@@ -798,6 +855,7 @@ mod tests {
             nets,
             variants: 0,
             warnings: vec![],
+            boards: vec![],
         }
     }
 
@@ -1213,5 +1271,334 @@ Read with KiCad 10.0.5
         for text in [r.summary(), r.markdown(), r.html()] {
             assert!(text.contains("matched by designator only"), "{text}");
         }
+    }
+
+    fn checked(schematic: &Circuit, board: &[(&str, &str)]) -> BoardResult {
+        let mut pins = crate::BoardPins::new();
+        for (name, own) in board {
+            for pin in crate::testing::pins(own) {
+                pins.entry(pin).or_default().insert(Some((*name).into()));
+            }
+        }
+        BoardResult::Checked {
+            board: "main.kicad_pcb".into(),
+            check: crate::check_board(schematic, &pins, &BTreeSet::new(), |_| Ok::<_, ()>(()))
+                .unwrap()
+                .into(),
+            notes: vec![],
+        }
+    }
+
+    const NETS: [(&str, &str); 2] = [("A", "R1.1 R2.1 R3.1"), ("B", "R1.2 R2.2 R3.2")];
+
+    fn three(nets: &[(&str, &str)]) -> Circuit {
+        let parts = ["R1", "R2", "R3"].map(|r| part(r, r, "1k", 2));
+        circuit(parts.into(), nets)
+    }
+
+    fn with_boards(
+        (old, new): (&Circuit, &Circuit),
+        old_boards: Vec<BoardResult>,
+        new_boards: Vec<BoardResult>,
+    ) -> CircuitReport {
+        let mut report = report(old, new);
+        (report.old.boards, report.new.boards) = (old_boards, new_boards);
+        report
+    }
+
+    #[test]
+    fn a_board_that_agrees_is_one_line_at_the_end() {
+        let c = three(&NETS);
+        let own = || vec![checked(&c, &NETS)];
+        let r = with_boards((&c, &c), own(), own());
+        let want = "\
+CHECKED AGAINST THE BOARD
+  both: 6 pins agree with main.kicad_pcb.
+
+No changes.
+";
+        assert!(r.summary().starts_with(want), "{}", r.summary());
+        assert!(!r.any_changes() && !r.board_lines().first);
+    }
+
+    #[test]
+    fn a_mismatch_on_both_sides_is_shown_once() {
+        let c = three(&NETS);
+        let board = [("A", "R1.1 R2.1"), ("A2", "R3.1"), NETS[1]];
+        let own = || vec![checked(&c, &board)];
+        let r = with_boards((&c, &c), own(), own());
+        let want = "\
+CHECKED AGAINST THE BOARD
+! both: 5 of 6 pins agree with main.kicad_pcb.
+! both: joined on the schematic, apart on the board: A is A, A2 there (R3.1 / R1.1, R2.1)
+
+No changes.
+";
+        assert!(r.summary().starts_with(want), "{}", r.summary());
+        // It is no difference between the revisions.
+        assert!(!r.any_changes() && r.board_lines().first);
+        let md = r.markdown();
+        assert!(
+            md.contains("**Checked against the board**\n\n- `!` both: 5 of 6"),
+            "{md}"
+        );
+        assert!(r.html().contains("<h2>Checked against the board</h2>"));
+        let json: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
+        let board = &json["new"]["boards"][0];
+        assert_eq!(
+            (&board["result"], &board["board"]),
+            (&"checked".into(), &"main.kicad_pcb".into())
+        );
+        assert_eq!(
+            board["check"]["split"][0]["groups"][0]["pins"][0]["part"],
+            "R3"
+        );
+        assert_eq!(json["any_changes"], false);
+    }
+
+    #[test]
+    fn a_change_that_only_the_boards_show_comes_first() {
+        // R3.1 went to B, and the schematic was read as if it had not.
+        let c = three(&NETS);
+        let moved = [("A", "R1.1 R2.1"), ("B", "R1.2 R2.2 R3.2 R3.1")];
+        let r = with_boards(
+            (&c, &c),
+            vec![checked(&c, &NETS)],
+            vec![checked(&c, &moved)],
+        );
+        let lines: Vec<String> = r.summary().lines().map(String::from).collect();
+        assert_eq!(lines[0], "CHECKED AGAINST THE BOARD");
+        assert!(
+            lines[1].contains("same way, and no net change in the list has R3.1. A net change"),
+            "{lines:?}"
+        );
+        assert_eq!(lines[2], "  old: 6 pins agree with main.kicad_pcb.");
+        assert_eq!(lines[3], "! new: 5 of 6 pins agree with main.kicad_pcb.");
+        // First what the tool may have lost on the schematic.
+        assert!(lines[4].starts_with("! new: apart on the schematic, joined on the board: A, B"));
+        assert!(lines[5].starts_with("! new: joined on") && lines[5].contains("(R3.1 / "));
+
+        // With that net change in the list it is at the end, without that line.
+        let other = three(&[("A", "R1.1 R2.1"), ("B", "R1.2 R2.2 R3.2")]);
+        let own = vec![checked(&other, &NETS)];
+        let r = with_boards((&c, &other), vec![checked(&c, &NETS)], own);
+        let text = r.summary();
+        assert!(
+            text.starts_with("NETS (") && !r.board_lines().first,
+            "{text}"
+        );
+        assert!(!text.contains("may be missing"), "{text}");
+
+        // Another net change in the list does not hide it.
+        let nets = [("A", "R1.1 R2.1 R3.1"), ("B", "R1.2 R3.2")];
+        let other = three(&nets);
+        let r = with_boards(
+            (&c, &other),
+            vec![checked(&c, &NETS)],
+            vec![checked(
+                &other,
+                &[moved[0], ("B", "R1.2 R3.2 R3.1"), ("-", "R2.2")],
+            )],
+        );
+        let lines = r.board_lines();
+        assert!(
+            lines.first && lines.lines[0].1.contains("the list has R3.1. A net"),
+            "{lines:?}"
+        );
+
+        // A board that was not changed with the schematic is explained by the list.
+        let other = three(&[("A", "R1.1 R2.1"), ("B", "R1.2 R2.2 R3.2 R3.1")]);
+        let r = with_boards(
+            (&c, &other),
+            vec![checked(&c, &NETS)],
+            vec![checked(&other, &NETS)],
+        );
+        let lines = r.board_lines();
+        assert!(!lines.first && lines.lines.iter().any(|(mark, _)| *mark == '!'));
+        assert!(!r.summary().contains("may be missing"));
+
+        // A rename is no net change, and does not make it another mismatch.
+        let renamed = three(&[("AA", NETS[0].1), NETS[1]]);
+        let own = |c: &Circuit| vec![checked(c, &moved)];
+        let r = with_boards((&c, &renamed), own(&c), own(&renamed));
+        let lines = r.board_lines();
+        assert!(
+            lines.first && lines.lines.iter().all(|(_, l)| l.starts_with("both: ")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_board_behind_the_schematic_is_not_a_wall_of_text() {
+        let parts = (1..=40).map(|n| part(&format!("R{n}"), &n.to_string(), "", 2));
+        let nets: Vec<(String, String)> = (1..=20)
+            .map(|n| (format!("N{n:02}"), format!("R{n}.1 R{}.2", n + 20)))
+            .collect();
+        let nets: Vec<(&str, &str)> = nets.iter().map(|(n, p)| (n.as_str(), p.as_str())).collect();
+        let c = circuit(parts.collect(), &nets);
+        // On the board 30 of the parts, each pin on a net of its own.
+        let alone: Vec<(String, String)> = (1..=30)
+            .flat_map(|n| [1, 2].map(|p| (format!("X{n}{p}"), format!("R{n}.{p}"))))
+            .collect();
+        let alone: Vec<(&str, &str)> = alone
+            .iter()
+            .map(|(n, p)| (n.as_str(), p.as_str()))
+            .collect();
+        let r = with_boards(
+            (&c, &c),
+            vec![checked(&c, &alone)],
+            vec![checked(&c, &alone)],
+        );
+        let lines = r.board_lines().lines;
+        assert_eq!(lines.len(), 1 + 5 + 1, "{lines:?}");
+        assert!(lines[0]
+            .1
+            .contains("30 pins could not be compared: 10 parts are not on the board"));
+        assert!(
+            lines[0].1.contains("(R31, R32, R33, R34 and 6 more)"),
+            "{lines:?}"
+        );
+        assert!(lines[0].1.contains("may be behind the schematic"));
+        assert!(
+            lines[6].1.contains("and 5 more, which the JSON report has"),
+            "{lines:?}"
+        );
+    }
+
+    /// The same pin is apart in both, and the list says what else is new on that net.
+    #[test]
+    fn a_net_that_grows_does_not_make_its_mismatch_another_one() {
+        let nets = |to: usize| {
+            let mut own = all_pins(1, to);
+            own.push_str("U1.400");
+            own
+        };
+        let c = |to| circuit(vec![part("U1", "u", "", 400)], &[("A", &nets(to))]);
+        let on_board =
+            |c: &Circuit, to| vec![checked(c, &[("A", &all_pins(1, to)), ("X", "U1.400")])];
+        let (old, new) = (c(300), c(350));
+        let r = with_boards((&old, &new), on_board(&old, 300), on_board(&new, 350));
+        assert!(!r.board_lines().first, "{}", r.summary());
+        // Not so if another pin is apart as well.
+        let mut wrong = all_pins(1, 350).replace("U1.7 ", "");
+        wrong.push_str("U1.400");
+        let own = vec![checked(&new, &[("A", &wrong), ("X", "U1.7")])];
+        let r = with_boards((&old, &new), on_board(&old, 300), own);
+        assert!(
+            r.board_lines().lines[0]
+                .1
+                .contains("has U1.400, U1.7. A net"),
+            "{}",
+            r.summary()
+        );
+    }
+
+    #[test]
+    fn what_a_board_can_not_answer_is_counted_with_the_reason() {
+        let mut parts: Vec<_> = three(&NETS).parts().values().cloned().collect();
+        parts[2].fields.insert(FIELD_ON_BOARD.into(), "no".into());
+        let c = circuit(
+            parts,
+            &[("A", "R1.1 R2.1"), ("B", "R1.2 R3.2"), ("C", "R2.2 R3.1")],
+        );
+        let own = || {
+            vec![checked(
+                &c,
+                &[
+                    ("A", "R1.1 R2.1"),
+                    ("A2", "R2.1"),
+                    ("B", "R1.2"),
+                    ("C", "R2.2"),
+                ],
+            )]
+        };
+        let text = with_boards((&c, &c), own(), own()).summary();
+        let want = "  both: 1 of 2 pins agree with main.kicad_pcb. 1 pin has pads that are not \
+                    all on one net (R2.1). 4 pins could not be compared: 1 part is marked as not \
+                    on the board (R3), and 2 pins are only joined with pins that the other side \
+                    does not have (R1.2, R2.2).\n";
+        assert!(text.contains(want), "{text}");
+    }
+
+    /// Two revisions whose mismatches only differ in what is not kept.
+    #[test]
+    fn a_difference_beyond_what_is_kept_still_counts() {
+        let c = circuit(vec![part("U1", "u", "", 400)], &[("A", &all_pins(1, 400))]);
+        // The last pins of the large group are on another net on one side.
+        let with = |odd: usize| {
+            let (one, two) = (all_pins(1, 200), all_pins(201, 400));
+            let two = two.replace(&format!("U1.{odd} "), "");
+            checked(
+                &c,
+                &[("A", &one), ("B", &two), ("C", &format!("U1.{odd} "))],
+            )
+        };
+        let r = with_boards((&c, &c), vec![with(399)], vec![with(399)]);
+        assert!(!r.summary().contains("may be missing"));
+        // The odd pin itself is kept, so only the hash knows of a pin that has no pad.
+        let (mut old, mut new) = (with(399), with(399));
+        for (board, all) in [(&mut old, 1), (&mut new, 2)] {
+            let BoardResult::Checked { check, .. } = board else {
+                panic!()
+            };
+            assert!(!check.split[0].is_whole());
+            check.split[0].all = all;
+        }
+        let r = with_boards((&c, &c), vec![old], vec![new]);
+        assert!(r.summary().contains("may be missing"), "{}", r.summary());
+        assert!(r.summary().contains(" and 195 more"), "{}", r.summary());
+
+        let (mut old, mut new) = (with(399), with(399));
+        for (board, all) in [(&mut old, 1), (&mut new, 2)] {
+            let BoardResult::Checked { check, .. } = board else {
+                panic!()
+            };
+            (check.split_count, check.all) = (1500, all);
+        }
+        let text = with_boards((&c, &c), vec![old], vec![new]).summary();
+        assert!(text.contains("may be missing"), "{text}");
+        assert!(
+            text.contains("! old: and 1499 more, which are only counted."),
+            "{text}"
+        );
+    }
+
+    fn all_pins(from: usize, to: usize) -> String {
+        (from..=to).map(|n| format!("U1.{n} ")).collect()
+    }
+
+    #[test]
+    fn what_was_not_checked_says_why() {
+        let c = three(&NETS);
+        let no = |board: Option<&str>, why: &str| {
+            let board = board.map(String::from);
+            vec![BoardResult::NotChecked {
+                board,
+                why: why.into(),
+            }]
+        };
+        let none = || no(None, "there is no board beside the schematic");
+        let r = with_boards((&c, &c), none(), none());
+        let end = "Board not checked: there is no board beside the schematic\n";
+        assert!(r.summary().starts_with("No changes.") && r.summary().ends_with(end));
+        let damaged = || no(Some("x.PcbDoc"), "it is damaged");
+        let text = with_boards((&c, &c), none(), damaged()).summary();
+        assert!(
+            text.contains("\nBoard of the old revision not checked: there"),
+            "{text}"
+        );
+        assert!(text.contains("\nBoard of the new revision x.PcbDoc not checked: it is damaged\n"));
+        // With a board on one side it is said there.
+        let r = with_boards((&c, &c), damaged(), vec![checked(&c, &NETS)]);
+        let text = r.summary();
+        assert!(text.contains("  old: x.PcbDoc not checked: it is damaged\n  new: 6 pins agree"));
+        assert!(!r.board_lines().first);
+        let r = with_boards((&c, &c), vec![checked(&c, &[("A", "X1.1")])], vec![]);
+        assert!(r
+            .summary()
+            .contains("no pin could be compared with main.kicad_pcb"));
+        // Text from a board can't forge a line.
+        let r = with_boards((&c, &c), no(Some("a\nb"), "<b>"), vec![]);
+        assert!(!r.summary().contains("a\nb") && !r.html().contains("<b>"));
     }
 }

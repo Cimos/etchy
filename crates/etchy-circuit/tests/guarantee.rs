@@ -590,6 +590,7 @@ proptest! {
             nets: c.nets().len(),
             variants: c.variants().len(),
             warnings: vec![],
+            boards: vec![],
         };
         let report = CircuitReport::new(c.clone(), side(&old), side(&new), "test".into());
         let text = report.summary();

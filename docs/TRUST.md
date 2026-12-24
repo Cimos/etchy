@@ -162,7 +162,8 @@ What it can't catch:
 
 - **KiCad misreading a connection.** The nets are KiCad's. If it joined two wires that
   the drawing keeps apart, in both revisions or in one, etchy would compare what KiCad
-  said. Comparing a schematic with its own board is planned as a check on this.
+  said. The [check against the board](#checking-a-schematic-against-its-board) can show
+  this, if the design has a board.
 - **Parts that swap everything at once.** If the stored ids are lost, and two identical
   parts swap both their numbers and their connections, the new files say the same as the
   old ones.
@@ -191,6 +192,46 @@ though KiCad 10 drops them.
 
 A schematic that is a sheet of a project up to four folders above can be opened by
 itself, with a warning that it is only a part.
+
+### Checking a schematic against its board
+
+A board file stores its own parts, pads and nets. If the design has a board, etchy checks
+that both join the same pins. This is a second answer, apart from what KiCad or
+altium_monkey says about the schematic: no net of the schematic goes into it. Only the
+numbers that name parts and pins are used to find the same pin on both sides.
+
+- For KiCad it is the `.kicad_pcb` of the same name beside the schematic, which etchy reads
+  itself. For Altium it is each `.PcbDoc` that the project lists. altium_monkey reads it from
+  a copy that has only the parts, pads, nets and texts of the board, and etchy checks that no
+  part, pad or net is left out.
+- **It is only a warning.** The board does not decide what is in the list of changes, and
+  never changes the exit code. A design that is refused stays refused.
+- **It comes first if it has to.** If the two boards do not agree with their schematics in the
+  same way, and some of those pins are in no net change of the list, the check is shown above
+  the list. It names the pins and says that a net change may be missing. It is also above the
+  list if that has no net change and a board does not agree.
+- **It says how much was compared:** the number of pins that agree, and how many could not be
+  compared. Those have no pad, are on a part that the board does not have or that is marked as
+  not on the board, or are only joined with pins that the other side does not have. Without a
+  board, or with one that can't be read, it says that nothing was checked, and why.
+- Names of nets do not matter, only which pins are together. Two nets of one name in an
+  Altium board are still two.
+- **A pin can have several pads,** with one number or, in Altium, as the symbol says. If they
+  are not all on one net, the pin is named and does not count as agreeing. It does not join
+  the nets of its pads either: a net that is whole only through such a pin is reported as cut.
+  In a KiCad board an opening for paste that has no net is not counted as a pad.
+
+What it does not show:
+
+- Which of the two is right. A board that is behind its schematic differs as well. etchy says
+  how many parts are missing on it.
+- A connection that both have wrong, or a pin that has no pad. The copper itself is not
+  looked at, only the net that each pad says.
+- Of several boards in one Altium project, one on which fewer than half of the parts are
+  known on the schematic. It is named as not checked.
+
+It was tried on KiCad's own demos with KiCad 9 and 10 and on the examples of altium_monkey. A
+connection that is broken there on purpose is named, with its pins.
 
 ### Altium projects
 
@@ -431,9 +472,9 @@ harness where the row is about harness lines or about one name.
 
 </details>
 
-On the six example projects of altium_monkey 2026.11.26 that come with a board, all
-2,848 pins are on the net that the board has, apart from two nets that one schematic joins
-and its board does not. That is the only version tested. Another one gives a warning.
+On the six example projects of altium_monkey 2026.11.26 that come with a board, 2,847 of
+2,851 pins are joined as on the board. The other four are on two nets that one schematic
+joins and its board does not. That is the only version tested. Another one gives a warning.
 
 A project can come from anyone, so all that is said above about opening a design holds
 here too, and:
@@ -485,7 +526,8 @@ What etchy can't catch:
 - **What the first table above leaves to altium_monkey,** and any connection that it adds.
   The list for buses and harnesses is about two things at a time, and the rest was found
   with random designs. A mistake that shows up in neither is not seen.
-  Comparing with the board is planned as a check on this.
+  The [check against the board](#checking-a-schematic-against-its-board) can show it, if
+  the project has a board.
 - **How Altium itself reads the file.** etchy has not been compared with Altium.
 
 What is not compared:

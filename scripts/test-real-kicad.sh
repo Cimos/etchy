@@ -32,6 +32,7 @@ for image in "${IMAGES[@]}"; do
   echo "== $image"
   docker run --rm --network none \
     -e ETCHY_TEST_KICAD=1 -e ETCHY_CORPUS=/schematics \
+    -e ETCHY_KICAD_DEMOS=/usr/share/kicad/demos \
     -v "$PWD/corpus/native/kicad/schematics:/schematics:ro" \
     -v "$test_program:/real_kicad:ro" \
     "$image" /real_kicad

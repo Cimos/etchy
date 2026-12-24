@@ -143,4 +143,19 @@ class AltiumDesign:
         pass
 
 
+class AltiumPcbDoc:
+    @classmethod
+    def from_file(cls, path):
+        data = open(path, "rb").read()
+        board = cls()
+        named = lambda key: re.findall(rb"\|" + key + rb"=([^|\0]*)", data)
+        board.components = [Row(designator=n.decode("cp1252")) for n in named(b"SOURCEDESIGNATOR")]
+        board.nets = [Row(name=n.decode("cp1252")) for n in named(b"NAME")]
+        number = lambda text: int(text) if text else None
+        pads = [p.decode().split(",") for p in re.findall(rb"<pad ([^>]*)>", data)]
+        board.pads = [Row(component_index=number(c), designator=d, net_index=number(n)) for c, d, n in pads]
+        board.texts = []
+        return board
+
+
 # TWEAK

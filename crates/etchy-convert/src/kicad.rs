@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
 
-use etchy_circuit::{compare, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
+use etchy_circuit::{compare, BoardResult, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
 
 use crate::altium_load::altium_files;
+use crate::board_nets::{beside_kicad, board_beside};
 use crate::kinds::{is_altium, same_kind};
 use crate::names::{changed_name, new_key, Names, Original, FOLDER};
 use crate::netlist::{major_version, read_with_hints, Hints, Netlist, MAX_NETLIST_BYTES};
@@ -47,6 +48,8 @@ pub struct Schematic {
     /// of them is to be run.
     pub folders: Vec<PathBuf>,
     pub warnings: Vec<Warning>,
+    /// How it agrees with its boards, or why that was not checked.
+    pub boards: Vec<BoardResult>,
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -192,9 +195,14 @@ pub(crate) fn load_kicad(
     }
     let (circuit, more) = complete(netlist, &tree)?;
     warnings.extend(more);
+    let boards = vec![beside_kicad(&root, &circuit, cancel)];
+    if cancel.is_cancelled() {
+        return Err(ConvertError::Cancelled);
+    }
 
     Ok(Schematic {
         circuit,
+        boards,
         label: shown.to_string(),
         read_with: format!("{} {}", tool.name, tool.version),
         files,
@@ -222,13 +230,19 @@ fn all_plain(out: &Output, hints: &Hints) -> Result<Output, ConvertError> {
     })
 }
 
-/// A schematic's files with its project file, if there is one.
+/// A schematic's files with its project file and its board, if there are any.
 fn files_of(root: &Path, tree: &SheetTree) -> Vec<PathBuf> {
     let project = tree
         .project
         .as_ref()
         .map(|_| root.with_extension("kicad_pro"));
-    tree.files.iter().cloned().chain(project).collect()
+    let board = board_beside(root);
+    tree.files
+        .iter()
+        .cloned()
+        .chain(project)
+        .chain(board)
+        .collect()
 }
 
 /// Every file that reading the schematic takes, without running a program.
@@ -298,6 +312,7 @@ pub fn compare_schematics(old: &Schematic, new: &Schematic) -> Result<CircuitRep
         variants: s.circuit.variants().len(),
         label: s.label.clone(),
         warnings: s.warnings.clone(),
+        boards: s.boards.clone(),
     };
     let read_with = old.read_with.clone();
     Ok(CircuitReport::new(

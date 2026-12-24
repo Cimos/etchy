@@ -158,7 +158,46 @@ pub fn run_script(tool: &crate::Tool, forbidden: &[PathBuf]) -> String {
 pub fn with_harness(drawing: &Drawing, entry: &str) -> Vec<u8> {
     let entry = format!("RECORD=216|OwnerIndexAdditionalList=T|Name={entry}");
     let connector = "RECORD=215|Location.X=900|Location.Y=900|XSize=60|YSize=60".to_string();
+    with_later(drawing, &[connector, entry])
+}
+
+/// A sheet with these records in the stream for harnesses.
+pub fn with_later(drawing: &Drawing, records: &[String]) -> Vec<u8> {
     let main = stream(&drawing.0, drawing.0.len());
-    let later = stream(&[connector, entry], 2);
+    let later = stream(records, records.len());
     file(&[(MAIN, main), ("Additional", later)])
+}
+
+/// An Altium board of these records for parts and nets. The pads are only for the stand-in:
+/// `0,A1,2` is pad A1 of the first part on the third net, and either number can be left out.
+pub fn pcb_doc(parts: &[&str], nets: &[&str], pads: &[&str]) -> Vec<u8> {
+    let list = |records: &[&str]| -> Vec<u8> {
+        let one = |record: &&str| {
+            let text = format!("{record}\0").into_bytes();
+            [&(text.len() as u32).to_le_bytes()[..], &text].concat()
+        };
+        records.iter().flat_map(one).collect()
+    };
+    let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    let mut add = |name: &str, bytes: &[u8]| {
+        file.create_stream(name).unwrap().write_all(bytes).unwrap();
+    };
+    add("FileHeader", b"x");
+    let pads_text: String = pads.iter().map(|pad| format!("<pad {pad}>")).collect();
+    for (name, count, data) in [
+        ("Components6", parts.len(), list(parts)),
+        ("Nets6", nets.len(), list(nets)),
+        ("Pads6", pads.len(), pads_text.into_bytes()),
+        ("Models", 1, b"SECRET".to_vec()),
+    ] {
+        file.create_storage(name).unwrap();
+        for (own, bytes) in [
+            ("Header", &(count as u32).to_le_bytes()[..]),
+            ("Data", &data),
+        ] {
+            let mut out = file.create_stream(format!("{name}/{own}")).unwrap();
+            out.write_all(bytes).unwrap();
+        }
+    }
+    file.into_inner().into_inner()
 }
