@@ -596,8 +596,9 @@ impl Walk {
             self.symbol(symbol, &place, path, file.has_rule_area);
         }
 
-        for sub in &file.subs {
-            let next = sheet_file(path, sub, &self.opener)?;
+        for (n, sub) in file.subs.iter().enumerate() {
+            // The files were found when all was measured, once for all uses.
+            let next = self.links[path][n].1.clone();
             let sub_file = self.file(&next)?;
             let own = sub.variants.get(&place.id_path);
             let names = own

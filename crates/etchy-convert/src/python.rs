@@ -118,9 +118,11 @@ pub fn find_altium_python_in(options: &FindOptions, places: &Places) -> Result<T
 
 /// The arguments that run etchy's script. `-I` keeps the current folder, the folder of
 /// the script and every `PYTHON...` variable out of what Python imports. `-S` leaves the
-/// packages to the script, which refuses one that leads to a design.
+/// packages to the script, which refuses one that leads to a design. With `utf8` files and
+/// messages are in UTF-8 on Windows too, as they are elsewhere.
 fn arguments<'a>(command: &'a str, more: &'a [&OsStr], forbidden: &'a [PathBuf]) -> Vec<&'a OsStr> {
-    let mut args: Vec<&OsStr> = ["-I", "-S", "-c", SCRIPT, command].map(OsStr::new).into();
+    let own = ["-I", "-S", "-X", "utf8", "-c", SCRIPT, command];
+    let mut args: Vec<&OsStr> = own.map(OsStr::new).into();
     args.extend(more);
     args.extend(forbidden.iter().map(|f| f.as_os_str()));
     args
@@ -161,4 +163,17 @@ pub(crate) fn read_with_python(
     let files = files.each_ref().map(OsString::as_os_str);
     let args = arguments("read", &files, forbidden);
     run_apart(tool, &args, limit, cancel, Environment::Least, forbidden)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows takes no more than 32,767 characters for a whole command, and each quotation
+    /// mark takes two. The rest is for the paths.
+    #[test]
+    fn the_script_fits_into_a_command_on_windows() {
+        let length = SCRIPT.chars().count() + SCRIPT.matches(['"', '\\']).count();
+        assert!(length < 28_000, "{length}");
+    }
 }
