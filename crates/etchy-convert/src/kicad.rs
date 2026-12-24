@@ -195,7 +195,7 @@ pub(crate) fn load_kicad(
     }
     let (circuit, more) = complete(netlist, &tree)?;
     warnings.extend(more);
-    let boards = vec![beside_kicad(&root, &circuit)];
+    let boards = vec![beside_kicad(&root, &circuit, cancel)];
     if cancel.is_cancelled() {
         return Err(ConvertError::Cancelled);
     }

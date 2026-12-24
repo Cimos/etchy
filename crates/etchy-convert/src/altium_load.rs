@@ -161,12 +161,15 @@ pub fn load_altium(
     // Both the answer and the files can give the same one.
     let mut seen = BTreeSet::new();
     warnings.retain(|w| seen.insert((w.kind, w.text.clone())));
-    let maps = pad_maps(&tree, &found, work)?;
+    let maps = pad_maps(&tree, &found, work);
     let boards = listed_in_altium(
         &tree.project.root,
         &tree.project.boards,
         &circuit,
-        |board| pads_to_pins(board, &maps),
+        |board| match &maps {
+            Ok(maps) => pads_to_pins(board, maps, work),
+            Err(e) => Err(ConvertError::Design(e.to_string())),
+        },
         (tool, &kept_out, cancel),
     )?;
     Ok(Schematic {
@@ -181,7 +184,7 @@ pub fn load_altium(
 }
 
 /// The pins of a part by the pad that each has, for parts whose symbol says so.
-type PadMaps<'a> = HashMap<&'a str, HashMap<&'a str, Vec<&'a str>>>;
+type PadMaps<'a> = HashMap<&'a str, HashMap<&'a str, BTreeSet<&'a str>>>;
 
 fn pad_maps<'a>(
     tree: &'a Tree,
@@ -205,16 +208,18 @@ fn pad_maps<'a>(
             let texts = symbol.pads.values().map(|pads| pads.len() + 10);
             let numbers = symbol.pins.iter().map(|pin| pin.number.len() + 10);
             work.text(&[texts.chain(numbers).sum()])?;
-            for pin in &symbol.pins {
-                match symbol.pads.get(&pin.number) {
+            // Several pins can have one number, and that has one list.
+            let numbers: BTreeSet<&str> = symbol.pins.iter().map(|p| p.number.as_str()).collect();
+            for number in numbers {
+                match symbol.pads.get(number) {
                     Some(pads) => {
                         for pad in pads.split(", ") {
-                            map.entry(pad.trim()).or_default().push(&pin.number);
+                            map.entry(pad.trim()).or_default().insert(number);
                         }
                     }
                     None => {
-                        for pad in pin.number.split(',') {
-                            map.entry(pad.trim()).or_default().push(&pin.number);
+                        for pad in number.split(',') {
+                            map.entry(pad.trim()).or_default().insert(number);
                         }
                     }
                 }
@@ -225,7 +230,18 @@ fn pad_maps<'a>(
 }
 
 /// The board by the pins of the symbols, whatever pads those have.
-fn pads_to_pins(board: BoardNets, maps: &PadMaps<'_>) -> BoardNets {
+fn pads_to_pins(
+    board: BoardNets,
+    maps: &PadMaps<'_>,
+    work: &Work<'_>,
+) -> Result<BoardNets, ConvertError> {
+    // The names of its nets are copied for every pin of a pad.
+    let count = |pad: &Pin, names: usize| {
+        let map = maps.get(pad.part.as_str());
+        let pins = map.and_then(|map| map.get(pad.number.as_str()));
+        let pins = pins.map_or(1, BTreeSet::len);
+        work.text(&[pins, pad.part.len() + pad.number.len() + names + 100])
+    };
     let to_pins = |pad: &Pin| -> Vec<Pin> {
         let Some(map) = maps.get(pad.part.as_str()) else {
             return vec![pad.clone()];
@@ -243,6 +259,7 @@ fn pads_to_pins(board: BoardNets, maps: &PadMaps<'_>) -> BoardNets {
         ..BoardNets::default()
     };
     for (pad, nets) in &board.pins {
+        count(pad, nets.iter().map(|net| net.len() + 50).sum())?;
         for pin in to_pins(pad) {
             out.pins
                 .entry(pin)
@@ -250,9 +267,12 @@ fn pads_to_pins(board: BoardNets, maps: &PadMaps<'_>) -> BoardNets {
                 .extend(nets.iter().cloned());
         }
     }
+    for pad in &board.unconnected {
+        count(pad, 0)?;
+    }
     let alone = board.unconnected.iter().flat_map(to_pins);
     out.unconnected = alone.filter(|pin| !out.pins.contains_key(pin)).collect();
-    out
+    Ok(out)
 }
 
 /// Every file that [`load_altium`] would read, without running anything.
@@ -1857,5 +1877,22 @@ mod tests {
             })
             .collect();
         assert!(count_units(&said, &Work::new(&Cancel::default())).is_err());
+    }
+
+    /// One pad for many pins, each time with the names of its nets.
+    #[test]
+    fn pads_times_pins_are_limited() {
+        let numbers: Vec<String> = (0..1000).map(|n| n.to_string()).collect();
+        let pads = HashMap::from([("1", numbers.iter().map(String::as_str).collect())]);
+        let maps: PadMaps<'_> = HashMap::from([("U1", pads)]);
+        let board = |part: &str| BoardNets {
+            pins: [(Pin::new(part, "1"), ["N".repeat(1000)].into())].into(),
+            ..BoardNets::default()
+        };
+        let cancel = Cancel::default();
+        let work = Work::with(&cancel, 0, 1_000_000);
+        // A part without such a list.
+        assert!(pads_to_pins(board("U2"), &maps, &work).is_ok());
+        assert!(pads_to_pins(board("U1"), &maps, &work).is_err());
     }
 }

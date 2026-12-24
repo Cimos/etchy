@@ -21,10 +21,16 @@ use crate::kicad::{read_up_to, way_to};
 use crate::opening::Opener;
 use crate::python::read_boards_with_python;
 use crate::tool::{first_words, Tool};
+use crate::work::Work;
 use crate::{Cancel, ConvertError};
 
 /// The parts of a `.PcbDoc` that are read, together. Real boards have a few megabytes.
 const MAX_STORED: u64 = 100_000_000;
+/// The footprints of a `.kicad_pcb` together, and what is kept of their pads.
+const MAX_FOOTPRINTS: usize = 100_000_000;
+const MAX_KEPT: u64 = 200_000_000;
+/// The number of a part or pad, or the name of a net. Real ones are far shorter.
+const MAX_NAME: usize = 1024;
 /// The boards of one project.
 const MAX_BOARDS: usize = 20;
 /// What altium_monkey may answer for all boards of a project.
@@ -46,7 +52,21 @@ pub struct BoardNets {
 }
 
 impl BoardNets {
-    fn add(&mut self, part: &str, pad: &str, net: Option<&str>) {
+    /// Counts what is kept, for all of the board together.
+    fn add(
+        &mut self,
+        part: &str,
+        pad: &str,
+        net: Option<&str>,
+        work: &Work<'_>,
+    ) -> Result<(), ConvertError> {
+        let names = [part, pad, net.unwrap_or_default()];
+        if names.iter().any(|name| name.len() > MAX_NAME) {
+            return Err(ConvertError::Design(format!(
+                "a part, pad or net of the board has a name of over {MAX_NAME} bytes"
+            )));
+        }
+        work.text(&[names.iter().map(|name| name.len() + 50).sum()])?;
         let pin = Pin::new(part, pad);
         match net.filter(|net| !net.is_empty()) {
             Some(net) => {
@@ -58,6 +78,7 @@ impl BoardNets {
                 self.unconnected.insert(pin);
             }
         }
+        Ok(())
     }
 
     /// The numbers of the parts that have pads.
@@ -76,8 +97,9 @@ impl BoardNets {
         if !twice.is_empty() {
             self.warnings.push(format!(
                 "several parts on the board have one number, and their pads are taken \
-                 together: {}",
-                twice.join(", ")
+                 together: {}{}",
+                twice[..twice.len().min(10)].join(", "),
+                if twice.len() > 10 { " and more" } else { "" }
             ));
         }
         if nameless > 0 {
@@ -89,14 +111,25 @@ impl BoardNets {
     }
 }
 
+/// For one footprint.
+const LIMITS: Limits = Limits {
+    max_input_bytes: 50_000_000,
+    max_node_count: 2_000_000,
+    ..Limits::native()
+};
+
 /// Reads a `.kicad_pcb`. No program is run.
-pub fn kicad_board_nets(path: &Path) -> Result<BoardNets, ConvertError> {
+pub fn kicad_board_nets(path: &Path, cancel: &Cancel) -> Result<BoardNets, ConvertError> {
+    let work = &Work::with(cancel, MAX_FOOTPRINTS as u64, MAX_KEPT);
     let bytes = Opener::new(path).read(path)?;
     let damaged =
         |why: String| ConvertError::Design(format!("{} can't be read: {why}", path.display()));
     let lists_of = lists_in_board(&bytes).map_err(|why| damaged(why.into()))?;
-    let read =
-        |list: &&[u8]| parse_tree(list, Limits::native()).map_err(|e| damaged(e.to_string()));
+    let read = |list: &&[u8]| {
+        // Every one counts for the whole board, and sees whether it was cancelled.
+        work.steps(&[list.len()])?;
+        parse_tree(list, LIMITS).map_err(|e| damaged(e.to_string()))
+    };
     let of = |name: &'static [u8]| {
         let lists = lists_of.iter().filter(move |list| first_word(list) == name);
         lists.copied()
@@ -107,7 +140,10 @@ pub fn kicad_board_nets(path: &Path) -> Result<BoardNets, ConvertError> {
         let net = read(&net)?;
         if let [_, number, name, ..] = net.as_list().unwrap_or_default() {
             let named = number.as_atom().zip(name.text());
-            names.extend(named.map(|(number, name)| (number.into(), name.into())));
+            if let Some((number, name)) = named {
+                work.text(&[number.len() + name.len() + 100])?;
+                names.insert(number.into(), name.into());
+            }
         }
     }
     let mut out = BoardNets {
@@ -148,7 +184,7 @@ pub fn kicad_board_nets(path: &Path) -> Result<BoardNets, ConvertError> {
             out.board_only.insert(number.into());
         }
         for (pad, net) in pads {
-            out.add(number, pad, net);
+            out.add(number, pad, net, work)?;
         }
     }
     out.check_parts(numbers, nameless);
@@ -474,12 +510,23 @@ pub fn altium_board_nets(
     let boards = paths.iter().zip(stored).map(|(path, stored)| {
         let stored = stored?;
         let answer = answers.next().ok_or("it is not in the answer")?;
-        joined(path, &stored, answer)
+        // One budget for each board.
+        let work = Work::with(cancel, MAX_KEPT, MAX_KEPT);
+        joined(path, &stored, answer, &work)
     });
-    Ok(boards.collect())
+    let boards = boards.collect();
+    match cancel.is_cancelled() {
+        true => Err(ConvertError::Cancelled),
+        false => Ok(boards),
+    }
 }
 
-fn joined(path: &Path, stored: &Stored, answer: Answered) -> Result<BoardNets, String> {
+fn joined(
+    path: &Path,
+    stored: &Stored,
+    answer: Answered,
+    work: &Work<'_>,
+) -> Result<BoardNets, String> {
     if let Some(problem) = answer.problem {
         return Err(format!("altium_monkey could not read it: {problem}"));
     }
@@ -537,7 +584,8 @@ fn joined(path: &Path, stored: &Stored, answer: Answered) -> Result<BoardNets, S
         if part.number().is_empty() {
             nameless.extend(net.map(|_| at));
         } else if !pad.is_empty() {
-            out.add(part.number(), pad, net.map(String::as_str));
+            out.add(part.number(), pad, net.map(String::as_str), work)
+                .map_err(|e| e.to_string())?;
         }
     }
     out.check_parts(numbers, nameless.len());
@@ -553,11 +601,11 @@ pub(crate) fn board_beside(root: &Path) -> Option<PathBuf> {
 
 /// Checks a KiCad schematic against its board. Nothing that is wrong with the board stops
 /// the comparison.
-pub(crate) fn beside_kicad(root: &Path, circuit: &Circuit) -> BoardResult {
+pub(crate) fn beside_kicad(root: &Path, circuit: &Circuit, cancel: &Cancel) -> BoardResult {
     let Some(board) = board_beside(root) else {
         return no_board("there is no board of the same name beside the schematic");
     };
-    match kicad_board_nets(&board) {
+    match kicad_board_nets(&board, cancel) {
         Ok(nets) => compared(root, vec![nets], circuit).remove(0),
         Err(e) => BoardResult::NotChecked {
             board: Some(way_to(root, &board)),
@@ -579,7 +627,7 @@ pub(crate) fn listed_in_altium(
     root: &Path,
     boards: &[PathBuf],
     circuit: &Circuit,
-    to_pins: impl Fn(BoardNets) -> BoardNets,
+    to_pins: impl Fn(BoardNets) -> Result<BoardNets, ConvertError>,
     (tool, forbidden, cancel): (&Tool, &[PathBuf], &Cancel),
 ) -> Result<Vec<BoardResult>, ConvertError> {
     if boards.is_empty() {
@@ -612,7 +660,11 @@ pub(crate) fn listed_in_altium(
                     let why = format!("only {known} of its {all} parts are on the schematic");
                     results.push(not_checked(board, why));
                 } else {
-                    good.push(to_pins(nets));
+                    match to_pins(nets) {
+                        Ok(nets) => good.push(nets),
+                        Err(ConvertError::Cancelled) => return Err(ConvertError::Cancelled),
+                        Err(e) => results.push(not_checked(board, e.to_string())),
+                    }
                 }
             }
         }
@@ -669,7 +721,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let file = t.path().join("b.kicad_pcb");
         fs::write(&file, text).unwrap();
-        kicad_board_nets(&file)
+        kicad_board_nets(&file, &Cancel::default())
     }
 
     /// Every pin with its nets, as `R1.1 GND`.
@@ -730,7 +782,7 @@ mod tests {
         for text in ["", "(kicad_sch)", "(kicad_pcb", "Gerber"] {
             assert!(kicad(text).is_err(), "{text}");
         }
-        assert!(kicad_board_nets(Path::new("/not/there.kicad_pcb")).is_err());
+        assert!(kicad_board_nets(Path::new("/not/there.kicad_pcb"), &Cancel::default()).is_err());
         for text in ["(kicad_pcb))", r#"(kicad_pcb "(footprint")"#] {
             assert!(kicad(text).is_ok(), "{text}");
         }
@@ -789,19 +841,49 @@ mod tests {
             .unwrap()
         };
         let path = Path::new("b.PcbDoc");
-        let board = joined(path, &stored(3, 7), answer()).unwrap();
+        let cancel = Cancel::default();
+        let own =
+            |stored: &Stored, answer| joined(path, stored, answer, &Work::with(&cancel, 0, 10_000));
+        let board = own(&stored(3, 7), answer()).unwrap();
         // The number that the board shows, and nets of one name as two.
         let expected = ["R1_CH1.1 A", "R1_CH1.2 A (2)", "U1.EP GND", "U1.3 -"];
         assert_eq!(list(&board), expected);
         assert!(board.warnings[0].starts_with("1 parts"));
-        let e = joined(path, &stored(3, 8), answer()).unwrap_err();
+        let e = own(&stored(3, 8), answer()).unwrap_err();
         assert!(e.contains("7 of its 8 pads"), "{e}");
-        assert!(joined(path, &stored(4, 7), answer()).is_err());
+        assert!(own(&stored(4, 7), answer()).is_err());
         let mut other = answer();
         other.nets[0] = "B".into();
-        assert!(joined(path, &stored(3, 7), other).is_err());
+        assert!(own(&stored(3, 7), other).is_err());
         let mut out_of_range = answer();
         out_of_range.pads[0].2 = Some(9);
-        assert!(joined(path, &stored(3, 7), out_of_range).is_err());
+        assert!(own(&stored(3, 7), out_of_range).is_err());
+    }
+
+    /// Limits hold for a board and not for each of its footprints.
+    #[test]
+    fn what_a_board_can_take_is_limited() {
+        let cancel = Cancel::default();
+        let long = "N".repeat(MAX_NAME + 1);
+        for (part, net) in [("R1", long.as_str()), (long.as_str(), "N")] {
+            let text = format!(
+                r#"(kicad_pcb (footprint "R" (property "Reference" "{part}") (pad "1" smd rect (net "{net}"))))"#
+            );
+            let e = kicad(&text).unwrap_err().to_string();
+            assert!(e.contains("a name of over 1024 bytes"), "{e}");
+        }
+        let mut board = BoardNets::default();
+        let work = Work::with(&cancel, 0, 1_000);
+        let mut add = |n: usize| board.add(&format!("R{n}"), "1", Some("NET"), &work);
+        assert!(add(1).is_ok());
+        assert!((2..100).any(|n| add(n).is_err()));
+
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("b.kicad_pcb");
+        fs::write(&file, r#"(kicad_pcb (footprint "R"))"#).unwrap();
+        assert!(kicad_board_nets(&file, &cancel).is_ok());
+        cancel.cancel();
+        let read = kicad_board_nets(&file, &cancel);
+        assert!(matches!(read, Err(ConvertError::Cancelled)));
     }
 }
