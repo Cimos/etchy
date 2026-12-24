@@ -101,6 +101,12 @@ etchy goes by. For a new version of altium_monkey, or a new drawing in
 with `cargo test -p etchy-convert --lib altium_joins` to write the table in `docs/TRUST.md`.
 Look at every line that changes.
 
+Another one draws random designs, works out which pins belong together from how each was
+made, and compares that with altium_monkey for every design that etchy accepts. After a
+change to `src/altium_rule.rs`, run more of them, such as
+`ETCHY_RANDOM_DESIGNS=1000..6000`. A design is drawn from its number, so one that fails can
+be drawn again.
+
 `committed_corpus_matches_ground_truth` skips unless the gitignored golden
 corpus is generated; CI generates it and sets `ETCHY_REQUIRE_CORPUS=1` so it
 fails instead. To run it locally the same way, see

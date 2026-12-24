@@ -244,13 +244,35 @@ harness entry, and every port, sheet entry, label and off-sheet connector for a 
 harness, may only meet what the list has as joined. Anything else ends with an error that
 says which it is and where. Single wires and net labels work instead.
 
-For the list, every two kinds of thing were drawn where they can meet: 3,351 small projects,
-most with the sides both ways round, in each kind of project, and below a repeated sheet
-symbol. A pair is joined only if altium_monkey put the pins of both sides on one net in all
-of them. A pair that is not on the list was not drawn, and is refused as well. Drawings with
-three things on one line were tried too, and whatever etchy accepts of those is joined.
-A test draws all of it again and compares it with the list, and another one checks that etchy
-accepts those drawings and no others.
+For the list, every two kinds of thing were drawn where they can meet: about 7,000 small
+projects, most with the sides both ways round, in each kind of project, below a repeated
+sheet symbol, and on and off the grid. A pair is joined only if altium_monkey put the pins of
+both sides on one net in all of them. A pair that is not on the list was not drawn, and is
+refused as well.
+
+More than two things together were tried with drawings that have three on one line, and with
+random designs: for each of those the nets are worked out from what was meant when it was
+drawn. In over 12,000 of them that etchy accepted, altium_monkey had every net as meant. A
+test draws a part of them, and the whole list, again. Another one checks that etchy accepts
+the drawings of the list that are joined and no others.
+
+Found that way, and refused:
+
+- A harness that goes on through a sheet, where a connector for it on that sheet lacks an
+  entry which the harness has elsewhere, also if that connector is on another line. No
+  connector for it on that sheet is fine, and so are complete ones.
+- Sheet entries or ports of one name for a harness on several lines of a sheet, as for a
+  sheet that is used twice, unless each line has something on every net. A net that one lacks
+  is joined to the other.
+- A port for a single net on a sheet where a sheet entry for a harness has the same name.
+- A sheet entry for a bus on a repeated sheet symbol with nothing on it. With a piece of bus
+  on it the channels are joined.
+- A bus that has its name only from a port or sheet entry, if one of its nets has the same
+  name as a net elsewhere on the sheet: one with a net label, or of another such bus.
+  Two buses of a sheet that is used twice are fine if each goes on to a port or sheet entry
+  with another name. A net label on the bus makes it certain.
+- A pin, port, sheet entry or power port right at a harness entry, without a wire, at a place
+  off the 10 mil grid.
 
 These have to be written as in the drawings, or they are refused:
 
@@ -274,63 +296,100 @@ harness where the row is about harness lines or about one name.
 
 | Where | One | Joined with | Not joined with, so refused |
 |---|---|---|---|
+| touching, off the grid | end of a bus | end of a bus, middle of a bus, label of a range, port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label, junction | harness entry of a range, off-sheet connector of a range, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry |
 | touching | end of a bus | end of a bus, middle of a bus, label of a range, port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label, junction | harness entry of a range, off-sheet connector of a range, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry |
 | on one bus | end of a bus | end of a bus, middle of a bus, label of a range, port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label | harness entry of a range, off-sheet connector of a range |
+| touching, off the grid | middle of a bus | middle of a bus, label of a range, port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label | harness entry of a range, off-sheet connector of a range, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | touching | middle of a bus | middle of a bus, label of a range, port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label | harness entry of a range, off-sheet connector of a range, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | on one bus | middle of a bus | middle of a bus, label of a range, port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label, junction | harness entry of a range, off-sheet connector of a range |
+| touching, off the grid | label of a range | - | label of a range, port of a range, sheet entry of a range, harness entry of a range, off-sheet connector of a range, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | touching | label of a range | - | label of a range, port of a range, sheet entry of a range, harness entry of a range, off-sheet connector of a range, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | on one bus | label of a range | port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label | harness entry of a range, off-sheet connector of a range |
+| touching, off the grid | port of a range | - | port of a range, sheet entry of a range, harness entry of a range, off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | touching | port of a range | - | port of a range, sheet entry of a range, harness entry of a range, off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | on one bus | port of a range | port of a range, sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label | harness entry of a range, off-sheet connector of a range |
+| touching, off the grid | sheet entry of a range | - | sheet entry of a range, harness entry of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, port, sheet entry, harness entry, junction |
 | touching | sheet entry of a range | - | sheet entry of a range, harness entry of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, port, sheet entry, harness entry, junction |
 | on one bus | sheet entry of a range | sheet entry of a range, bus entry, end of a wire with a label, middle of a wire with a label | harness entry of a range |
+| touching, off the grid | harness entry of a range | - | harness entry of a range, off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | touching | harness entry of a range | - | harness entry of a range, off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | on one bus | harness entry of a range | - | harness entry of a range, off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label |
+| touching, off the grid | off-sheet connector of a range | - | off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, harness entry, junction |
 | touching | off-sheet connector of a range | - | off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, harness entry, junction |
 | on one bus | off-sheet connector of a range | - | off-sheet connector of a range, bus entry, end of a wire with a label, middle of a wire with a label |
+| touching, off the grid | end of a harness line | end of a harness line, middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry, junction | end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, power port (H), off-sheet connector, port (H), sheet entry |
 | touching | end of a harness line | end of a harness line, middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry, junction | end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, power port (H), off-sheet connector, port (H), sheet entry |
 | on one harness line | end of a harness line | end of a harness line, middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
+| on one harness line with a connector | end of a harness line | end of a harness line, middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
+| touching, off the grid | middle of a harness line | middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, power port (H), off-sheet connector, port (H), sheet entry, junction |
 | touching | middle of a harness line | middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, power port (H), off-sheet connector, port (H), sheet entry, junction |
 | on one harness line | middle of a harness line | middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry, junction | power port (H), off-sheet connector, port (H), sheet entry |
+| on one harness line with a connector | middle of a harness line | middle of a harness line, harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
+| touching, off the grid | harness connector | port with a harness type, sheet entry with a harness type | harness connector, harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | touching | harness connector | port with a harness type, sheet entry with a harness type | harness connector, harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | on one harness line | harness connector | harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
+| on one harness line with a connector | harness connector | harness connector, port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
+| touching, off the grid | port with a harness type | - | port with a harness type, sheet entry with a harness type, harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | touching | port with a harness type | - | port with a harness type, sheet entry with a harness type, harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | on one harness line | port with a harness type | port with a harness type, sheet entry with a harness type, harness entry with a harness type (H), label (H), port (F), harness entry (H) | harness entry with a harness type (F), label (F), power port, off-sheet connector, port (H), sheet entry, harness entry (F) |
+| on one harness line with a connector | port with a harness type | port with a harness type, sheet entry with a harness type, harness entry with a harness type, label, power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
+| touching, off the grid | sheet entry with a harness type | - | sheet entry with a harness type, harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, port, sheet entry, harness entry, junction |
 | touching | sheet entry with a harness type | - | sheet entry with a harness type, harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, port, sheet entry, harness entry, junction |
 | on one harness line | sheet entry with a harness type | sheet entry with a harness type, harness entry with a harness type, label, harness entry | power port, port, sheet entry |
+| on one harness line with a connector | sheet entry with a harness type | sheet entry with a harness type, harness entry with a harness type, label, harness entry | power port, port, sheet entry |
+| touching, off the grid | harness entry with a harness type | - | harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | touching | harness entry with a harness type | - | harness entry with a harness type, end of a wire with a label, middle of a wire with a label, end of a wire, middle of a wire, pin, label, power port, off-sheet connector, port, sheet entry, harness entry, junction |
 | on one harness line | harness entry with a harness type | - | harness entry with a harness type, label, power port, off-sheet connector, port, sheet entry, harness entry |
+| on one harness line with a connector | harness entry with a harness type | harness entry with a harness type, label, power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
 | on one bus | bus entry | bus entry, end of a wire with a label, middle of a wire with a label | - |
 | on one wire | bus entry | bus entry, pin, label, power port, off-sheet connector, port, sheet entry, harness entry | end of a wire, middle of a wire |
+| touching, off the grid | bus entry | end of a wire with a label, middle of a wire with a label, pin, label, power port, off-sheet connector, port, sheet entry | end of a wire, middle of a wire, harness entry |
 | touching | bus entry | end of a wire with a label, middle of a wire with a label, pin, label, power port, off-sheet connector, port, sheet entry | end of a wire, middle of a wire, harness entry |
 | on one bus | end of a wire with a label | end of a wire with a label, middle of a wire with a label | - |
+| touching, off the grid | end of a wire with a label | harness entry | - |
 | touching | end of a wire with a label | harness entry | - |
 | on one bus | middle of a wire with a label | middle of a wire with a label | - |
+| touching, off the grid | middle of a wire with a label | harness entry | - |
 | touching | middle of a wire with a label | harness entry | - |
+| touching, off the grid | end of a wire | harness entry | - |
 | touching | end of a wire | harness entry | - |
 | on one wire | end of a wire | harness entry | - |
+| touching, off the grid | middle of a wire | harness entry | - |
 | touching | middle of a wire | harness entry | - |
 | on one wire | middle of a wire | harness entry | - |
+| touching, off the grid | pin | - | harness entry |
 | touching | pin | harness entry | - |
 | on one wire | pin | harness entry | - |
 | on one harness line | label | - | power port, off-sheet connector, port, sheet entry, harness entry |
+| on one harness line with a connector | label | power port (F), port (F), harness entry | power port (H), off-sheet connector, port (H), sheet entry |
+| touching, off the grid | label | - | harness entry |
 | touching | label | - | harness entry |
 | on one wire | label | harness entry | - |
 | on one harness line | power port | - | power port, off-sheet connector, port, sheet entry, harness entry |
+| on one harness line with a connector | power port | power port (F), port (F), harness entry (F) | power port (H), off-sheet connector, port (H), sheet entry, harness entry (H) |
+| touching, off the grid | power port | - | harness entry |
 | touching | power port | harness entry | - |
 | on one wire | power port | harness entry | - |
 | on one harness line | off-sheet connector | - | off-sheet connector, port, harness entry |
+| on one harness line with a connector | off-sheet connector | - | off-sheet connector, port, harness entry |
+| touching, off the grid | off-sheet connector | - | harness entry |
 | touching | off-sheet connector | - | harness entry |
 | on one wire | off-sheet connector | harness entry | - |
 | on one harness line | port | - | port, sheet entry, harness entry |
+| on one harness line with a connector | port | port (F), harness entry (F) | port (H), sheet entry, harness entry (H) |
+| touching, off the grid | port | - | harness entry |
 | touching | port | harness entry | - |
 | on one wire | port | harness entry | - |
 | on one harness line | sheet entry | - | sheet entry, harness entry |
+| on one harness line with a connector | sheet entry | - | sheet entry, harness entry |
+| touching, off the grid | sheet entry | - | harness entry |
 | touching | sheet entry | harness entry | - |
 | on one wire | sheet entry | harness entry | - |
+| touching, off the grid | harness entry | - | harness entry, junction |
 | touching | harness entry | - | harness entry, junction |
 | on one harness line | harness entry | - | harness entry |
 | on one wire | harness entry | harness entry | - |
+| on one harness line with a connector | harness entry | harness entry | - |
 | sheet entry and port below | sheet entry of a range | port of a range | - |
 | sheet entry and port below, flat or global | sheet entry of a range | - | port of a range |
 | sheet entry and port below, repeated | sheet entry of a range | port of a range | - |
@@ -366,6 +425,7 @@ harness where the row is about harness lines or about one name.
 | bus entries on a bus without a label | end of a bus | port of a range, sheet entry of a range | - |
 | range and the name of one member | label of a range | label | - |
 | harness connectors with other entries | harness connector | harness connector | - |
+| on one harness line, and the label nowhere else | port with a harness type | label | - |
 
 <!-- end of joins -->
 
@@ -423,8 +483,8 @@ change could be missed:
 What etchy can't catch:
 
 - **What the first table above leaves to altium_monkey,** and any connection that it adds.
-  The list for buses and harnesses is about two things at a time, and three on one line. A
-  mistake that needs more than that together is not seen.
+  The list for buses and harnesses is about two things at a time, and the rest was found
+  with random designs. A mistake that shows up in neither is not seen.
   Comparing with the board is planned as a check on this.
 - **How Altium itself reads the file.** etchy has not been compared with Altium.
 

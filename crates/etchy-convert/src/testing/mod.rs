@@ -2,6 +2,7 @@
 //! shipped.
 
 pub mod joins;
+pub mod random;
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};

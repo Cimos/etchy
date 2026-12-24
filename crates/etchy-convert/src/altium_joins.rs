@@ -61,8 +61,11 @@ names! {
     /// Where two things meet.
     Place:
     Touch = "touching";
+    OffGrid = "touching, off the grid";
     OnBus = "on one bus";
     OnHarness = "on one harness line";
+    OnTapped = "on one harness line with a connector";
+    OnlyThere = "on one harness line, and the label nowhere else";
     OnWire = "on one wire";
     Below = "sheet entry and port below";
     BelowRepeat = "sheet entry and port below, repeated";

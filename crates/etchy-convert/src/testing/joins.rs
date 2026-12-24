@@ -35,6 +35,8 @@ pub struct Page {
     later: Vec<String>,
     /// How many things are placed at the side, to keep them apart.
     placed: i32,
+    /// How far everything on it is off the grid, in hundred-thousandths of it.
+    pub(super) off: u32,
 }
 
 /// One small project.
@@ -77,18 +79,18 @@ fn type_of(kind: Kind) -> &'static str {
 
 /// Draws one project. Every record gets an id of its own.
 #[derive(Clone)]
-struct Draw {
-    pages: Vec<(String, Page)>,
+pub(super) struct Draw {
+    pub pages: Vec<(String, Page)>,
     ids: usize,
     /// The range that side `B` has. Side `A` always has `[0..1]`.
     range: [i32; 2],
     /// Whether ports of one name join sheets here, and not sheet entries.
-    flat: bool,
+    pub flat: bool,
 }
 
 /// Which way a side goes from the meeting: to the left or to the right.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Way {
+pub(super) enum Way {
     Left,
     Right,
 }
@@ -116,7 +118,7 @@ impl Draw {
         draw
     }
 
-    fn new(pages: &[&str]) -> Self {
+    pub fn new(pages: &[&str]) -> Self {
         let page = |name: &&str| {
             let mut page = Page::default();
             page.main.push("RECORD=31|UniqueID=SHEETAAA".into());
@@ -156,7 +158,7 @@ impl Draw {
         format!("Z{:07}", self.ids)
     }
 
-    fn page(&mut self, name: &str) -> &mut Page {
+    pub fn page(&mut self, name: &str) -> &mut Page {
         let file = format!("{name}.SchDoc");
         if !self.pages.iter().any(|(n, _)| *n == file) {
             let mut page = Page::default();
@@ -181,6 +183,51 @@ impl Draw {
         page.later.len() - 1
     }
 
+    /// The id that the next record gets.
+    pub fn next_id(&self) -> String {
+        format!("Z{:07}", self.ids + 1)
+    }
+
+    pub fn power(&mut self, page: &str, at: Point, text: &str) {
+        self.at(page, 17, at, &format!("Style=2|ShowNetName=T|Text={text}"));
+    }
+
+    /// A sheet symbol from its left side, top and bottom, with entries on the left by name,
+    /// harness type and height.
+    pub fn box_with(
+        &mut self,
+        page: &str,
+        (left, top, bottom): (i32, i32, i32),
+        entries: &[(String, &str, i32)],
+        symbol: &str,
+        child: &str,
+    ) {
+        let height = top - bottom;
+        let own = self.add(
+            page,
+            format!(
+                "RECORD=15|Location.X={left}|Location.Y={top}|XSize=100|YSize={height}|IsSolid=T|\
+                 SymbolType=Normal"
+            ),
+        );
+        for (name, harness, y) in entries {
+            let kind = harness_type(harness);
+            let far = (top - y) / 10;
+            self.add(
+                page,
+                format!(
+                    "RECORD=16|OwnerIndex={own}|OwnerPartId=-1|DistanceFromTop={far}|IOType=3|\
+                     Name={name}{kind}"
+                ),
+            );
+        }
+        self.add(page, format!("RECORD=32|OwnerIndex={own}|Text={symbol}"));
+        self.add(
+            page,
+            format!("RECORD=33|OwnerIndex={own}|Text={child}.SchDoc"),
+        );
+    }
+
     /// A free place on a page, far from everything else.
     fn free(&mut self, page: &str) -> Point {
         let page = self.page(page);
@@ -188,7 +235,7 @@ impl Draw {
         (3000, -page.placed * 400)
     }
 
-    fn line(&mut self, page: &str, kind: u16, points: &[Point]) {
+    pub fn line(&mut self, page: &str, kind: u16, points: &[Point]) {
         let mut record = format!("RECORD={kind}|LineWidth=1|LocationCount={}", points.len());
         for (n, (x, y)) in (1..).zip(points) {
             record += &format!("|X{n}={x}|Y{n}={y}");
@@ -206,12 +253,12 @@ impl Draw {
         );
     }
 
-    fn label(&mut self, page: &str, at: Point, text: &str) {
+    pub fn label(&mut self, page: &str, at: Point, text: &str) {
         self.at(page, 25, at, &format!("Text={text}"));
     }
 
     /// A part whose pin 1 is at this point.
-    fn pin(&mut self, page: &str, at: Point, way: Way, name: &str) -> String {
+    pub fn pin(&mut self, page: &str, at: Point, way: Way, name: &str) -> String {
         let (x, y) = at;
         let part = self.add(
             page,
@@ -238,7 +285,7 @@ impl Draw {
         format!("{name}.1")
     }
 
-    fn port(&mut self, page: &str, at: Point, way: Way, name: &str, harness: &str) {
+    pub fn port(&mut self, page: &str, at: Point, way: Way, name: &str, harness: &str) {
         let left = if way == Way::Left { at.0 - 50 } else { at.0 };
         let kind = harness_type(harness);
         let more = format!("IOType=3|Width=50|Height=10|Name={name}{kind}");
@@ -290,7 +337,7 @@ impl Draw {
 
     /// A harness connector. `main` is where the harness goes on, and the entries are 60 to
     /// the other side of it, from `main` down. Returns the points of the entries.
-    fn connector(
+    pub fn connector(
         &mut self,
         page: &str,
         main: Point,
@@ -407,7 +454,7 @@ impl Draw {
         out
     }
 
-    fn bus_entry(&mut self, page: &str, a: Point, b: Point) {
+    pub fn bus_entry(&mut self, page: &str, a: Point, b: Point) {
         self.at(
             page,
             37,
@@ -562,10 +609,31 @@ impl Draw {
     }
 }
 
+/// The record with every place moved by a part of the grid.
+fn off_grid(record: &str, off: u32) -> String {
+    if off == 0 {
+        return record.into();
+    }
+    let is_place = |key: &str| {
+        let point = key.strip_prefix(['X', 'Y']).unwrap_or_default();
+        let is_point = !point.is_empty() && point.bytes().all(|b| b.is_ascii_digit());
+        is_point || ["Location.X", "Location.Y", "Corner.X", "Corner.Y"].contains(&key)
+    };
+    let piece = |piece: &str| match piece.split_once('=') {
+        Some((key, _)) if is_place(key) => format!("{piece}|{key}_Frac={off}"),
+        _ => piece.to_string(),
+    };
+    record.split('|').map(piece).collect::<Vec<_>>().join("|")
+}
+
 impl Page {
     pub fn bytes(&self) -> Vec<u8> {
-        let main = stream(&self.main, self.main.len());
-        let later = stream(&self.later, self.later.len());
+        let moved = |records: &[String]| -> Vec<String> {
+            records.iter().map(|r| off_grid(r, self.off)).collect()
+        };
+        let (main, later) = (moved(&self.main), moved(&self.later));
+        let main = stream(&main, main.len());
+        let later = stream(&later, later.len());
         super::file(&[(MAIN, main), ("Additional", later)])
     }
 }
@@ -608,6 +676,25 @@ fn in_all(draw: impl Fn(Draw) -> (Draw, [Vec<String>; 2])) -> Vec<Project> {
         project(mode, done, pins)
     };
     MODES.into_iter().map(one).collect()
+}
+
+/// The same at places that are not on the grid, by 1, 2.5, 5 and 8.4 mil.
+fn moved(case: &Case) -> Option<Case> {
+    let mut projects = Vec::new();
+    let all = [10_000, 25_000, 50_000, 84_000];
+    for (n, project) in case.projects.iter().enumerate() {
+        for off in [all[n % 4], all[(n + 2) % 4]] {
+            let mut project = project.clone();
+            let (_, page) = project.pages.iter_mut().find(|(n, _)| n == "mid.SchDoc")?;
+            page.off = off;
+            projects.push(project);
+        }
+    }
+    Some(Case {
+        place: Place::OffGrid,
+        projects,
+        ..*case
+    })
 }
 
 /// Whether this takes one net from a bus by its name.
@@ -698,8 +785,13 @@ fn touch(a: Kind, b: Kind) -> Option<Case> {
 
 /// Two things at one point where a line ends too, which could join them where they do not
 /// join each other.
-fn on_a_line(line: Kind, a: Kind, b: Kind) -> Option<Case> {
+///
+/// For a harness line, `tapped` is with a connector for the whole harness on it as well.
+fn on_a_line(line: Kind, a: Kind, b: Kind, tapped_too: bool) -> Option<Case> {
     use Kind::*;
+    if tapped_too && (line != HarnessEnd || b == Junction) {
+        return None;
+    }
     let load = match line {
         BusEnd => Load::Bus,
         HarnessEnd => Load::Harness,
@@ -714,6 +806,7 @@ fn on_a_line(line: Kind, a: Kind, b: Kind) -> Option<Case> {
     }
     let place = match line {
         BusEnd => Place::OnBus,
+        HarnessEnd if tapped_too => Place::OnTapped,
         HarnessEnd => Place::OnHarness,
         _ => Place::OnWire,
     };
@@ -784,6 +877,14 @@ fn on_a_line(line: Kind, a: Kind, b: Kind) -> Option<Case> {
             Some(_) => return None,
             None => {
                 draw.line("mid", kind, &[at, (1000, 940)]);
+                if tapped_too {
+                    draw.line("mid", kind, &[(1000, 940), (1000, 700)]);
+                    let entries = [("X", ""), ("Y", "")];
+                    let ends = draw.connector("mid", (1000, 700), Way::Right, &entries, "U");
+                    for (n, end) in ends.into_iter().enumerate() {
+                        draw.pin("mid", end, Way::Right, &format!("T{n}"));
+                    }
+                }
                 let first = draw.side("mid", at, Way::Left, sides[0], load, "A");
                 [first, draw.side("mid", at, Way::Right, sides[1], load, "B")]
             }
@@ -962,6 +1063,63 @@ fn one_name_twice(kind: Kind, load: Load) -> Case {
         b: kind,
         projects,
     }
+}
+
+/// A harness line with a port at one end, whose label only gives it a name.
+fn label_only_there() -> Case {
+    let projects = [Way::Left, Way::Right].map(|way| {
+        in_all(|mut draw| {
+            let at = (1000, 1000);
+            let far = (1000 + 400 * way.x(), 1000);
+            draw.line("mid", 218, &[at, far]);
+            draw.label("mid", (1000 + 200 * way.x(), 1000), "NAME");
+            let (port, load) = (Kind::HarnessPort, Load::Harness);
+            let first = draw.side("mid", at, way.back(), port, load, "A");
+            let second = draw.side("mid", far, way, port, load, "B");
+            (draw, [first, second])
+        })
+    });
+    Case {
+        place: Place::OnlyThere,
+        a: Kind::HarnessPort,
+        b: Kind::Label,
+        projects: projects.concat(),
+    }
+}
+
+/// A repeated sheet below a repeated sheet, with a bus of its own in each of the upper ones.
+fn repeated_twice() -> Vec<Project> {
+    // The channels of the lower one are counted on.
+    let channels = |pins: &[String], numbers: [usize; 4]| -> Vec<String> {
+        let one = |n: usize| {
+            pins.iter()
+                .map(move |pin| pin.replace(".1", &format!("_*{n}.1")))
+        };
+        numbers.into_iter().flat_map(one).collect()
+    };
+    let draw = |mode| {
+        let mut draw = Draw::new(&["mid", "low"]);
+        let at = (1000, 1000);
+        draw.entry_of("mid", at, Way::Left, "N[0..1]", "", "low", "Repeat(CH,1,2)");
+        let first = draw.source("mid", at, Way::Right, Load::Bus, "A");
+        draw.port("low", (500, 500), Way::Left, "N[0..1]", "");
+        let second = draw.source("low", (500, 500), Way::Right, Load::Bus, "B");
+        draw.entry_of(
+            "above",
+            (0, 0),
+            Way::Left,
+            "UNUSED",
+            "",
+            "mid",
+            "Repeat(TOP,1,2)",
+        );
+        let pins = [
+            channels(&first, [1, 1, 2, 2]),
+            channels(&second, [1, 2, 3, 4]),
+        ];
+        project(mode, draw, pins)
+    };
+    [2, 4].map(draw).into()
 }
 
 /// The same project with everything of it below a sheet symbol that is there twice.
@@ -1284,10 +1442,13 @@ pub fn cases() -> Vec<Case> {
     let mut out = Vec::new();
     for (n, a) in ALL.into_iter().enumerate() {
         for b in &ALL[n..] {
-            out.extend(touch(a, *b));
+            let touching = touch(a, *b);
+            out.extend(touching.as_ref().and_then(moved));
+            out.extend(touching);
             for line in [BusEnd, HarnessEnd, Wire] {
-                out.extend(on_a_line(line, a, *b));
+                out.extend(on_a_line(line, a, *b, false));
             }
+            out.extend(on_a_line(HarnessEnd, a, *b, true));
         }
     }
     let kinds = [
@@ -1303,6 +1464,9 @@ pub fn cases() -> Vec<Case> {
         let mut one = below(a, b, "Repeat(CH,1,1)", 1, Place::BelowRepeat, &[2]);
         let more = below(a, b, "Repeat(CH,1,2)", 2, Place::BelowRepeat, &[0, 2, 4]);
         one.projects.extend(more.projects);
+        if a == RangeEntry {
+            one.projects.extend(repeated_twice());
+        }
         out.push(one);
     }
     for (kind, load) in [
@@ -1334,9 +1498,10 @@ pub fn cases() -> Vec<Case> {
     out.push(unnamed(RangeEntry));
     out.push(members_elsewhere());
     out.push(other_entries());
+    out.push(label_only_there());
     // Off-sheet connectors and sheet entries are not for the same kind of project.
     out.retain(|case| !case.projects.is_empty());
-    for case in &mut out {
+    for case in out.iter_mut().filter(|c| c.place != Place::OffGrid) {
         let more: Vec<_> = case.projects.iter().filter_map(repeated).collect();
         case.projects.extend(more);
     }
@@ -1631,4 +1796,244 @@ impl Project {
         }
         std::fs::write(folder.join("main.PrjPcb"), text).unwrap();
     }
+}
+
+/// A drawing of more than two things that altium_monkey gets wrong, or one like it that it
+/// gets right.
+pub struct Form {
+    pub name: String,
+    pub project: Project,
+    /// Whether the pins are meant to be on one net each.
+    pub meant: bool,
+    /// Whether altium_monkey does as meant, so that etchy accepts it.
+    pub right: bool,
+}
+
+pub fn forms() -> Vec<Form> {
+    let mut out = Vec::new();
+    let mut add = |name: String, project: Project, meant: bool, right: bool| {
+        out.push(Form {
+            name,
+            project,
+            meant,
+            right,
+        });
+    };
+    // A harness from the top sheet through one to the next, with a connector on the way.
+    let all: &[(&str, &str)] = &[("X", ""), ("Y", ""), ("IN", "V")];
+    for (name, on_way, inner, right) in [
+        ("no connector", None, 0, true),
+        ("a connector with everything", Some(all), 2, true),
+        (
+            "a connector without Y",
+            Some(&[all[0], all[2]][..]),
+            2,
+            false,
+        ),
+        (
+            "a connector without the harness in it",
+            Some(&all[..2]),
+            0,
+            false,
+        ),
+        ("nothing on the harness in it", Some(all), 0, false),
+        ("a harness in it without Q", Some(all), 1, false),
+    ] {
+        let mut draw = Draw::new(&["mid"]);
+        let nested = |draw: &mut Draw, page: &str, entries: &[(&str, &str)], inner, names| {
+            let at = (1000, 0);
+            let points = draw.connector(page, at, Way::Right, entries, "H");
+            let mut pins = Vec::new();
+            for (point, (_, kind)) in points.into_iter().zip(entries) {
+                if kind.is_empty() {
+                    let name = format!("{names}{}", pins.len());
+                    pins.push(draw.pin(page, point, Way::Right, &name));
+                } else if inner > 0 {
+                    let far = (point.0 + 100, point.1);
+                    draw.line(page, 218, &[point, far]);
+                    let own = &[("P", ""), ("Q", "")][..inner];
+                    for end in draw.connector(page, far, Way::Right, own, "V") {
+                        let name = format!("{names}{}", pins.len());
+                        pins.push(draw.pin(page, end, Way::Right, &name));
+                    }
+                }
+            }
+            pins
+        };
+        draw.line("mid", 218, &[(1000, 0), (900, 0)]);
+        let first = nested(&mut draw, "mid", all, 2, "A");
+        draw.entry("mid", (900, 0), Way::Left, "N", "H", "way");
+        draw.port("way", (500, 0), Way::Left, "N", "H");
+        draw.line("way", 218, &[(500, 0), (1000, 0)]);
+        draw.line("way", 218, &[(700, 0), (700, 1000)]);
+        draw.entry("way", (700, 1000), Way::Right, "M", "H", "last");
+        if let Some(entries) = on_way {
+            nested(&mut draw, "way", entries, inner, "T");
+        }
+        draw.port("last", (900, 0), Way::Left, "M", "H");
+        draw.line("last", 218, &[(900, 0), (1000, 0)]);
+        let second = nested(&mut draw, "last", all, 2, "B");
+        add(
+            format!("on the way, {name}"),
+            project(2, draw, [first, second]),
+            true,
+            right,
+        );
+    }
+    for (port, symbol) in [("N", "U_low"), ("N", "Repeat(CH,1,2)"), ("OTHER", "U_low")] {
+        // A port for one net beside a sheet entry for a harness.
+        let mut draw = Draw::new(&["mid", "low"]);
+        let harness = draw.free("mid");
+        draw.entry("mid", harness, Way::Left, "N", "U", "deep");
+        draw.source("mid", harness, Way::Right, Load::Harness, "H");
+        draw.port("deep", (500, 500), Way::Left, "N", "U");
+        draw.port("mid", (1000, 1000), Way::Left, port, "");
+        let second = draw.source("mid", (1000, 1000), Way::Right, Load::One, "B");
+        draw.entry_of("top", (1000, 1000), Way::Left, port, "", "mid", symbol);
+        let first = draw.source("top", (1000, 1000), Way::Right, Load::One, "A");
+        let channel = |n| second[0].replace(".1", &format!("_CH{n}.1"));
+        let pins = match symbol {
+            "U_low" => [first, second],
+            _ => [vec![first[0].clone(); 2], vec![channel(1), channel(2)]],
+        };
+        let name = format!("port {port} beside a harness N, {symbol}");
+        add(name, project(2, draw, pins), true, port != "N");
+    }
+    for has_bus in [false, true] {
+        let mut draw = Draw::new(&["mid", "low"]);
+        let at = (1000, 1000);
+        draw.entry_of("mid", at, Way::Left, "N[0..1]", "", "low", "Repeat(CH,1,2)");
+        if has_bus {
+            draw.line("mid", 26, &[at, (1100, 1000)]);
+        }
+        draw.port("low", (500, 500), Way::Left, "N[0..1]", "");
+        let own = draw.source("low", (500, 500), Way::Right, Load::Bus, "B");
+        let channel = |n: usize| {
+            let own = own
+                .iter()
+                .map(|pin| pin.replace(".1", &format!("_CH{n}.1")));
+            own.collect::<Vec<_>>()
+        };
+        let pins = [channel(1), channel(2)];
+        let name = format!("bus entry on a repeated symbol, with a bus: {has_bus}");
+        add(name, project(2, draw, pins), true, has_bus);
+    }
+    for whole in [false, true] {
+        // One sheet twice, each with a harness of its own, where one leaves out Y.
+        let mut draw = Draw::new(&["mid", "low"]);
+        draw.port("low", (500, 500), Way::Left, "N", "U");
+        let below = draw.source("low", (500, 500), Way::Right, Load::Harness, "B");
+        let mut first = Vec::new();
+        for (symbol, y, entries) in [
+            ("U_X", 1000, &[("X", ""), ("Y", "")][..]),
+            (
+                "U_Y",
+                3000,
+                &[("X", ""), ("Y", "")][..1 + usize::from(whole)],
+            ),
+        ] {
+            draw.entry_of("mid", (900, y), Way::Left, "N", "U", "low", symbol);
+            draw.line("mid", 218, &[(900, y), (1000, y)]);
+            let points = draw.connector("mid", (1000, y), Way::Right, entries, "U");
+            for (n, at) in points.into_iter().enumerate() {
+                let name = format!("{}{n}", &symbol[2..]);
+                first.push(draw.pin("mid", at, Way::Right, &name));
+            }
+        }
+        // Y of the first is not to be joined to the pin below the second.
+        let pins = [
+            vec![first[1].clone()],
+            vec![below[1].replace(".1", "_U_Y*.1")],
+        ];
+        let name = format!("entries of one name, both whole: {whole}");
+        add(name, project(2, draw, pins), false, whole);
+    }
+    // The same with no connector on that line, and others elsewhere on the sheet.
+    let (x, y) = (("X", ""), ("Y", ""));
+    for (name, others, right) in [
+        ("one without Y", &[&[x][..]][..], false),
+        ("one without X", &[&[y]], false),
+        ("one for X and one for Y", &[&[x], &[y]], true),
+        ("one with both", &[&[x, y]], true),
+    ] {
+        for by_ports in [false, true] {
+            let mut draw = Draw::new(&["mid", "way", "last"]);
+            draw.flat = by_ports;
+            draw.entry("mid", (900, 0), Way::Left, "N", "U", "way");
+            let first = draw.source("mid", (900, 0), Way::Right, Load::Harness, "A");
+            draw.port("way", (0, 0), Way::Left, "N", "U");
+            draw.line("way", 218, &[(0, 0), (100, 0)]);
+            draw.entry("way", (100, 0), Way::Right, "M", "U", "last");
+            for (n, entries) in (1..).zip(others) {
+                let at = (100, -500 * n);
+                draw.line("way", 218, &[(0, at.1), at]);
+                for end in draw.connector("way", at, Way::Right, entries, "U") {
+                    let part = format!("T{}", draw.next_id());
+                    draw.pin("way", end, Way::Right, &part);
+                }
+            }
+            draw.port("last", (900, 0), Way::Left, "M", "U");
+            let second = draw.source("last", (900, 0), Way::Right, Load::Harness, "B");
+            let name = format!("through a sheet with other connectors, {name}, {by_ports}");
+            let mode = if by_ports { 3 } else { 2 };
+            add(name, project(mode, draw, [first, second]), true, right);
+        }
+    }
+    // One sheet twice, each with a bus of its own that has no label.
+    let mut twice = used_twice(Kind::RangeEntry, Kind::RangePort);
+    let (first, second) = twice.pins[0].split_at(2);
+    twice.pins = [first.to_vec(), second.to_vec()];
+    add(
+        "buses of a sheet that is used twice".into(),
+        twice,
+        false,
+        true,
+    );
+    // The same with nothing else on those buses.
+    let mut draw = Draw::new(&["mid", "low"]);
+    draw.port("low", (500, 500), Way::Left, "N[0..1]", "");
+    let below = draw.source("low", (500, 500), Way::Right, Load::Bus, "B");
+    for (symbol, y) in [("U_X", 1000), ("U_Y", 2000)] {
+        draw.entry_of("mid", (1000, y), Way::Left, "N[0..1]", "", "low", symbol);
+        draw.line("mid", 26, &[(1000, y), (1200, y)]);
+    }
+    let own = |symbol: &str| {
+        let own = below
+            .iter()
+            .map(|pin| pin.replace(".1", &format!("_{symbol}*.1")));
+        own.collect::<Vec<_>>()
+    };
+    let name = "buses of a sheet that is used twice, to nowhere";
+    let pins = [own("U_X"), own("U_Y")];
+    add(name.into(), project(2, draw, pins), false, false);
+    // Two buses without a label, with one name in common.
+    let mut draw = Draw::new(&["mid"]);
+    let mut pins = Vec::new();
+    for (range, below, y) in [("D[0..1]", "Alow", 1000), ("D[1..2]", "Blow", 2000)] {
+        draw.line("mid", 26, &[(1000, y), (1200, y)]);
+        draw.entry("mid", (1000, y), Way::Left, range, "", below);
+        draw.port(below, (500, 500), Way::Left, range, "");
+        pins.push(draw.source(below, (500, 500), Way::Right, Load::Bus, &below[..1]));
+    }
+    let pins = [vec![pins[0][1].clone()], vec![pins[1][0].clone()]];
+    let name = "buses without labels for ranges that overlap";
+    add(name.into(), project(2, draw, pins), false, false);
+    for (label, has_label) in [("D1", false), ("D1", true), ("E1", false)] {
+        // A bus that has its name only from a sheet entry, and that name elsewhere.
+        let mut draw = Draw::new(&["mid", "low"]);
+        draw.line("mid", 26, &[(1000, 1000), (1200, 1000)]);
+        draw.entry("mid", (1000, 1000), Way::Left, "D[0..1]", "", "low");
+        if has_label {
+            draw.label("mid", (1100, 1000), "D[0..1]");
+        }
+        draw.port("low", (500, 500), Way::Left, "D[0..1]", "");
+        let below = draw.source("low", (500, 500), Way::Right, Load::Bus, "B");
+        draw.label("mid", (3000, 3000), label);
+        let first = draw.source("mid", (3000, 3000), Way::Right, Load::One, "A");
+        let name = format!("bus without a label and {label}, label: {has_label}");
+        let pins = [first, vec![below[1].clone()]];
+        let right = has_label || label == "E1";
+        add(name, project(2, draw, pins), has_label, right);
+    }
+    out
 }

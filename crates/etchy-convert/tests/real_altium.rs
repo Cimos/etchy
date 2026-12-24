@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
 use etchy_convert::altium_joins::{cell, table, Row, TABLE};
-use etchy_convert::testing::joins::{accepts, cases, longer_ways, threes, Case, Project};
+use etchy_convert::testing::joins::{accepts, cases, forms, longer_ways, threes, Case, Project};
+use etchy_convert::testing::random;
 use etchy_convert::{
     compare_schematics, find_altium_python, load_altium, Cancel, FindOptions, Schematic, Tool,
 };
@@ -349,6 +350,10 @@ for path in open(sys.argv[1], encoding='utf-8').read().splitlines():
 
 /// What altium_monkey finds in many small projects, some at a time.
 fn nets_of(tool: &Tool, projects: &[&Project]) -> Vec<Vec<Vec<String>>> {
+    nets_with(tool, projects, NETS)
+}
+
+fn nets_with(tool: &Tool, projects: &[&Project], script: &str) -> Vec<Vec<Vec<String>>> {
     let count = std::thread::available_parallelism().map_or(4, usize::from);
     let size = projects.len().div_ceil(count);
     std::thread::scope(|scope| {
@@ -362,7 +367,7 @@ fn nets_of(tool: &Tool, projects: &[&Project]) -> Vec<Vec<Vec<String>>> {
             }
             let file = folder.path().join("list");
             fs::write(&file, list).unwrap();
-            let said = python(tool, NETS, &[&file]);
+            let said = python(tool, script, &[&file]);
             let nets = said.lines().map(|line| serde_json::from_str(line).unwrap());
             nets.collect::<Vec<_>>()
         };
@@ -529,4 +534,75 @@ fn more_than_two_things_are_joined_or_refused() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(accepted.len() > 100);
+}
+
+/// What altium_monkey gets wrong is refused, and what is like it and right is not.
+#[test]
+fn known_losses_are_still_lost() {
+    let Some((tool, _)) = setup() else {
+        return;
+    };
+    let forms = forms();
+    let projects: Vec<&Project> = forms.iter().map(|form| &form.project).collect();
+    let mut wrong = Vec::new();
+    for (form, nets) in forms.iter().zip(nets_of(&tool, &projects)) {
+        if is_joined_in(&form.project, &nets, false) != (form.meant == form.right) {
+            wrong.push(format!("{}: {nets:?}", form.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// For each project, its nets as lists of the ids on the way to each part.
+const NETS_BY_ID: &str = r"
+import json
+import sys
+from altium_monkey import AltiumDesign
+for path in open(sys.argv[1], encoding='utf-8').read().splitlines():
+    answer = AltiumDesign.from_prjpcb(path).to_json(
+        include_indexes=False, include_compile_metadata=True, include_pnp=False)
+    ids = {c['designator']: c['source_unique_id_path'] for c in answer['components']}
+    nets = [[ids[e['designator']] for e in n['endpoints'] if e['role'] == 'pin']
+            for n in answer['nets']]
+    print(json.dumps([n for n in nets if n]))
+";
+
+/// Whatever etchy accepts of these has the nets that were meant when it was drawn.
+/// `ETCHY_RANDOM_DESIGNS=1000..3000` takes other ones.
+#[test]
+fn random_designs_are_joined_as_meant_or_refused() {
+    let Some((tool, _)) = setup() else {
+        return;
+    };
+    let range = env::var("ETCHY_RANDOM_DESIGNS").unwrap_or("0..240".into());
+    let (first, last) = range.split_once("..").unwrap();
+    let (first, last): (u64, u64) = (first.parse().unwrap(), last.parse().unwrap());
+    let folder = tempfile::tempdir().unwrap();
+    let mut accepted = Vec::new();
+    for seed in first..last {
+        let design = random::design(seed);
+        let to = folder.path().join("one");
+        design.project.write(&to);
+        match accepts(&to.join("main.PrjPcb")) {
+            Ok(()) => accepted.push((seed, design)),
+            Err(why) => assert!(why.contains("can't be relied on for"), "{seed}: {why}"),
+        }
+        fs::remove_dir_all(to).unwrap();
+    }
+    let modes: BTreeSet<u8> = accepted.iter().map(|(_, d)| d.project.mode).collect();
+    eprintln!("{} of {} are accepted", accepted.len(), last - first);
+    assert_eq!(modes, [0, 1, 2, 3].into());
+    assert!(accepted.len() as u64 > (last - first) / 3);
+    let projects: Vec<&Project> = accepted.iter().map(|(_, d)| &d.project).collect();
+    let mut wrong = Vec::new();
+    for ((seed, design), nets) in accepted.iter().zip(nets_with(&tool, &projects, NETS_BY_ID)) {
+        let nets: BTreeSet<BTreeSet<String>> = nets
+            .into_iter()
+            .map(|net| net.into_iter().collect())
+            .collect();
+        if nets != design.nets {
+            wrong.push(seed);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

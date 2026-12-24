@@ -9,6 +9,7 @@
 //! Single nets are not looked at here, except where they meet one of those.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use crate::altium_joins::{are_joined, Kind, Place, Scope};
 use crate::altium_project::Section;
@@ -116,8 +117,15 @@ fn scope_of(sections: &[Section], sheets: &[Sheet]) -> Option<(Scope, bool)> {
     }
 }
 
+/// A place on Altium's grid, which is 10 mil.
+fn is_on_grid(at: Point) -> bool {
+    at.0 % 100_000 == 0 && at.1 % 100_000 == 0
+}
+
 /// A thing with what its name and type make of it.
 struct Read<'a> {
+    /// Its number among all things of the sheet.
+    number: usize,
     thing: &'a Thing,
     kind: Kind,
     range: Option<Range>,
@@ -187,6 +195,29 @@ struct Group {
     at: Point,
 }
 
+/// A net of a bus by its name.
+struct BusNet<'a> {
+    sheet: usize,
+    name: String,
+    /// The line on that sheet, or nothing for a wire somewhere else.
+    line: Option<usize>,
+    /// The port or sheet entry that the bus has its name from.
+    from: Option<&'a str>,
+    /// The names of the ports and sheet entries on that line.
+    ends: Rc<BTreeSet<&'a str>>,
+    /// Whether a net label says the name. Else only the port or sheet entry does.
+    is_labelled: bool,
+    at: Point,
+}
+
+/// What is on a harness line, with its type, which sheet entries for a range have no bus on
+/// them, and the nets of buses.
+type OnSheet<'a> = (BTreeMap<usize, &'a str>, BTreeSet<usize>, Vec<BusNet<'a>>);
+
+/// An entry of a harness connector: its name, the harness line it is on, and whether
+/// anything is on it.
+type Entry = (String, Option<usize>, bool);
+
 /// What is at an end of bus entries.
 struct End<'a> {
     bus: Option<usize>,
@@ -203,8 +234,18 @@ struct Rule<'a> {
     uses: Vec<usize>,
     /// The things of each sheet, without those under a mask.
     read: Vec<Vec<Read<'a>>>,
-    /// Which of them are on a harness line.
-    on_harness: Vec<BTreeSet<usize>>,
+    /// Which of them are on a harness line, with its harness type.
+    on_harness: Vec<BTreeMap<usize, &'a str>>,
+    /// Which sheet entries for a range have no bus on them.
+    bare: Vec<BTreeSet<usize>>,
+    /// Whether labels count for the whole project.
+    labels_everywhere: bool,
+    /// How often each net label is there, by sheet if it counts only for that.
+    labels: HashMap<(Option<usize>, String), usize>,
+    /// The nets of buses by name.
+    bus_nets: Vec<BusNet<'a>>,
+    /// The entries that each harness type has anywhere, with the type of a harness in it.
+    types: HashMap<&'a str, BTreeMap<String, &'a str>>,
 }
 
 /// Refuses the project if it has a connection that is not on the list.
@@ -220,6 +261,11 @@ pub(crate) fn check_joins(tree: &Tree, work: &Work<'_>) -> Result<(), ConvertErr
         uses,
         read: Vec::new(),
         on_harness: Vec::new(),
+        bare: Vec::new(),
+        labels_everywhere: false,
+        labels: HashMap::new(),
+        bus_nets: Vec::new(),
+        types: HashMap::new(),
     };
     let mut is_needed = false;
     for (sheet, own) in tree.sheets.iter().enumerate() {
@@ -241,22 +287,39 @@ pub(crate) fn check_joins(tree: &Tree, work: &Work<'_>) -> Result<(), ConvertErr
         )));
     };
     rule.scope = scope;
-    for sheet in 0..tree.sheets.len() {
-        let on_harness = rule.on_one_sheet(sheet)?;
-        rule.on_harness.push(on_harness);
-    }
+    rule.labels_everywhere = labels_everywhere;
+    rule.count_labels()?;
     rule.harness_entries()?;
-    rule.by_name(labels_everywhere)?;
+    for sheet in 0..tree.sheets.len() {
+        let (on_harness, bare, bus_nets) = rule.on_one_sheet(sheet)?;
+        rule.bus_nets.extend(bus_nets);
+        rule.on_harness.push(on_harness);
+        rule.bare.push(bare);
+    }
+    rule.names_of_bus_nets()?;
+    rule.by_name()?;
     rule.below()
 }
 
 impl<'a> Rule<'a> {
     fn refuse<T>(&self, sheet: usize, at: Point, what: &str) -> Result<T, ConvertError> {
-        let mil = |place: i64| place / 10_000;
+        let help = "single wires with net labels in its place";
+        self.refuse_with(sheet, at, what, help)
+    }
+
+    /// `help` is what to do about it.
+    fn refuse_with<T>(
+        &self,
+        sheet: usize,
+        at: Point,
+        what: &str,
+        help: &str,
+    ) -> Result<T, ConvertError> {
+        let mil = |place: i64| place as f64 / 10_000.0;
         Err(ConvertError::Design(format!(
-            "{} has {what}, at {}, {} mil. altium_monkey is not known to connect this, so a \
-             change to it could be missed, and etchy can't compare this design. Single wires \
-             and net labels work instead",
+            "etchy can't compare this design. That does not mean that anything is wrong with \
+             it: altium_monkey, which works out the nets, can't be relied on for {what}. This \
+             is on {} at {}, {} mil, and a change there could be missed. What helps: {help}",
             self.tree.file(sheet).display(),
             mil(at.0),
             mil(at.1)
@@ -272,7 +335,7 @@ impl<'a> Rule<'a> {
         self.work
             .steps(&[own.things.len() + 1, own.masks.len() + 1])?;
         let mut out = Vec::new();
-        for thing in &own.things {
+        for (number, thing) in own.things.iter().enumerate() {
             let hidden = thing.at.iter().filter(|at| own.is_masked(**at)).count();
             if hidden == thing.at.len() {
                 continue;
@@ -320,7 +383,12 @@ impl<'a> Rule<'a> {
                     return self.refuse(sheet, thing.at[0], &what);
                 }
             };
-            let read = Read { thing, kind, range };
+            let read = Read {
+                number,
+                thing,
+                kind,
+                range,
+            };
             if let (true, Some(how)) = (read.is_special(), thing.unusual) {
                 return self.refuse(sheet, thing.at[0], &format!("{} drawn {how}", read.text()));
             }
@@ -333,16 +401,17 @@ impl<'a> Rule<'a> {
         Ok(out)
     }
 
-    /// Checks everything that is met on a sheet. Returns what is on a harness line.
-    fn on_one_sheet(&self, sheet: usize) -> Result<BTreeSet<usize>, ConvertError> {
+    /// Checks everything that is met on a sheet. Returns what is on a harness line,
+    /// and which sheet entries for a range have no bus on them.
+    fn on_one_sheet(&self, sheet: usize) -> Result<OnSheet<'a>, ConvertError> {
         let own = &self.tree.sheets[sheet];
         let read = &self.read[sheet];
-        let mut on_harness = BTreeSet::new();
+        let mut on_harness = BTreeMap::new();
         if own.buses.is_empty()
             && own.harness_lines.is_empty()
             && !read.iter().any(Read::is_special)
         {
-            return Ok(on_harness);
+            return Ok((on_harness, BTreeSet::new(), Vec::new()));
         }
 
         // All lines, and all points where something could be met.
@@ -488,9 +557,6 @@ impl<'a> Rule<'a> {
                         group.others.insert((kind, group_of[*other]));
                     }
                 }
-                if lines[*n].0 == Line::Harness {
-                    on_harness.extend(&spot.things);
-                }
             }
         }
         members.extend(self.bus_entries(sheet, &spots, &lines, &group_of, &name_of)?);
@@ -498,10 +564,101 @@ impl<'a> Rule<'a> {
         for (n, group) in group_of.iter().enumerate() {
             kind_of_group.insert(*group, lines[n].0);
         }
+        for (_, group) in all
+            .iter()
+            .filter(|(n, _)| kind_of_group[n] == Line::Harness)
+        {
+            let mut types = group.things.iter().map(|t| read[*t].thing.harness.as_str());
+            let harness = types
+                .find(|harness| !harness.is_empty())
+                .unwrap_or_default();
+            on_harness.extend(group.things.iter().map(|t| (*t, harness)));
+        }
+        // The entries of each connector, and the harness line that each of them is on.
+        let mut entries: HashMap<usize, Vec<Entry>> = HashMap::new();
+        self.work.steps(&[read.len() + 1, 10])?;
+        for own in read {
+            let What::HarnessEntry(connector) = own.thing.what else {
+                continue;
+            };
+            let spot = &spots[&own.thing.at[0]];
+            let is_met = spot.lines.len() + spot.things.len() + spot.pins > 1;
+            let mut inner = spot.lines.iter();
+            let inner = inner.find(|(n, _)| lines[*n].0 == Line::Harness);
+            let inner = inner.map(|(n, _)| group_of[*n]);
+            let name = own.thing.name.to_lowercase();
+            entries
+                .entry(connector)
+                .or_default()
+                .push((name, inner, is_met));
+        }
+        // The lines whose connectors have something on every entry.
+        let has_nets = self.whole_harnesses(sheet, &all, &kind_of_group, &entries, true)?;
         for (n, group) in &all {
-            self.on_one_line(sheet, kind_of_group[n], group)?;
+            self.on_one_line(sheet, kind_of_group[n], group, has_nets.contains(n))?;
+        }
+        let mut bus_nets: Vec<BusNet<'a>> = Vec::new();
+        let mut taken: BTreeSet<(usize, String)> = BTreeSet::new();
+        for (group, name, _) in &members {
+            self.work.text(&[name.len() + KEPT])?;
+            taken.insert((*group, name.to_lowercase()));
+        }
+        let of_members: BTreeSet<&String> = taken.iter().map(|(_, name)| name).collect();
+        for own in read.iter().filter(|r| r.kind == Kind::Label) {
+            self.work.text(&[own.thing.name.len() + KEPT])?;
+            let name = own.thing.name.to_lowercase();
+            if !of_members.contains(&name) {
+                bus_nets.push(BusNet {
+                    sheet,
+                    name,
+                    line: None,
+                    from: None,
+                    ends: Rc::default(),
+                    is_labelled: true,
+                    at: own.thing.at[0],
+                });
+            }
+        }
+        for (n, group) in all.iter().filter(|(n, _)| kind_of_group[n] == Line::Bus) {
+            let on = || group.things.iter().map(|t| &read[*t]);
+            let is_labelled = on().any(|r| r.kind == Kind::RangeLabel);
+            // A label and a port that say the same are for the same nets.
+            let ends = on().filter(|r| r.kind != Kind::RangeLabel && r.range.is_some());
+            let ends: Rc<BTreeSet<&str>> = Rc::new(ends.map(|r| r.thing.name.as_str()).collect());
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            for own in on() {
+                let Some(range) = &own.range else { continue };
+                if is_labelled != (own.kind == Kind::RangeLabel) || !seen.insert(&own.thing.name) {
+                    continue;
+                }
+                self.work
+                    .text(&[range.count() as usize, range.base.len() + 2 * KEPT])?;
+                let (first, last) = (range.first.min(range.last), range.first.max(range.last));
+                for number in first..=last {
+                    let name = format!("{}{number}", range.base);
+                    bus_nets.push(BusNet {
+                        sheet,
+                        line: Some(*n),
+                        from: ends.get(own.thing.name.as_str()).copied(),
+                        ends: Rc::clone(&ends),
+                        is_labelled: is_labelled || taken.contains(&(*n, name.clone())),
+                        name,
+                        at: own.thing.at[0],
+                    });
+                }
+            }
         }
         let mut names_of: HashMap<usize, BTreeSet<&Range>> = HashMap::new();
+        self.harnesses_that_go_on(
+            sheet,
+            &all,
+            &kind_of_group,
+            &spots,
+            &lines,
+            &group_of,
+            &entries,
+            &has_nets,
+        )?;
         for (group, name, at) in members {
             self.work.steps(&[name.len() + 10])?;
             let names = names_of
@@ -510,7 +667,7 @@ impl<'a> Rule<'a> {
             self.member(sheet, names, name, at)?;
         }
         for (n, own) in read.iter().enumerate() {
-            let is_carrying = own.is_special() || on_harness.contains(&n);
+            let is_carrying = own.is_special() || on_harness.contains_key(&n);
             if own.thing.what != What::Port || !is_carrying {
                 continue;
             }
@@ -523,7 +680,264 @@ impl<'a> Rule<'a> {
                 return self.refuse(sheet, own.thing.at[0], &what);
             }
         }
-        Ok(on_harness)
+        let is_bare = |(_, own): &(usize, &Read<'_>)| {
+            own.kind == Kind::RangeEntry
+                && !spots[&own.thing.at[0]]
+                    .lines
+                    .iter()
+                    .any(|(n, _)| lines[*n].0 == Line::Bus)
+        };
+        let bare = read
+            .iter()
+            .enumerate()
+            .filter(is_bare)
+            .map(|(n, _)| n)
+            .collect();
+        Ok((on_harness, bare, bus_nets))
+    }
+
+    fn count_labels(&mut self) -> Result<(), ConvertError> {
+        for (sheet, read) in self.read.iter().enumerate() {
+            for own in read.iter().filter(|r| r.thing.what == What::Label) {
+                self.work.text(&[own.thing.name.len() + KEPT])?;
+                let reach = (!self.labels_everywhere).then_some(sheet);
+                let name = own.thing.name.to_lowercase();
+                *self.labels.entry((reach, name)).or_default() += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the net labels on a line are nowhere else, so that they only give it a name.
+    fn has_own_labels(&self, sheet: usize, group: &Group) -> bool {
+        let reach = (!self.labels_everywhere).then_some(sheet);
+        let on = group.things.iter().map(|t| &self.read[sheet][*t]);
+        let mut here: BTreeMap<String, usize> = BTreeMap::new();
+        for own in on.filter(|r| r.thing.what == What::Label) {
+            *here.entry(own.thing.name.to_lowercase()).or_default() += 1;
+        }
+        here.into_iter()
+            .all(|(name, count)| self.labels.get(&(reach, name)) == Some(&count))
+    }
+
+    /// A bus without a net label has its nets named by a port or sheet entry. altium_monkey
+    /// also joins those to nets with that name elsewhere, which is not certain to be right.
+    fn names_of_bus_nets(&self) -> Result<(), ConvertError> {
+        type Reach<'r> = (Option<usize>, &'r str);
+        let reach = |net: &BusNet<'a>| (!self.labels_everywhere).then_some(net.sheet);
+        let mut by_name: HashMap<Reach<'_>, Vec<&BusNet<'a>>> = HashMap::new();
+        for net in &self.bus_nets {
+            by_name
+                .entry((reach(net), &net.name))
+                .or_default()
+                .push(net);
+        }
+        for net in self.bus_nets.iter().filter(|net| !net.is_labelled) {
+            let same = &by_name[&(reach(net), net.name.as_str())];
+            self.work.steps(&[same.len(), 10])?;
+            // Ports of one name join their nets anyway.
+            let joined = |other: &BusNet<'a>| {
+                self.scope == Scope::Ports && other.from.is_some() && other.from == net.from
+            };
+            if same.iter().any(|other| joined(other) && other.is_labelled) {
+                continue;
+            }
+            let is_other =
+                |other: &&&BusNet<'a>| (other.sheet, other.line) != (net.sheet, net.line);
+            // Two of the same range, as for a sheet that is used twice, are kept apart if
+            // each goes on to something with a name that the other does not have.
+            let differs = |other: &&&BusNet<'a>| {
+                let goes_on = |a: &BusNet<'a>, b: &BusNet<'a>| !a.ends.is_subset(&b.ends);
+                let goes_on = goes_on(net, other) && goes_on(other, net);
+                (other.is_labelled || other.from != net.from || !goes_on) && !joined(other)
+            };
+            if let Some(other) = same.iter().filter(is_other).find(differs) {
+                let from = net.from.unwrap_or_default();
+                let base = from.split('[').next().unwrap_or_default();
+                let number = net
+                    .name
+                    .strip_prefix(&base.to_lowercase())
+                    .unwrap_or_default();
+                let what = format!(
+                    "the net {base}{number} of the bus {from}, which has no net label, where a net at {}, {} \
+                     mil has the same name",
+                    other.at.0 / 10_000,
+                    other.at.1 / 10_000
+                );
+                let help = format!(
+                    "a net label on that bus, {from} to join the two or another name to keep \
+                     them apart"
+                );
+                return self.refuse_with(net.sheet, net.at, &what, &help);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a sheet has no connector for a harness and the harnesses in it, or has every
+    /// entry of all of them.
+    fn has_whole_type(&self, harness: &str, on_sheet: &HashMap<&str, BTreeSet<&String>>) -> bool {
+        let mut types: BTreeSet<&str> = BTreeSet::new();
+        let mut next = vec![harness];
+        while let Some(harness) = next.pop() {
+            if let (true, Some(own)) = (types.insert(harness), self.types.get(harness)) {
+                next.extend(own.values().copied().filter(|inner| !inner.is_empty()));
+            }
+        }
+        let is_whole = |harness: &&str| {
+            let wanted = self.types.get(harness).into_iter().flatten();
+            let own = on_sheet.get(harness);
+            own.is_some_and(|own| wanted.into_iter().all(|(name, _)| own.contains(name)))
+        };
+        types.iter().all(|harness| !on_sheet.contains_key(harness)) || types.iter().all(is_whole)
+    }
+
+    /// The harness lines whose connectors have every entry of the harness, also those of the
+    /// harnesses in it. With `met`, something has to be on each of them.
+    fn whole_harnesses(
+        &self,
+        sheet: usize,
+        all: &BTreeMap<usize, Group>,
+        kinds: &BTreeMap<usize, Line>,
+        entries: &HashMap<usize, Vec<Entry>>,
+        met: bool,
+    ) -> Result<BTreeSet<usize>, ConvertError> {
+        let read = &self.read[sheet];
+        let mut whole: BTreeSet<usize> = BTreeSet::new();
+        // As often as there are harnesses in each other, and then no more changes.
+        loop {
+            let mut found = Vec::new();
+            self.work.steps(&[all.len() + 1, entries.len() + 1])?;
+            for (n, group) in all.iter().filter(|(n, _)| kinds[n] == Line::Harness) {
+                if whole.contains(n) {
+                    continue;
+                }
+                let on = group.things.iter().map(|t| &read[*t]);
+                let connectors: Vec<&Read<'_>> = on.filter(|r| r.kind == Kind::Connector).collect();
+                let harness = connectors.first().map(|c| c.thing.harness.as_str());
+                let wanted = harness.and_then(|h| self.types.get(h));
+                let has = |name: &String, inner: &str| {
+                    let own = connectors.iter().filter_map(|c| entries.get(&c.number));
+                    let mut own = own.flatten().filter(|(other, ..)| other == name);
+                    own.any(|(_, line, is_met)| match inner {
+                        "" => *is_met || !met,
+                        _ => line.is_some_and(|line| whole.contains(&line)),
+                    })
+                };
+                if !connectors.is_empty()
+                    && wanted.is_none_or(|all| all.iter().all(|(name, inner)| has(name, inner)))
+                {
+                    found.push(*n);
+                }
+            }
+            if found.is_empty() {
+                return Ok(whole);
+            }
+            whole.extend(found);
+        }
+    }
+
+    /// A harness line that leads from one sheet on to others needs every net of the harness
+    /// on its connectors, if it has any. What they lack is not joined.
+    #[allow(clippy::too_many_arguments)]
+    fn harnesses_that_go_on(
+        &self,
+        sheet: usize,
+        all: &BTreeMap<usize, Group>,
+        kinds: &BTreeMap<usize, Line>,
+        spots: &BTreeMap<Point, Spot>,
+        lines: &[(Line, &[Point])],
+        group_of: &[usize],
+        entries: &HashMap<usize, Vec<Entry>>,
+        has_nets: &BTreeSet<usize>,
+    ) -> Result<(), ConvertError> {
+        let read = &self.read[sheet];
+        // The lines whose connectors have everything.
+        let has_all = self.whole_harnesses(sheet, all, kinds, entries, false)?;
+        // The entries that the connectors on this sheet have, by harness type.
+        let mut on_sheet: HashMap<&str, BTreeSet<&String>> = HashMap::new();
+        for own in read.iter().filter(|r| r.kind == Kind::Connector) {
+            let names = on_sheet.entry(own.thing.harness.as_str()).or_default();
+            names.extend(
+                entries
+                    .get(&own.number)
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, ..)| name),
+            );
+        }
+        for (n, group) in all.iter().filter(|(n, _)| kinds[n] == Line::Harness) {
+            let on: Vec<&Read<'_>> = group.things.iter().map(|t| &read[*t]).collect();
+            let ports = on.iter().filter(|r| r.thing.what == What::Port).count();
+            let is_entry = |r: &&&Read<'_>| matches!(r.thing.what, What::SheetEntry(_));
+            let subs = on.iter().filter(is_entry).count();
+            let connector = on.iter().find(|r| r.kind == Kind::Connector);
+            // Or a port and a name that is somewhere else as well.
+            let labels = on.iter().filter(|r| r.thing.what == What::Label).count();
+            let by_label =
+                self.scope == Scope::Ports && labels > 0 && !self.has_own_labels(sheet, group);
+            let goes_on = ports > 0 && (ports + subs > 1 || by_label);
+            let port = on.iter().find(|r| r.kind == Kind::HarnessPort);
+            if let (Some(port), true) = (port, goes_on) {
+                // It takes the nets of a harness from the connectors on the sheet, also where
+                // those are on other lines.
+                if !self.has_whole_type(&port.thing.harness, &on_sheet) {
+                    let what = format!(
+                        "a harness that goes on to another sheet at {}, on a sheet with a \
+                         connector for the harness {} that lacks an entry it has elsewhere",
+                        port.text(),
+                        port.thing.harness
+                    );
+                    let help = "every entry on the connectors for that harness on the sheet, or \
+                                no connector for it there";
+                    return self.refuse_with(sheet, port.thing.at[0], &what, help);
+                }
+            }
+            if let (Some(connector), true) = (connector, goes_on) {
+                if !has_all.contains(n) || (by_label && !has_nets.contains(n)) {
+                    let what = format!(
+                        "a harness that goes on to another sheet from {}, which does not have \
+                         every entry that this harness has elsewhere, or has nothing on one",
+                        connector.text()
+                    );
+                    let help = "every entry on that connector, also of the harnesses in it, or \
+                                no connector on that line";
+                    return self.refuse_with(sheet, connector.thing.at[0], &what, help);
+                }
+            }
+        }
+        // Sheet entries or ports of one name on two lines, as for a sheet that is used twice:
+        // what one of them lacks is joined to the other.
+        let mut same: BTreeMap<String, Vec<(&Read<'_>, Option<usize>)>> = BTreeMap::new();
+        let is_end = |r: &&Read<'_>| matches!(r.kind, Kind::HarnessSheetEntry | Kind::HarnessPort);
+        for own in read.iter().filter(is_end) {
+            // A port can be met at either end.
+            let mut line = own.thing.at.iter().flat_map(|at| &spots[at].lines);
+            let line = line.find(|(n, _)| lines[*n].0 == Line::Harness);
+            let line = line.map(|(n, _)| group_of[*n]);
+            let all = same.entry(own.thing.name.to_lowercase()).or_default();
+            all.push((own, line));
+        }
+        for all in same.values() {
+            let is_one =
+                |(_, line): &(&Read<'_>, Option<usize>)| line.is_some() && *line == all[0].1;
+            if all.len() < 2 || all.iter().all(is_one) {
+                continue;
+            }
+            let lacks = |(_, line): &&(&Read<'_>, Option<usize>)| {
+                line.is_none_or(|line| !has_nets.contains(&line))
+            };
+            if let Some((entry, _)) = all.iter().find(lacks) {
+                let what = format!(
+                    "{}, which is there on several harness lines, where this one does not have \
+                     every net of the harness on a connector",
+                    entry.text()
+                );
+                let help = "every entry of the harness on a connector on each of those lines";
+                return self.refuse_with(sheet, entry.thing.at[0], &what, help);
+            }
+        }
+        Ok(())
     }
 
     /// What is met at one point, two by two.
@@ -611,11 +1025,24 @@ impl<'a> Rule<'a> {
                     continue;
                 }
                 let on_end = |end, place| here.contains_key(&end) && self.joined(place, *a, *b);
-                let known = self.joined(Place::Touch, *a, *b)
+                let place = match is_on_grid(at) {
+                    true => Place::Touch,
+                    false => Place::OffGrid,
+                };
+                let known = self.joined(place, *a, *b)
                     || on_end(Kind::BusEnd, Place::OnBus)
                     || on_end(Kind::HarnessEnd, Place::OnHarness);
                 if !known {
-                    return self.refuse(sheet, at, &format!("{first} that meets {second}"));
+                    let off = match self.joined(Place::Touch, *a, *b) {
+                        true => " without a wire at a place off the 10 mil grid",
+                        false => "",
+                    };
+                    let what = format!("{first} that meets {second}{off}");
+                    let help = "a short wire between the two, or both of them on the grid";
+                    return match off {
+                        "" => self.refuse(sheet, at, &what),
+                        _ => self.refuse_with(sheet, at, &what, help),
+                    };
                 }
             }
         }
@@ -729,8 +1156,15 @@ impl<'a> Rule<'a> {
         }
     }
 
-    /// Everything on one line, two by two.
-    fn on_one_line(&self, sheet: usize, line: Line, group: &Group) -> Result<(), ConvertError> {
+    /// Everything on one line, two by two. Some are only joined where a connector is on it
+    /// as well, with something on every entry.
+    fn on_one_line(
+        &self,
+        sheet: usize,
+        line: Line,
+        group: &Group,
+        has_connector: bool,
+    ) -> Result<(), ConvertError> {
         let read = &self.read[sheet];
         let place = match line {
             Line::Bus => Place::OnBus,
@@ -800,7 +1234,10 @@ impl<'a> Rule<'a> {
                         let what = format!("the names {} {on}", texts.join(" and "));
                         return self.refuse(sheet, group.at, &what);
                     }
-                } else if !self.joined(place, *a, *b) {
+                } else if !self.joined(place, *a, *b)
+                    && !(has_connector && self.joined(Place::OnTapped, *a, *b))
+                    && !(self.joined(Place::OnlyThere, *a, *b) && self.has_own_labels(sheet, group))
+                {
                     let second = if n == m { "another" } else { second };
                     return self.refuse(sheet, group.at, &format!("{first} and {second} {on}"));
                 }
@@ -831,11 +1268,12 @@ struct Named<'a> {
     at: Point,
 }
 
-impl Rule<'_> {
+impl<'a> Rule<'a> {
     /// The nets of a harness are joined by the names of its entries. Each may be there once
     /// on a connector, and is written alike everywhere.
-    fn harness_entries(&self) -> Result<(), ConvertError> {
+    fn harness_entries(&mut self) -> Result<(), ConvertError> {
         let mut written: HashMap<(&str, String), &str> = HashMap::new();
+        let mut types: HashMap<&str, BTreeMap<String, &str>> = HashMap::new();
         for (n, read) in self.read.iter().enumerate() {
             self.work.steps(&[read.len() + 1, 10])?;
             let mut seen: BTreeSet<(usize, String)> = BTreeSet::new();
@@ -844,22 +1282,27 @@ impl Rule<'_> {
                     continue;
                 };
                 let name = own.thing.name.to_lowercase();
-                let of = &self.tree.sheets[n].things[connector].harness;
+                let of = self.tree.sheets[n].things[connector].harness.as_str();
+                let inner = types.entry(of).or_default();
+                let inner = *inner.entry(name.clone()).or_insert(&own.thing.harness);
                 let why = if !seen.insert((connector, name.clone())) {
                     "twice on one harness connector"
                 } else if *written.entry((of, name)).or_insert(&own.thing.name) != own.thing.name {
                     "in large and small letters"
+                } else if inner != own.thing.harness {
+                    "with another harness type elsewhere"
                 } else {
                     continue;
                 };
                 return self.refuse(n, own.thing.at[0], &format!("{} {why}", own.text()));
             }
         }
+        self.types = types;
         Ok(())
     }
 
     /// Checks what is joined by its name alone.
-    fn by_name(&self, labels_everywhere: bool) -> Result<(), ConvertError> {
+    fn by_name(&self) -> Result<(), ConvertError> {
         // What can be joined by name: its kind, and the sheet if it stays on that.
         type Reach = (u8, Option<usize>);
         let mut special: BTreeMap<(Reach, String), Vec<Named<'_>>> = BTreeMap::new();
@@ -868,7 +1311,7 @@ impl Rule<'_> {
             self.work.steps(&[read.len() + 1])?;
             for (n, own) in read.iter().enumerate() {
                 let everywhere = match own.thing.what {
-                    What::Label => labels_everywhere,
+                    What::Label => self.labels_everywhere,
                     What::Port => self.scope == Scope::Ports,
                     What::OffSheet | What::PowerPort => true,
                     _ => continue,
@@ -883,9 +1326,13 @@ impl Rule<'_> {
                     kind: own.kind,
                     sheet,
                     name: &own.thing.name,
-                    harness: &own.thing.harness,
+                    harness: match own.thing.what {
+                        // It says nothing of its own, but the line does.
+                        What::Port => &own.thing.harness,
+                        _ => self.on_harness[sheet].get(&n).copied().unwrap_or_default(),
+                    },
                     range: own.range.as_ref(),
-                    on_harness: self.on_harness[sheet].contains(&n),
+                    on_harness: self.on_harness[sheet].contains_key(&n),
                     at: own.thing.at[0],
                 };
                 let reach = (family, (!everywhere).then_some(sheet));
@@ -989,7 +1436,9 @@ impl Rule<'_> {
         };
         let why = if why.is_some() {
             why
-        } else if a.harness != b.harness {
+        } else if a.harness != b.harness
+            && (is_special(a.kind) || !(a.harness.is_empty() || b.harness.is_empty()))
+        {
             Some("of different harness types")
         } else if a.name != b.name {
             Some("in large and small letters")
@@ -1023,23 +1472,39 @@ impl Rule<'_> {
             })
             .collect();
         for (sheet, read) in self.read.iter().enumerate() {
-            let mut entries: BTreeMap<usize, Vec<&Read<'_>>> = BTreeMap::new();
-            for own in read {
+            let mut entries: BTreeMap<usize, Vec<(usize, &Read<'_>)>> = BTreeMap::new();
+            let mut harnesses: BTreeSet<String> = BTreeSet::new();
+            for (n, own) in read.iter().enumerate() {
                 if let What::SheetEntry(sub) = own.thing.what {
-                    entries.entry(sub).or_default().push(own);
+                    entries.entry(sub).or_default().push((n, own));
+                }
+                if own.kind == Kind::HarnessSheetEntry {
+                    harnesses.insert(own.thing.name.to_lowercase());
+                }
+            }
+            for port in ports[sheet].iter().map(|n| &read[*n]) {
+                let name = port.thing.name.trim().to_lowercase();
+                if port.kind == Kind::Port && harnesses.contains(&name) {
+                    let what = format!(
+                        "{} for a single net, on a sheet where a sheet entry for a harness has \
+                         the same name",
+                        port.text()
+                    );
+                    let help = "another name for one of the two";
+                    return self.refuse_with(sheet, port.thing.at[0], &what, help);
                 }
             }
             for (sub, entries) in entries {
                 let child = self.tree.links[sheet][sub];
                 let ports = &ports[child];
-                let names = entries.iter().map(|e| e.thing.name.len() + 10);
+                let names = entries.iter().map(|(_, e)| e.thing.name.len() + 10);
                 self.work.steps(&[names.sum(), ports.len() + 1])?;
                 let names = ports
                     .iter()
                     .map(|p| self.read[child][*p].thing.name.len() + 10);
                 self.work.steps(&[names.sum(), entries.len()])?;
                 let mut seen: BTreeMap<String, bool> = BTreeMap::new();
-                for entry in entries {
+                for (n, entry) in entries {
                     let name = entry.thing.name.trim();
                     let before = seen.insert(name.to_lowercase(), entry.is_special());
                     let is_special = entry.is_special() || before == Some(true);
@@ -1054,9 +1519,9 @@ impl Rule<'_> {
                     for port in ports {
                         let port = (
                             &self.read[child][*port],
-                            self.on_harness[child].contains(port),
+                            self.on_harness[child].contains_key(port),
                         );
-                        self.entry_and_port(sheet, sub, entry, port)?;
+                        self.entry_and_port(sheet, sub, (n, entry), port)?;
                     }
                 }
             }
@@ -1068,7 +1533,7 @@ impl Rule<'_> {
         &self,
         sheet: usize,
         sub: usize,
-        entry: &Read<'_>,
+        (n, entry): (usize, &Read<'_>),
         (port, on_harness): (&Read<'_>, bool),
     ) -> Result<(), ConvertError> {
         if !entry.is_special() && !port.is_special() && !on_harness {
@@ -1079,7 +1544,8 @@ impl Rule<'_> {
             || above.to_lowercase() == below.to_lowercase()
         {
             let name = &self.tree.sheets[sheet].subs[sub].name;
-            let is_repeated = matches!(self.tree.channels(sheet, sub), Ok(Some(_)));
+            let channels = self.tree.channels(sheet, sub)?;
+            let is_repeated = channels.is_some();
             let place = match (self.scope, is_repeated) {
                 (Scope::Ports, _) => Place::BelowFlat,
                 (Scope::Entries, true) => Place::BelowRepeat,
@@ -1090,16 +1556,20 @@ impl Rule<'_> {
                 Some("in large and small letters".to_string())
             } else if !port.thing.harness.is_empty() && port.thing.harness != entry.thing.harness {
                 Some("of another harness type".into())
-            } else if is_repeated && self.uses[sheet] > 1 {
-                Some(format!(
-                    "under {name}, which is itself on a sheet that is used twice"
-                ))
             } else if !are_joined(place, entry.kind, port.kind, Scope::Entries) {
                 Some(match place {
                     Place::BelowRepeat => format!("under the repeated sheet symbol {name}"),
                     Place::BelowFlat => "in a project that joins its sheets by ports".into(),
                     _ => format!("as {}", port.kind.text()),
                 })
+            } else if channels > Some(1) && self.bare[sheet].contains(&n) {
+                let what = format!(
+                    "{} on the repeated sheet symbol {name}, which joins its channels with \
+                     nothing on it",
+                    entry.text()
+                );
+                let help = "a short piece of bus on that entry";
+                return self.refuse_with(sheet, entry.thing.at[0], &what, help);
             } else {
                 None
             }
@@ -1161,7 +1631,7 @@ fn is_between(at: Point, a: Point, b: Point) -> bool {
 mod tests {
     use super::*;
     use crate::altium_joins::table;
-    use crate::testing::joins::{accepts, cases, Case};
+    use crate::testing::joins::{accepts, cases, forms, Case};
     use crate::testing::{with_harness, Drawing};
 
     fn wrong_in(case: &Case) -> Vec<String> {
@@ -1177,7 +1647,7 @@ mod tests {
             match accepts(&folder.path().join("main.PrjPcb")) {
                 Ok(()) if is_joined => {}
                 Err(e) if !is_joined => {
-                    assert!(e.contains(" mil. altium_monkey is not known"), "{e}");
+                    assert!(e.contains("can't be relied on for"), "{e}");
                 }
                 other => wrong.push(format!(
                     "{} | {} | {} mode {}: {is_joined}, {other:?}",
@@ -1263,6 +1733,16 @@ mod tests {
         read.map(|_| ()).map_err(|e| e.to_string())
     }
 
+    #[test]
+    fn what_needs_more_than_two_things_is_refused_too() {
+        for form in forms() {
+            let folder = tempfile::tempdir().unwrap();
+            form.project.write(folder.path());
+            let got = accepts(&folder.path().join("main.PrjPcb"));
+            assert_eq!(got.is_ok(), form.right, "{}: {got:?}", form.name);
+        }
+    }
+
     /// A bus over a harness connector's box is only drawn there.
     #[test]
     fn a_bus_across_a_harness_connector_meets_nothing() {
@@ -1313,7 +1793,7 @@ mod tests {
         ] {
             let e = below(entry, name).unwrap_err();
             assert!(
-                e.contains(why) && e.contains("top.SchDoc has the sheet entry"),
+                e.contains(why) && e.contains("the sheet entry") && e.contains("top.SchDoc at"),
                 "{e}"
             );
         }

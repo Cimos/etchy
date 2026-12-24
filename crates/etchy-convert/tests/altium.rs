@@ -814,10 +814,11 @@ fn unknown_connections_are_refused_by_name_and_place() {
     ]);
     let e = e.unwrap_err();
     for part in [
-        "main.SchDoc has",
-        "a bus that meets the off-sheet connector D[0..1], at 9900, 9000 mil",
+        "etchy can't compare this design. That does not mean that anything is wrong with it",
+        "a bus that meets the off-sheet connector D[0..1]. This is on",
+        "main.SchDoc at 9900, 9000 mil",
         "could be missed",
-        "Single wires and net labels work instead",
+        "What helps: single wires with net labels",
     ] {
         assert!(e.contains(part), "{e}");
     }
