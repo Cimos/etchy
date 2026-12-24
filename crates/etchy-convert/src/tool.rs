@@ -228,6 +228,21 @@ type Identity = (u64, u64);
 #[cfg(not(unix))]
 type Identity = PathBuf;
 
+/// Where a path really leads.
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    let found = fs::canonicalize(path);
+    // The Python of the Microsoft Store is an entry that only Windows itself can start. It
+    // leads to no other file or folder.
+    #[cfg(windows)]
+    if let (Err(e), Some(folder), Some(name)) = (&found, path.parent(), path.file_name()) {
+        const ERROR_CANT_ACCESS_FILE: i32 = 1920;
+        if e.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE) {
+            return Ok(fs::canonicalize(folder)?.join(name));
+        }
+    }
+    found
+}
+
 /// `None` only if nothing is there. Any other problem is an error, which never counts as
 /// "not in a design".
 fn identity(path: &Path) -> std::io::Result<Option<Identity>> {
@@ -238,7 +253,7 @@ fn identity(path: &Path) -> std::io::Result<Option<Identity>> {
         fs::metadata(path).map(|found| (found.dev(), found.ino()))
     };
     #[cfg(not(unix))]
-    let found = fs::canonicalize(path);
+    let found = resolved(path);
     match found {
         Ok(found) => Ok(Some(found)),
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
@@ -285,7 +300,7 @@ fn is_inside_by(
     }
     // And once more as the system resolves it, or as much of it as is there.
     for place in path.ancestors() {
-        match fs::canonicalize(place) {
+        match resolved(place) {
             Ok(real) => return real.ancestors().any(is_design),
             Err(_) if matches!(identity(place), Ok(None)) => {}
             Err(_) => return true,
