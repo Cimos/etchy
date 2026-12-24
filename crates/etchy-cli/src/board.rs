@@ -7,6 +7,7 @@ use etchy_convert::{
     board_folders, compare_designs, fill_warnings, how_read, load_board, match_drills,
     BoardOptions, ConvertError, NativeBoard, STALE_RESULT, UNCHECKED_RESULT,
 };
+use etchy_core::report::md_code_span;
 use etchy_core::{Board, GerberFormat};
 use serde::Serialize;
 
@@ -44,9 +45,10 @@ struct Side {
 }
 
 impl Native {
-    /// One line for the summary and the reports.
+    /// One line for the summary and the reports. The names of layers are from the files.
     pub(crate) fn line(&self) -> String {
-        how_read(&self.read_with, &self.old.left_out, &self.new.left_out)
+        let line = how_read(&self.read_with, &self.old.left_out, &self.new.left_out);
+        etchy_circuit::clean(&line)
     }
 
     /// The same line in an HTML report, under its head.
@@ -114,7 +116,7 @@ impl Native {
             line.replace_range(..1, "T");
             text.insert_str(at, &format!("\n⚠️ **{line}.**\n"));
         }
-        format!("{text}\n{}\n", self.line())
+        format!("{text}\n{}\n", md_code_span(&self.line()))
     }
 }
 
@@ -180,4 +182,41 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
         anyhow::bail!("cancelled");
     }
     Ok(loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Action puts the Markdown in a comment, and anyone can open a pull request.
+    #[test]
+    fn a_layer_name_is_only_text() {
+        let name = "X`[a](https://example.com)\n# b\u{1b}[2J<img src=x>";
+        let side = |left_out: &[&str]| Side {
+            left_out: left_out.iter().map(|s| s.to_string()).collect(),
+        };
+        let native = Native {
+            read_with: "KiCad 10.0.9".into(),
+            old: side(&[name]),
+            new: side(&[name]),
+            stale_fills: Vec::new(),
+            unchecked_fills: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let markdown = native.add_to_markdown("text\n".into());
+        let line = markdown.trim_end().lines().last().unwrap();
+        assert!(
+            line.starts_with("``Read with") && line.ends_with("``"),
+            "{markdown}"
+        );
+        assert_eq!(line.matches("``").count(), 2);
+        assert_eq!(markdown.lines().count(), 3, "{markdown}");
+
+        let summary = native.add_to_summary("text".into());
+        for text in [&markdown, &summary] {
+            assert!(!text.contains('\u{1b}'), "{text:?}");
+        }
+        let html = native.add_to_html("<header></header>\n");
+        assert!(!html.contains("<img"), "{html}");
+    }
 }

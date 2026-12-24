@@ -32,15 +32,16 @@ and machine-readable magnitudes — on any Gerber/Excellon fab pack.
 
 ## Scope
 
-**In:** Gerber RS-274X/X2, Excellon drill, schematic-PDF (pixel page-diff, kept).
+**In:** Gerber RS-274X/X2, Excellon drill, schematic-PDF (pixel page-diff, kept), and
+from 0.5.0 KiCad schematics and boards and Altium projects.
 **Out (explicit non-goals):** DRC/rule-checking, IPC-2581 / ODB++ ingestion,
 comparing a KiCad design with an Altium one.
-**Next (0.5.0):** compare KiCad schematics and Altium projects as circuits (changed
+**New in 0.5.0:** compare KiCad schematics and Altium projects as circuits (changed
 parts, values and nets), and KiCad boards layer by layer, by running the KiCad or
 altium_monkey the user has installed. Design in
 [`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
-KiCad schematics and boards, Altium projects and the check of a schematic against its
-board are built, in the command line and the viewer.
+A schematic is also checked against its board. All of it works in the command line and
+the viewer.
 **Later:** a built-in KiCad board reader that needs no other program (#122,
 [`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), changes
 shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.
@@ -52,7 +53,7 @@ shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.
 Time estimates are deliberately omitted (solo, open-source cadence); milestones
 are ordered by dependency and each is independently shippable.
 
-### Where we are — 2026-12-23
+### Where we are — 2026-12-25
 
 Phase 0, M1, M2, and **M3 are all done**, and the **GUI shell redesign has
 merged** (requirements in [`REQUIREMENTS.md`](REQUIREMENTS.md) §6–§9, spec in
@@ -85,7 +86,8 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.3.0 — CI gates and history | ✅ done | `etchy log` lists layer changes per commit in a git range (#424); waivers accept known changes in CI gates (#425); drill tables for Gerber drill layers (#457) and hole-count changes count as a diff (#456); single-set viewer (#466); Eagle, OrCAD/Allegro, EasyEDA and Protel filenames (#426); compact X2 label storage (#443); web drops load as one set (#453); viewer change navigator (#419); Linux ARM64 CLI (#455); build provenance attestations and SBOMs (#348); released 2026-11-23 |
 | 0.3.1 — fixes | ✅ done | Reload on file change (#423), PDF DPI setting (#223), G75 radius check (#491), 13 fuzz fixes, Windows shortcut icon; released 2026-12-24 |
 | 0.4.0 — opening and speed | ✅ done | Small opening window with Old and New slots, swap and recent pairs (#389); background loading; fab pack files parsed in parallel; released 2026-12-24 |
-| 0.5.0 — KiCad and Altium designs | 🔜 next | Schematics compared by parts, values and nets; KiCad boards opened directly; a schematic checked against its board |
+| 0.5.0 — KiCad and Altium designs | ✅ done | Schematics compared by parts, values and nets; KiCad boards opened directly, with a check for out-of-date copper fills; a schematic checked against its board; release prepared 2026-12-25, tag pending |
+| 0.6.0 — changes on the sheet | 🔜 next | Changed parts and nets shown on the drawn schematic sheet, beside the list |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the
