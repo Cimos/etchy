@@ -329,6 +329,46 @@ fn a_stale_fill_is_said_beside_the_result() {
     );
 }
 
+/// Text that is drawn as it is written looks the same whatever it stands for.
+#[test]
+fn a_change_behind_text_drawn_as_written_is_said() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let text = r#"(gr_text "${${A}}" (at 5 5) (layer "F.Cu")) (segment"#;
+    let board = b.read(PAIR[0]).replacen("(segment", text, 1);
+    b.write(PAIR[0], &board);
+    b.write("moved/main.kicad_pcb", &board);
+    let project = |a: &str| format!(r#"{{ "text_variables": {{ "A": "{a}" }} }}"#);
+    let beside_old = PAIR[0].replace(".kicad_pcb", ".kicad_pro");
+    b.write(&beside_old, &project("REV1"));
+    b.write("moved/main.kicad_pro", &project("REV2"));
+    let args = |more: &[&'static str]| [&[PAIR[0], "moved/main.kicad_pcb"][..], more].concat();
+
+    let ran = b.etchy(&args(&["--html", "text.html"]));
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let beside =
+        "result: no differences in the plots\nBUT text changed that is drawn as it is written";
+    assert!(ran.stdout.contains(beside), "{ran:?}");
+    let first =
+        "warnings:\n  - text that is drawn as it is written changed: A: old \"REV1\", new \"REV2\"";
+    assert!(ran.stderr.contains(first), "{ran:?}");
+    let html = b.read("text.html");
+    assert!(html.contains("[!] text changed that is drawn"), "{html}");
+    assert!(!html.contains("are identical"), "{html}");
+    let ran = b.etchy(&args(&["--format", "md"]));
+    assert!(
+        ran.stdout.contains("**Text changed that is drawn"),
+        "{ran:?}"
+    );
+    let ran = b.etchy(&args(&["--format", "json"]));
+    let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+    let said = json["native"]["text_changes"][0].as_str().unwrap();
+    assert_eq!(json["warnings"][0], said);
+
+    let same = b.etchy(&[PAIR[0], PAIR[0]]);
+    assert!(same.stdout.contains("result: no differences\n"), "{same:?}");
+}
+
 #[test]
 fn options_for_other_inputs_are_refused() {
     let _one = one_at_a_time();

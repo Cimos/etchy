@@ -5,7 +5,7 @@
 //! KiCad open or write another file.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use etchy_kicad::{Node, NodeKind};
@@ -34,6 +34,16 @@ pub(crate) struct Copied {
     pub board: Vec<u8>,
     pub project: Option<Vec<u8>>,
     pub notes: Vec<String>,
+    pub named: NamedText,
+}
+
+/// Text that etchy has KiCad draw as it is written, as in `$(A)`, because KiCad could make
+/// a variable out of what it fills in. What the plots do not show is compared here.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct NamedText {
+    pub texts: BTreeSet<String>,
+    /// Everything that the variables in them can stand for.
+    pub values: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The board and its project as KiCad is to read them. `name` is the board's file name.
@@ -48,13 +58,16 @@ pub(crate) fn copy_board(
     name: &str,
     plotted: &[String],
 ) -> Result<Copied, ConvertError> {
-    let fill = Fill {
+    let mut fill = Fill {
         name,
         stem: name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         left: Cell::new(MAX_ALL_TEXT),
         refused: RefCell::default(),
+        odd: Odd::default(),
+        kept: RefCell::default(),
     };
     let texts = Texts::read(&root, project, plotted, &fill);
+    fill.odd = texts.odd(&root, &fill);
     texts.check_size()?;
     let mut changes = Changes::default();
     changes.collect(&root, &fill, Signs::Read)?;
@@ -65,7 +78,16 @@ pub(crate) fn copy_board(
     if let Some(why) = fill.refused.take() {
         return bad(why);
     }
-    let notes = texts.notes(&root);
+    let mut notes = texts.notes(&root);
+    let named = texts.named(&fill);
+    if let Some(text) = named.texts.first() {
+        notes.push(format!(
+            "text on the board uses a variable in a variable, or one whose value has a $, @ or \
+             bracket in it: \"{}\"; it is drawn as it is written, and its values are compared \
+             apart from the plots",
+            start_of(text)
+        ));
+    }
     // Two of these for a large board are more than is needed.
     drop((root, texts));
 
@@ -86,12 +108,32 @@ pub(crate) fn copy_board(
     };
     let texts = Texts::read(&root, written.as_ref(), plotted, &fill);
     texts.check_size()?;
-    texts.check_parts()?;
+    let values = written
+        .iter()
+        .filter_map(|p| p["text_variables"].as_object());
+    let mut values = values.flatten().filter_map(|(_, text)| text.as_str());
+    if !values.all(|text| fill.is_kept(text)) || !are_kept(&root, &fill) {
+        return bad(
+            "can't be copied safely: the copy has a variable that etchy did not leave in it",
+        );
+    }
     Ok(Copied {
         board,
         project,
         notes,
+        named,
     })
+}
+
+/// Whether each text with a variable in the copy is one that etchy decided to leave.
+fn are_kept(node: &Node, fill: &Fill) -> bool {
+    match node.text() {
+        Some(text) => fill.is_kept(text),
+        None => {
+            let mut children = node.as_list().unwrap_or_default().iter();
+            children.all(|child| are_kept(child, fill))
+        }
+    }
 }
 
 /// What is written in place of a part of the file. Text of the design is only ever in
@@ -412,7 +454,7 @@ fn only_what_is_drawn(project: &Value, fill: &Fill) -> Vec<u8> {
 /// The size a Zstandard file says it unpacks to. It is in the first few bytes.
 fn unpacked_size(base64: &str) -> Option<u64> {
     let mut bytes = Vec::new();
-    for four in base64.as_bytes().chunks_exact(4).take(6) {
+    for four in base64.as_bytes().as_chunks::<4>().0.iter().take(6) {
         let mut bits = 0u32;
         for b in four {
             let value = match b {
@@ -458,7 +500,10 @@ const FROM_NAME: [&str; 2] = ["FILENAME", "PROJECTNAME"];
 
 /// The same before KiCad's escapes are read.
 fn may_have_variables(text: &str) -> bool {
-    has_variables(text) || text.contains("{dollar}") || text.contains("{brace}")
+    has_variables(text)
+        || text.contains("{dollar}")
+        || text.contains("{brace}")
+        || text.contains(MARKER)
 }
 
 fn has_variables(text: &str) -> bool {
@@ -541,8 +586,9 @@ enum Signs {
     Keep,
 }
 
-/// What KiCad 10 writes for itself in place of `\\${` while it fills in a text.
-const MARKERS: [&str; 2] = ["<<<ESC_DOLLAR:", "<<<ESC_AT:"];
+/// The start of what KiCad 10 writes for itself in place of `\\${` while it fills in a
+/// text.
+const MARKER: &str = "<<<ESC_";
 
 /// Text as KiCad draws it: `{slash}` is `/` there, and `{dollar}{brace}X}` is `${X}`,
 /// which it then fills in. Nothing if there are brackets in brackets beyond what etchy
@@ -605,16 +651,45 @@ struct Fill<'a> {
     left: Cell<usize>,
     /// Why the board can't be copied, if there is a text that etchy can't settle.
     refused: RefCell<Option<String>>,
+    odd: Odd,
+    /// Every text with a variable that is left in the copy, as it is written there.
+    kept: RefCell<HashSet<String>>,
+}
+
+/// Variables that KiCad could make other variables of.
+#[derive(Default)]
+struct Odd {
+    /// The names, in small letters, of those with a value that has a `$`, `@` or bracket.
+    names: HashSet<String>,
+    /// A net, pin or sheet has one, which a text can use by many names.
+    others: bool,
+    /// The names of those whose values are all known.
+    known: HashSet<String>,
+}
+
+/// Text in which KiCad finds no variable, but a reader does.
+fn as_written(text: &str) -> String {
+    let text = text.replace('{', "(").replace('}', ")");
+    text.replace(MARKER, "<< ESC_")
+}
+
+/// Whether text that is put in a text could become a part of a variable there.
+fn is_odd(value: &str) -> bool {
+    value.contains(['$', '@', '{', '}']) || value.contains(MARKER)
 }
 
 impl Fill<'_> {
     /// The date, the time, a path and git's state become their own names, which are the
     /// same on both sides. The name of the file is filled in as it is.
     fn settle(&self, text: &str, signs: Signs) -> String {
-        if !may_have_variables(text) && !MARKERS.iter().any(|m| text.contains(m)) {
+        if !may_have_variables(text) {
             return text.into();
         }
-        self.settled(text, signs).unwrap_or_else(|| {
+        let settled = self.settled(text, signs);
+        if let Some(settled) = settled.as_ref().filter(|t| may_have_variables(t)) {
+            self.kept.borrow_mut().insert(settled.clone());
+        }
+        settled.unwrap_or_else(|| {
             self.refused.borrow_mut().get_or_insert_with(|| {
                 format!(
                     "has text with KiCad's signs for brackets in a way that etchy can't be \
@@ -632,22 +707,74 @@ impl Fill<'_> {
             Signs::Read => unescaped(text)?,
             Signs::Keep => text.into(),
         };
-        let settled = self.settle_to(&shown, 0)?;
-        let left = ["{dollar}", "{brace}"].iter().chain(&MARKERS);
-        if left.into_iter().any(|part| settled.contains(part)) {
+        let has_signs = |text: &str| text.contains("{dollar}") || text.contains("{brace}");
+        if has_signs(&shown) {
             return None;
         }
+        let Some(settled) = self.filled(&shown) else {
+            return Some(as_written(&shown));
+        };
         // Text that stays the same is left as it was written.
         if settled == shown {
             return Some(text.into());
         }
-        if self.settle_to(&settled, 0)? != settled {
-            return None;
-        }
         match signs {
+            _ if has_signs(&settled) => None,
             Signs::Read => escaped(&settled),
             Signs::Keep => Some(settled),
         }
+    }
+
+    fn is_kept(&self, text: &str) -> bool {
+        !may_have_variables(text) || self.kept.borrow().contains(text)
+    }
+
+    /// The text with what comes from outside filled in, or nothing if it has to be drawn
+    /// as it is written.
+    fn filled(&self, shown: &str) -> Option<String> {
+        let settled = self.settle_to(shown, 0)?;
+        let good = self.is_simple(&settled) && self.settle_to(&settled, 0)? == settled;
+        good.then_some(settled)
+    }
+
+    /// Whether KiCad has nothing more to fill in once it has filled in each variable of
+    /// the text: no name has a variable in it, no value has a part of one, and what is
+    /// around them is none without them.
+    fn is_simple(&self, text: &str) -> bool {
+        self.rest_of(text, false)
+            .is_some_and(|rest| !has_variables(&rest) && !rest.contains(MARKER))
+    }
+
+    /// A text without its variables, or nothing if one of them is not simple.
+    fn rest_of(&self, text: &str, in_calculation: bool) -> Option<String> {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(found) = first_variable(rest) {
+            let simple = match found.kind {
+                '$' => !is_odd(found.inside) && !self.is_odd_name(found.inside),
+                // A calculation can put its own text together.
+                _ => {
+                    !in_calculation
+                        && self
+                            .rest_of(found.inside, true)
+                            .is_some_and(|rest| !is_odd(&rest))
+                }
+            };
+            if !simple || !found.closed {
+                return None;
+            }
+            out.push_str(found.before);
+            rest = found.after;
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
+    fn is_odd_name(&self, name: &str) -> bool {
+        let name = last_name(name).to_ascii_lowercase();
+        // The copy has only KiCad's own names of layers.
+        self.odd.names.contains(&name)
+            || self.odd.others && name != "layer" && !self.odd.known.contains(&name)
     }
 
     fn write(&self, out: &mut String, text: &str) {
@@ -690,30 +817,6 @@ impl Fill<'_> {
 
 fn start_of(text: &str) -> String {
     text.chars().take(40).collect()
-}
-
-/// Whether a name can end in one of the variables from outside. In place of each `\0` of
-/// the name anything can be.
-fn may_be_from_outside(name: &str) -> bool {
-    let name = last_name(name);
-    let mut parts = name.split('\0');
-    let first = parts.next().unwrap_or_default();
-    let parts: Vec<&str> = parts.collect();
-    FROM_OUTSIDE.iter().chain(&FROM_NAME).any(|outside| {
-        let Some(mut rest) = outside.strip_prefix(first) else {
-            return false;
-        };
-        let Some((last, between)) = parts.split_last() else {
-            return rest.is_empty();
-        };
-        for part in between {
-            match rest.split_once(part) {
-                Some((_, after)) => rest = after,
-                None => return false,
-            }
-        }
-        rest.ends_with(last)
-    })
 }
 
 /// The texts of a board and what the variables in them can stand for.
@@ -795,7 +898,7 @@ impl Texts {
                 _ => None,
             };
             let text = text.filter(|t| may_have_variables(t)).and_then(unescaped);
-            if let Some(text) = text.filter(|t| has_variables(t)) {
+            if let Some(text) = text.filter(|t| has_variables(t) || t.contains(MARKER)) {
                 let mut layers = lists(child, "layer").chain(lists(node, "layer"));
                 let layer = layers.next().and_then(|l| l.as_list()?.get(1)?.text());
                 let is_plotted = layer.is_none_or(|l| plotted.iter().any(|p| p == l));
@@ -807,9 +910,13 @@ impl Texts {
     /// Every variable that the plotted texts use, also through others. A calculation
     /// that depends on something outside is in the list as `@...`.
     fn used(&self) -> BTreeSet<String> {
-        let mut found = BTreeSet::new();
         let plotted = self.shown.iter().filter(|(_, plotted)| *plotted);
-        let mut queue: Vec<(&str, usize)> = plotted.map(|(text, _)| (text.as_str(), 0)).collect();
+        self.used_by(plotted.map(|(text, _)| text.as_str()))
+    }
+
+    fn used_by<'a>(&'a self, texts: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut queue: Vec<(&str, usize)> = texts.map(|text| (text, 0)).collect();
         while let Some((text, level)) = queue.pop() {
             let mut rest = text;
             while let Some(found_one) = first_variable(rest) {
@@ -899,97 +1006,34 @@ impl Texts {
         size
     }
 
-    /// Refuses variables that only come to be when others are filled in: KiCad 10 looks
-    /// for them again, and could then draw where the copy is, or the time.
-    fn check_parts(&self) -> Result<(), ConvertError> {
-        let values = || self.values.values().flatten();
-        let ends = values().any(|v| v.ends_with(['$', '@']));
-        let begins = values().any(|v| v.starts_with('{'));
-        let open = values().find(|v| {
-            let mut rest = v.as_str();
-            while let Some(found) = first_variable(rest) {
-                if !found.closed {
-                    return true;
-                }
-                rest = found.after;
-            }
-            false
-        });
-        let texts = self.shown.iter().map(|(text, _)| text);
-        let texts = texts.chain(values().filter(|v| has_variables(v)));
-        let made = texts.chain(open).find(|text| {
-            open == Some(text) || self.is_made_of_parts(text, (ends, begins), 0).is_none()
-        });
-        match made {
-            Some(text) => bad(format!(
-                "has text with a variable that is made of parts, which etchy does not follow: \
-                 \"{}\"",
-                start_of(text)
-            )),
-            None => Ok(()),
+    /// The variables that KiCad could make others of.
+    fn odd(&self, root: &Node, fill: &Fill) -> Odd {
+        let is_odd = |value: &String| fill.settle_to(value, 0).is_none_or(|v| is_odd(&v));
+        let odd = self.values.iter().filter(|(_, v)| v.iter().any(is_odd));
+        Odd {
+            names: odd.map(|(name, _)| name.clone()).collect(),
+            others: has_odd_part(root),
+            known: self.values.keys().cloned().collect(),
         }
     }
 
-    /// The text with `\0` in place of its variables, or nothing if they or what is around
-    /// them can come to be another variable. `ends` and `begins` say whether there is a
-    /// value that ends or begins like one.
-    fn is_made_of_parts(
-        &self,
-        text: &str,
-        (ends, begins): (bool, bool),
-        level: usize,
-    ) -> Option<String> {
-        if level > MAX_LEVELS {
-            return None;
+    /// The plotted texts that are drawn as they are written.
+    fn named(&self, fill: &Fill) -> NamedText {
+        let plotted = self.shown.iter().filter(|(_, plotted)| *plotted);
+        let texts = plotted.map(|(text, _)| text);
+        let texts: BTreeSet<String> = texts
+            .filter(|t| fill.filled(t).is_none())
+            .cloned()
+            .collect();
+        let names = self.used_by(texts.iter().map(String::as_str));
+        let values = names.into_iter().filter_map(|name| {
+            let values = self.values.get(&name.to_ascii_lowercase())?.clone();
+            Some((name, values))
+        });
+        NamedText {
+            values: values.collect(),
+            texts,
         }
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(found) = first_variable(rest) {
-            let (before, after) = (found.before, found.after);
-            let follows = before.is_empty() && !out.is_empty();
-            let joined = begins && (before.ends_with(['$', '@']) || (follows && ends))
-                || ends && after.starts_with('{');
-            let name = self.is_made_of_parts(found.inside, (ends, begins), level + 1)?;
-            let has_parts = name.contains('\0');
-            let wrong = match found.kind {
-                '$' if has_parts => match self.only_part(found.inside) {
-                    Some(names) => names.iter().any(|name| may_be_from_outside(name)),
-                    None => may_be_from_outside(&name),
-                },
-                '$' => false,
-                _ => {
-                    let sign = name.contains(['$', '@']) || (has_parts && ends);
-                    let bracket =
-                        name.contains('{') || (has_parts && begins) || after.starts_with('{');
-                    sign && bracket
-                }
-            };
-            if joined || wrong {
-                return None;
-            }
-            out.push_str(before);
-            out.push('\0');
-            rest = after;
-        }
-        out.push_str(rest);
-        Some(out)
-    }
-
-    /// Everything that a name with one simple variable in it can be.
-    fn only_part(&self, inside: &str) -> Option<Vec<String>> {
-        let found = first_variable(inside)?;
-        let simple = found.kind == '$' && found.closed && !has_variables(found.inside);
-        if !simple || has_variables(found.after) {
-            return None;
-        }
-        let values = self
-            .values
-            .get(&last_name(found.inside).to_ascii_lowercase())?;
-        // This is done for every such name, so only for a few short values.
-        let short = |v: &String| v.len() < 200 && !has_variables(v);
-        let plain = values.len() < 20 && inside.len() < 200 && values.iter().all(short);
-        let name = |v: &String| [found.before, v.as_str(), found.after].concat();
-        plain.then(|| values.iter().map(name).collect())
     }
 
     fn notes(&self, root: &Node) -> Vec<String> {
@@ -1017,6 +1061,20 @@ impl Texts {
         }
         notes
     }
+}
+
+/// Whether a name that KiCad gives to texts by itself has a `$`, `@` or bracket in it.
+fn has_odd_part(node: &Node) -> bool {
+    let children = node.as_list().unwrap_or_default();
+    let names = match head(node) {
+        Some("footprint" | "module") => 1,
+        Some(
+            "net" | "net_name" | "pinfunction" | "pintype" | "sheetname" | "sheetfile" | "variant",
+        ) => children.len(),
+        _ => 0,
+    };
+    let mut names = children.iter().skip(1).take(names).filter_map(Node::text);
+    names.any(is_odd) || children.iter().any(has_odd_part)
 }
 
 /// The copy has no user's names for layers, which text can show.
@@ -1213,6 +1271,8 @@ mod tests {
             stem: "x",
             left: Cell::new(100),
             refused: RefCell::default(),
+            odd: Odd::default(),
+            kept: RefCell::default(),
         };
         let mut changes = Changes::default();
         changes.collect(&root, &fill, Signs::Read).unwrap();
@@ -1263,7 +1323,11 @@ mod tests {
             ("${CURRENT_DATE}", "CURRENT_DATE", "${CURRENT_DATE}"),
             ("${VCSHASH}x", "VCSHASHx", "${VCSHASH}"),
             ("${U1:FILEPATH}", "FILEPATH", "${FILEPATH}"),
-            ("${J1:UNIT(${ROW})}", "${J1:UNIT(${ROW})}", ""),
+            (
+                "${J1:UNIT(${ROW})}",
+                "$(J1:UNIT($(ROW)))",
+                "as it is written",
+            ),
             ("@{f(today())}", "f(today())", "@{f(today())}"),
             (
                 "@{1 + ${FILENAME}}",
@@ -1271,7 +1335,7 @@ mod tests {
                 "${FILENAME}",
             ),
             ("@{1+1}", "@{1+1}", ""),
-            ("${A", "${A", ""),
+            ("${A", "$(A", "as it is written"),
             // KiCad reads these as the ones above.
             ("{dollar}{brace}FILEPATH}", "FILEPATH", "${FILEPATH}"),
             (
@@ -1285,7 +1349,7 @@ mod tests {
                 "",
             ),
             ("{brace}x}", "{brace}x}", ""),
-            ("}{${", "}{${", ""),
+            ("}{${", ")($(", "as it is written"),
         ] {
             let (got, notes) = text(given);
             assert_eq!(got, want, "{given}");
@@ -1315,49 +1379,106 @@ mod tests {
         let (board, _, notes) = read("a ${FILEPATH").unwrap();
         assert!(board.contains("\"a FILEPATH\""), "{board}");
         assert_eq!(notes.len(), 1);
-        assert!(read("<<<ESC_DOLLAR:FILEPATH}").is_err());
-        // One bracket in another without an end.
-        assert!(read(&format!("{}FILEPATH{}", "${".repeat(40), "}".repeat(40))).is_err());
     }
 
     /// KiCad 10 looks for variables again in what it has filled in.
     #[test]
-    fn a_variable_made_of_parts_is_refused() {
+    fn text_with_variables_in_variables_is_drawn_as_written() {
         let read = |text: &str, a: &str, b: &str| {
-            let project = json!({ "text_variables": { "A": a, "B": b } });
-            copy(
-                &format!("(gr_text \"{text}\" (layer \"F.SilkS\"))"),
-                Some(project),
-            )
+            let project = json!({ "text_variables": { "A": a, "B": b, "E": "" } });
+            let body = format!("(gr_text \"{text}\" (layer \"F.SilkS\"))");
+            let (board, _, notes) = copy(&body, Some(project)).unwrap();
+            (board, notes.iter().any(|n| n.contains("as it is written")))
         };
         for (text, a, b) in [
             ("${${A}}", "FILEPATH", ""),
+            ("${${A}}", "FILEPATH}", ""),
             ("${FILE${A}}", "PATH", ""),
-            ("${FILE${A}${B}}", "PA", "TH"),
-            ("${${A}}", "${B}", "FILEPATH"),
+            ("${FILE${A}}", "PATH}", ""),
+            ("${J1${A}${B}}", ":FILE", "PATH"),
+            ("${J1:UNIT(${A})}", "1", ""),
             ("${A}{FILEPATH}", "$", ""),
             ("$${A}", "{FILEPATH}", ""),
             ("${A}${B}", "$", "{FILEPATH}"),
             ("${A}PATH}", "${FILE", ""),
             ("${B}", "$", "${A}{FILEPATH}"),
+            ("$${E}{FILEPATH}", "", ""),
+            ("$@{''}{FILEPATH}", "", ""),
             ("@{'$' + '{FILEPATH}'}", "", ""),
             ("@{'${A}' + '${B}'}", "$", "{FILEPATH}"),
             ("${@{'FILE' + 'PATH'}}", "", ""),
+            ("cost ${A}", "5 $", ""),
+            ("${A", "", ""),
+            ("<<<ESC_DOLLAR:FILEPATH}", "", ""),
         ] {
-            let e = read(text, a, b).unwrap_err();
-            assert!(e.contains("made of parts"), "{text} {a} {b}: {e}");
+            let (board, noted) = read(text, a, b);
+            let drawn = as_written(text);
+            assert!(!may_have_variables(&drawn), "{drawn}");
+            assert!(board.contains(&format!("\"{drawn}\"")), "{text}: {board}");
+            assert!(noted, "{text}");
         }
+        let deep = format!("{}FILEPATH{}", "${".repeat(40), "}".repeat(40));
+        let body = format!("(gr_text \"{deep}\" (layer \"F.SilkS\"))");
+        assert!(copy(&body, None).is_err());
         for (text, a, b) in [
             ("${A}${B}", "x", "y"),
-            ("${J1:UNIT(${A})}", "FILEPATH", ""),
-            ("${${A}}", "B", "y"),
-            ("cost ${A}", "5 $", ""),
-            ("${A} {x}", "5 $", ""),
-            ("@{'$' + 5}", "", ""),
+            ("${A}: ${B} {x}", "x", "y:z"),
             ("@{${A} + 1}", "2", ""),
+            ("${NOT_THERE}", "$", ""),
         ] {
-            assert!(read(text, a, b).is_ok(), "{text} {a} {b}");
+            let (board, noted) = read(text, a, b);
+            assert!(board.contains(text) && !noted, "{text}: {board}");
         }
+        // A net's name can be in a text by names that are not in the file.
+        let net = |name: &str| {
+            let body =
+                format!("(net 1 \"{name}\") (gr_text \"${{NET_NAME}}\" (layer \"F.SilkS\"))");
+            copy(&body, None).unwrap().0.contains("${NET_NAME}")
+        };
+        assert!(net("GND") && !net("$"));
+    }
+
+    #[test]
+    fn values_of_text_drawn_as_written_are_kept() {
+        let named = |a: &str, layer: &str| {
+            let text = format!(
+                "{START} (gr_text \"${{${{A}}}}\" (layer \"{layer}\")) (gr_text \"${{C}}\" \
+                 (layer \"F.SilkS\")))"
+            );
+            let project = json!({ "text_variables": { "A": a, "B": "b", "C": "c" } });
+            let root = read_tree(text.as_bytes()).unwrap();
+            let plotted = ["F.SilkS".to_string()];
+            copy_board(text.as_bytes(), root, Some(&project), "x", &plotted)
+                .unwrap()
+                .named
+        };
+        let one = named("${B}", "F.SilkS");
+        assert_eq!(one.texts.len(), 1);
+        // Those it is made of, and not the ones of other texts.
+        let names: Vec<&String> = one.values.keys().collect();
+        assert_eq!(names, ["A", "B"]);
+        assert_eq!(one, named("${B}", "F.SilkS"));
+        assert_ne!(one, named("other", "F.SilkS"));
+        assert_eq!(named("${B}", "F.Fab"), NamedText::default());
+    }
+
+    #[test]
+    fn a_variable_that_etchy_did_not_leave_is_found() {
+        let fill = Fill {
+            name: "x",
+            stem: "x",
+            left: Cell::new(100),
+            refused: RefCell::default(),
+            odd: Odd::default(),
+            kept: RefCell::default(),
+        };
+        let has = |text: &str| {
+            let text = format!("{START} (gr_text \"{text}\"))");
+            are_kept(&read_tree(text.as_bytes()).unwrap(), &fill)
+        };
+        assert!(has("plain") && !has("${REV}") && !has("@{1}") && !has("{dollar}{brace}REV}"));
+        fill.settle("${REV}", Signs::Read);
+        assert!(has("${REV}") && !has("a ${REV}"));
     }
 
     /// Its text variables and title block KiCad takes as they are written.

@@ -3065,15 +3065,27 @@ impl ViewApp {
         self.measure_mode = false;
     }
 
-    /// The saved copper of a KiCad zone may not fit its board any more, so the changes on
-    /// screen may not be all.
+    /// What the changes on screen may lack for KiCad boards: the saved copper of a zone may
+    /// not fit its board any more, or text changed that is drawn as it is written. With the
+    /// full words for each.
     #[cfg(not(target_arch = "wasm32"))]
-    fn fill_may_be_stale(&self) -> bool {
-        let native = [&self.src_old, &self.src_new].into_iter().flatten();
-        let mut native =
-            native.filter(|s| matches!(s, LoadedSource::Board(b) if b.native.is_some()));
-        let mut warnings = self.diff.report.warnings.iter();
-        native.next().is_some() && warnings.any(|w| etchy_convert::is_about_stale_fill(w))
+    fn beside_result(&self) -> Vec<(&'static str, &'static str)> {
+        let mut sides = [&self.src_old, &self.src_new].into_iter().flatten();
+        if !sides.any(|s| matches!(s, LoadedSource::Board(b) if b.native.is_some())) {
+            return Vec::new();
+        }
+        let has = |is: fn(&str) -> bool| self.diff.report.warnings.iter().any(|w| is(w));
+        let mut said = Vec::new();
+        if has(etchy_convert::is_about_text_change) {
+            said.push(("[!] text changed, see warnings", etchy_convert::TEXT_RESULT));
+        }
+        if has(etchy_convert::is_about_stale_fill) {
+            said.push((
+                "[!] copper fill may be out of date",
+                etchy_convert::STALE_RESULT,
+            ));
+        }
+        said
     }
 
     /// A list of circuit changes is on screen, so there is no canvas.
@@ -3731,7 +3743,8 @@ fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<Boa
         let notes = etchy_convert::compare_designs(&o.design, &n.design, &Default::default());
         let between = &notes.stale_fills;
         // What can hide a change comes first.
-        let mut first = etchy_convert::all_stale_fills(&o.stale_fills, &n.stale_fills, between);
+        let stale = etchy_convert::all_stale_fills(&o.stale_fills, &n.stale_fills, between);
+        let mut first = [&notes.text_changes[..], &stale].concat();
         first.push(etchy_convert::how_read(
             &o.read_with,
             &o.left_out,
@@ -4833,11 +4846,11 @@ impl eframe::App for ViewApp {
                             .strong(),
                         );
                         #[cfg(not(target_arch = "wasm32"))]
-                        if self.fill_may_be_stale() {
+                        for (short, full) in self.beside_result() {
                             ui.add_space(10.0);
-                            let text = egui::RichText::new("[!] copper fill may be out of date");
+                            let text = egui::RichText::new(short);
                             ui.label(text.size(14.0).strong().color(C_REMOVED))
-                                .on_hover_text(etchy_convert::STALE_RESULT);
+                                .on_hover_text(full);
                         }
                     }
                 });

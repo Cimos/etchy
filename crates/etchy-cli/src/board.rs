@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use etchy_convert::{
     all_stale_fills, board_folders, compare_designs, how_read, load_board, match_drills,
-    BoardOptions, ConvertError, NativeBoard, STALE_RESULT,
+    BoardOptions, ConvertError, NativeBoard, STALE_RESULT, TEXT_RESULT,
 };
 use etchy_core::{Board, GerberFormat};
 use serde::Serialize;
@@ -29,6 +29,10 @@ pub(crate) struct Native {
     /// under it, whatever the result says. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stale_fills: Vec<String>,
+    /// Text that is drawn as it is written, and stands for something else than before.
+    /// Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    text_changes: Vec<String>,
     /// For the report's list of warnings.
     #[serde(skip)]
     warnings: Vec<String>,
@@ -50,24 +54,32 @@ impl Native {
     pub(crate) fn add_to_html(&self, html: &str) -> String {
         let line = self.line();
         let line = line.replace('&', "&amp;").replace('<', "&lt;");
-        let stale = match self.stale_fills.is_empty() {
-            true => String::new(),
-            false => format!("<div class=\"warn\"><b>[!] {STALE_RESULT}</b></div>\n"),
-        };
+        let stale = self
+            .beside()
+            .map(|said| format!("<div class=\"warn\"><b>[!] {said}</b></div>\n"));
+        let stale: String = stale.collect();
         let line = format!("</header>\n{stale}<p>{line}</p>\n");
         let html = html.replacen("</header>\n", &line, 1);
         self.not_clean(html)
     }
 
+    /// What has to be said beside the result, as a change can be missing in the plots.
+    fn beside(&self) -> impl Iterator<Item = &'static str> {
+        let fills = (!self.stale_fills.is_empty()).then_some(STALE_RESULT);
+        let text = (!self.text_changes.is_empty()).then_some(TEXT_RESULT);
+        text.into_iter().chain(fills)
+    }
+
     /// Puts what can hide a change before all other warnings.
     pub(crate) fn add_warnings(&self, warnings: &mut Vec<String>) {
-        let own = self.stale_fills.iter().chain(&self.warnings);
+        let own = self.text_changes.iter().chain(&self.stale_fills);
+        let own = own.chain(&self.warnings);
         warnings.splice(0..0, own.cloned());
     }
 
-    /// "No differences" is only half of the truth if a fill can be out of date.
+    /// "No differences" is only half of the truth if there is something beside it.
     fn not_clean(&self, text: String) -> String {
-        if self.stale_fills.is_empty() {
+        if self.beside().next().is_none() {
             return text;
         }
         text.replace(
@@ -86,24 +98,21 @@ impl Native {
 
     /// The text of the summary, with what belongs beside its last line.
     pub(crate) fn add_to_summary(&self, summary: String) -> String {
-        let stale = match self.stale_fills.is_empty() {
-            true => String::new(),
-            false => format!("\nBUT {STALE_RESULT}"),
-        };
+        let stale: String = self.beside().map(|said| format!("\nBUT {said}")).collect();
         format!("{}{stale}\n{}", self.not_clean(summary), self.line())
     }
 
     /// The same for Markdown, where the result is at the top.
     pub(crate) fn add_to_markdown(&self, text: String) -> String {
         let mut text = self.not_clean(text);
-        if !self.stale_fills.is_empty() {
+        for said in self.beside() {
             // Under the result if that is all there is, or under the heading.
             let result = "**No differences in the plots.**\n";
             let at = text.find(result).map(|at| at + result.len());
             let at = at
                 .or_else(|| text.find("\n\n").map(|at| at + 1))
                 .unwrap_or(0);
-            let mut line = STALE_RESULT.to_string();
+            let mut line = said.to_string();
             line.replace_range(..1, "T");
             text.insert_str(at, &format!("\n⚠️ **{line}.**\n"));
         }
@@ -154,6 +163,7 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
             left_out: std::mem::take(&mut new.left_out),
         },
         stale_fills: all_stale_fills(&old.stale_fills, &new.stale_fills, &notes.stale_fills),
+        text_changes: notes.text_changes,
         warnings: notes.warnings,
     };
     let read = |side: NativeBoard| -> Result<Loaded> {

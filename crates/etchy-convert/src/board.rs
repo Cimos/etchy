@@ -9,7 +9,7 @@ use std::{env, fs, thread};
 
 use etchy_kicad::Node;
 
-use crate::board_copy::copy_board;
+use crate::board_copy::{copy_board, NamedText};
 use crate::board_plan::{
     kicad_for, plan_tree, read_tree, BoardPlan, Drawn, DrillFile, Layers, Point, UnfilledZone,
 };
@@ -60,6 +60,7 @@ pub struct NativeBoard {
 pub struct DesignFacts {
     fills: Fills,
     plot_settings: BTreeMap<String, String>,
+    named: NamedText,
 }
 
 /// What two boards say about each other that is in no plot.
@@ -67,6 +68,8 @@ pub struct DesignFacts {
 pub struct DesignNotes {
     /// Like [`NativeBoard::stale_fills`].
     pub stale_fills: Vec<String>,
+    /// What changed in texts that the plots show by name and not by value.
+    pub text_changes: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -96,6 +99,53 @@ pub const STALE_RESULT: &str =
     "the copper fill may be out of date, so changes can be missing here: refill all zones in \
      KiCad (B), save and compare again";
 
+/// What to say beside a result when there are changes in text that is not in the plots.
+pub const TEXT_RESULT: &str =
+    "text changed that is drawn as it is written, so it is not in the plots: see the warnings";
+
+/// Whether a warning is one of [`DesignNotes::text_changes`].
+pub fn is_about_text_change(warning: &str) -> bool {
+    warning.starts_with(TEXT_CHANGED)
+}
+
+const TEXT_CHANGED: &str = "text that is drawn as it is written changed";
+
+fn text_changes(old: &NamedText, new: &NamedText) -> Vec<String> {
+    if old == new {
+        return Vec::new();
+    }
+    let start = |text: &str| -> String { text.chars().take(40).collect() };
+    let names: BTreeSet<&String> = old.values.keys().chain(new.values.keys()).collect();
+    let of = |side: &NamedText, other: &NamedText, name: &String| {
+        let Some(values) = side.values.get(name) else {
+            return "not used".to_string();
+        };
+        let not_there = |v: &&String| other.values.get(name).is_none_or(|o| !o.contains(*v));
+        match values.iter().find(not_there) {
+            Some(value) => format!("\"{}\"", start(value)),
+            None => "the same without it".into(),
+        }
+    };
+    let changed = names
+        .into_iter()
+        .filter(|name| old.values.get(*name) != new.values.get(*name));
+    let changed = changed.map(|name| {
+        let name_shown = start(name);
+        format!(
+            "{name_shown}: old {}, new {}",
+            of(old, new, name),
+            of(new, old, name)
+        )
+    });
+    let mut changed: Vec<String> = changed.take(5).collect();
+    if old.texts != new.texts {
+        let one = old.texts.symmetric_difference(&new.texts).next();
+        let one = one.map(|text| start(text)).unwrap_or_default();
+        changed.push(format!("the text \"{one}\" is only in one of them"));
+    }
+    vec![format!("{TEXT_CHANGED}: {}", changed.join("; "))]
+}
+
 /// Compares what is not in the plots: zones that changed while their copper did not, and
 /// the plot settings.
 pub fn compare_designs(old: &DesignFacts, new: &DesignFacts, cancel: &Cancel) -> DesignNotes {
@@ -118,6 +168,7 @@ pub fn compare_designs(old: &DesignFacts, new: &DesignFacts, cancel: &Cancel) ->
     }
     DesignNotes {
         stale_fills: stale_between(&old.fills, &new.fills, cancel),
+        text_changes: text_changes(&old.named, &new.named),
         warnings,
     }
 }
@@ -275,8 +326,9 @@ pub fn load_board(
     let facts = Layers::read(&root).map(|layers| DesignFacts {
         fills: Fills::read(&root, &layers, project.as_ref(), rules.as_deref(), cancel),
         plot_settings: plan.plot_settings.clone(),
+        named: NamedText::default(),
     });
-    let facts = Arc::new(facts.map_err(|e| about(path, e))?);
+    let mut facts = facts.map_err(|e| about(path, e))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let copied = copy_board(&board, root, project.as_ref(), &name, &plan.layers)
         .map_err(|e| about(path, e))?;
@@ -284,6 +336,7 @@ pub fn load_board(
     drop(one_tree);
     warnings.extend(plan.notes.iter().cloned());
     warnings.extend(copied.notes);
+    facts.named = copied.named;
 
     let temp = tempfile::Builder::new()
         .prefix("etchy-")
@@ -400,7 +453,7 @@ pub fn load_board(
         left_out: plan.left_out,
         stale_fills,
         warnings,
-        design: facts,
+        design: Arc::new(facts),
     })
 }
 

@@ -288,9 +288,11 @@ What is not compared:
 - **Text in a font you don't have.** KiCad takes another one and etchy shows its message.
   Both sides are drawn the same way, but not as on a computer with the font.
 
-Text whose variables only come to be when others are filled in, such as `${${A}}`, or that has
-KiCad's signs for brackets (`{dollar}`, `{brace}`) written twice over, is refused: KiCad could
-draw something there that etchy did not check.
+KiCad can make a variable out of text that it has just filled in. So text with a variable in
+the name of another, such as `${${A}}`, or with a variable whose value has a `$`, `@`, `{` or
+`}` in it, is drawn as it is written: `$($(A))`. etchy warns, compares the values such text
+uses apart from the plots, and says beside the result if one changed. Text with KiCad's signs
+for brackets (`{dollar}`, `{brace}`) written twice over is refused.
 
 A zone that was filled and has no copper on a layer, as where another zone covers it, is a
 warning. One that was never filled is an error. An item on a layer that is switched off is

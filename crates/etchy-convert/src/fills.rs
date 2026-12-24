@@ -5,7 +5,7 @@
 //! a change can be hidden under it. etchy does not fill zones, so it can't say what the
 //! copper should be. It can say when it can't be right.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;
@@ -786,10 +786,14 @@ fn box_of(points: impl Iterator<Item = Point>) -> Option<[i64; 4]> {
 }
 
 impl Edges {
+    /// Everything that is written or looked at for it counts as work, also when it has to
+    /// be done again. Nothing if there are no lines, or the work ran out.
     fn new(areas: &[Vec<Point>], work: &Work) -> Option<Self> {
+        if !work.add(areas.iter().map(Vec::len).sum()) {
+            return None;
+        }
         let lines: Vec<Line> = areas.iter().flat_map(|a| lines_of(a)).collect();
         let [left, top, right, bottom] = box_of(lines.iter().flat_map(|(a, b)| [*a, *b]))?;
-        work.add(lines.len());
         let size = (right - left).max(bottom - top).max(1);
         let mut cell = (size / ((lines.len() as f64).sqrt() as i64 + 1)).max(100_000);
         loop {
@@ -803,7 +807,11 @@ impl Edges {
                 ends: vec![],
                 inside: vec![],
             };
-            let mut counts = vec![0u32; (edges.columns * edges.rows) as usize + 1];
+            let cells = (edges.columns * edges.rows) as usize + 1;
+            if !work.add(cells) {
+                return None;
+            }
+            let mut counts = vec![0u32; cells];
             // Long lines are in many cells.
             let most = 8 * lines.len() as u64 + 1_000_000;
             let mut all = 0u64;
@@ -816,6 +824,10 @@ impl Edges {
                 if all > most {
                     break;
                 }
+            }
+            // Once to count them, and once more to write them down.
+            if !work.add(2 * all as usize) {
+                return None;
             }
             if all > most {
                 cell *= 2;
@@ -936,6 +948,16 @@ impl Edges {
             }
         }
         found
+    }
+}
+
+/// The lines around an area, sorted when they are first needed.
+#[derive(Default)]
+struct Lazy(OnceCell<Option<Edges>>);
+
+impl Lazy {
+    fn get(&self, areas: &[Vec<Point>], work: &Work) -> Option<&Edges> {
+        self.0.get_or_init(|| Edges::new(areas, work)).as_ref()
     }
 }
 
@@ -1178,23 +1200,18 @@ impl Fills {
     fn problems_within(&self, work: &Work) -> Vec<String> {
         let mut stale = Vec::new();
         // Everything that does not depend on two things is worked out once.
-        let items: Vec<(&Item, [i64; 4], Option<Edges>)> = self
+        let items: Vec<(&Item, [i64; 4], Lazy)> = self
             .items
             .iter()
-            .filter_map(|item| {
-                let area = std::slice::from_ref(&item.shape.points);
-                let edges = match item.kind {
-                    Kind::Keepout => Edges::new(area, work),
-                    _ => None,
-                };
-                Some((item, item.shape.bounds()?, edges))
-            })
+            .take_while(|item| work.add(item.shape.points.len()))
+            .filter_map(|item| Some((item, item.shape.bounds()?, Lazy::default())))
             .collect();
         // The box of each area, and of all areas of a layer.
         type Boxes = (Option<[i64; 4]>, Vec<Option<[i64; 4]>>);
         let boxes: Vec<BTreeMap<usize, Boxes>> = self
             .zones
             .iter()
+            .take_while(|zone| work.add(zone.fills.values().flatten().map(Vec::len).sum()))
             .map(|zone| {
                 let fills = zone.fills.iter().map(|(layer, areas)| {
                     let each = areas.iter().map(|a| box_of(a.iter().copied())).collect();
@@ -1227,7 +1244,7 @@ impl Fills {
                     if fill.touches(*bounds, reach)
                         && item.layers.has(*layer)
                         && !Self::is_same_net(zone, item)
-                        && self.is_too_near(zone, item, edges.as_ref(), &fill, work)
+                        && self.is_too_near(zone, item, edges, &fill, work)
                     {
                         found(&|| self.describe(item));
                     }
@@ -1283,12 +1300,12 @@ impl Fills {
         out
     }
 
-    /// `area` is that of a keepout.
+    /// `area` is for that of a keepout.
     fn is_too_near(
         &self,
         zone: &Zone,
         item: &Item,
-        area: Option<&Edges>,
+        area: &Lazy,
         fill: &Edges,
         work: &Work,
     ) -> bool {
@@ -1303,14 +1320,16 @@ impl Fills {
             Kind::Edge => item.shape.samples(500_000.0).iter().any(deep),
             Kind::Keepout => {
                 item.shape.samples(500_000.0).iter().any(deep)
-                    || area.is_some_and(|area| {
-                        let ends = fill.lines.iter().map(|(a, _)| *a);
-                        ends.into_iter().any(|p| {
-                            work.add(0)
-                                && area.has(p, work)
-                                && area.nearest((p, p), TOLERANCE, work).is_none()
+                    || area
+                        .get(std::slice::from_ref(&item.shape.points), work)
+                        .is_some_and(|area| {
+                            let ends = fill.lines.iter().map(|(a, _)| *a);
+                            ends.into_iter().any(|p| {
+                                work.add(0)
+                                    && area.has(p, work)
+                                    && area.nearest((p, p), TOLERANCE, work).is_none()
+                            })
                         })
-                    })
             }
             _ => {
                 let own = match item.clearance {
@@ -1377,7 +1396,9 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(fills: &'a Fills, names: &mut HashMap<&'a str, u32>) -> Self {
+    fn new(fills: &'a Fills, names: &mut HashMap<&'a str, u32>, work: &Work) -> Self {
+        let points = fills.items.iter().map(|i| i.shape.points.len());
+        work.add(points.sum::<usize>() + fills.nets.len());
         let nets = fills.nets.iter().map(|name| {
             let next = names.len() as u32;
             *names.entry(name).or_insert(next)
@@ -1485,10 +1506,20 @@ pub fn stale_between(old: &Fills, new: &Fills, cancel: &Cancel) -> Vec<String> {
 
 fn stale_within(old: &Fills, new: &Fills, work: &Work) -> Vec<String> {
     let mut names = HashMap::from([("", 0)]);
-    let (old_side, new_side) = (Side::new(old, &mut names), Side::new(new, &mut names));
+    let (old_side, new_side) = (
+        Side::new(old, &mut names, work),
+        Side::new(new, &mut names, work),
+    );
+    for zone in old.zones.iter().chain(&new.zones) {
+        // Each is looked at to find its partner, and to see if it is the same.
+        let areas = zone.fills.values().flatten().chain(&zone.outline);
+        work.add(areas.map(Vec::len).sum());
+    }
+    if work.is_too_much() {
+        return vec![TOO_MUCH.into()];
+    }
     let partners = partners(&old_side, &new_side);
-    let outlines = new.zones.iter().map(|z| Edges::new(&z.outline, work));
-    let outlines: Vec<Option<Edges>> = outlines.collect();
+    let outlines: Vec<Lazy> = new.zones.iter().map(|_| Lazy::default()).collect();
     let shape_of = |z: &Zone| {
         let mut hash = DefaultHasher::new();
         (&z.id, &z.outline).hash(&mut hash);
@@ -1582,7 +1613,7 @@ struct Pair<'a> {
     old: &'a Side<'a>,
     new: &'a Side<'a>,
     /// Of the new zones.
-    outlines: &'a [Option<Edges>],
+    outlines: &'a [Lazy],
     /// Whether each old zone is in the new board as it was.
     still: &'a [bool],
     before: usize,
@@ -1602,7 +1633,7 @@ fn left_behind(pair: &Pair, areas: &[Vec<Point>], work: &Work) -> Option<String>
 fn left_behind_within(pair: &Pair, areas: &[Vec<Point>], work: &Work) -> Option<String> {
     let (old, new) = (pair.old, pair.new);
     let zone = &new.fills.zones[pair.zone];
-    let outline = pair.outlines[pair.zone].as_ref()?;
+    let outline = pair.outlines[pair.zone].get(&zone.outline, work)?;
     let fill = Edges::new(areas, work)?;
     let reach = (i64::from(zone.clearance) + i64::from(zone.min_width)).max(EDGE_REACH as i64);
     let then = old.on(pair.old_layer, outline, reach, work);
@@ -1657,10 +1688,10 @@ fn left_behind_within(pair: &Pair, areas: &[Vec<Point>], work: &Work) -> Option<
 
     let all = new.fills.zones.iter().zip(pair.outlines).enumerate();
     let all = all.take_while(|_| work.add(0));
-    let others: Vec<&Edges> = all
+    let others: Vec<(&Zone, &Lazy)> = all
         .filter(|(n, (z, _))| *n != pair.zone && z.layers.has(pair.layer))
         .filter(|(_, (z, _))| z.priority >= zone.priority)
-        .filter_map(|(_, (_, outline))| outline.as_ref())
+        .map(|(_, other)| other)
         .collect();
     let in_the_way = now.iter().filter(|(i, _)| !is_own(new, i));
     let in_the_way: Vec<&Item> = in_the_way.map(|(i, _)| *i).collect();
@@ -1690,7 +1721,9 @@ fn left_behind_within(pair: &Pair, areas: &[Vec<Point>], work: &Work) -> Option<
             && !fill.has(p, work)
             && outline.has(p, work)
             && outline.nearest((p, p), half, work).is_none()
-            && !others.iter().any(|o| work.add(0) && o.has(p, work))
+            && !others.iter().any(|(z, lines)| {
+                work.add(0) && lines.get(&z.outline, work).is_some_and(|o| o.has(p, work))
+            })
             && in_the_way.iter().all(|i| {
                 if !work.add(i.shape.points.len()) {
                     return false;
@@ -2164,7 +2197,20 @@ mod tests {
         };
         let area: Vec<Point> = (0..300_000).map(ends).collect();
         let cancel = Cancel::default();
-        assert!(Edges::new(&[area], &Work::new(MAX_WORK, &cancel)).is_some());
+        let work = Work::new(MAX_WORK, &cancel);
+        let areas = [area];
+        let edges = Edges::new(&areas, &work).unwrap();
+        // What it cost is at least what it holds.
+        let spent = MAX_WORK - work.left.get();
+        let held = edges.inside.len() + edges.ends.len() + edges.lines.len();
+        assert!(spent > held as u64, "{spent} for {held}");
+        // Without enough to finish, or after a stop, there is nothing.
+        let few = Work::new(1_000_000, &cancel);
+        assert!(Edges::new(&areas, &few).is_none() && few.is_too_much());
+        cancel.cancel();
+        let start_of_stop = std::time::Instant::now();
+        assert!(Edges::new(&areas, &Work::new(MAX_WORK, &cancel)).is_none());
+        assert!(start_of_stop.elapsed().as_secs() < 2);
         assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     }
 

@@ -958,7 +958,7 @@ mod tests {
         app.src_old = Some(native("a", "KiCad 10.0.9", &[TOP]));
         app.src_new = Some(native("b", "KiCad 10.0.9", &[TOP]));
         app.run_now(app.compare_request());
-        assert!(!app.fill_may_be_stale());
+        assert!(app.beside_result().is_empty());
         let warnings = app.diff.report.warnings.len();
 
         if let Some(LoadedSource::Board(b)) = &mut app.src_new {
@@ -973,12 +973,12 @@ mod tests {
             b.native = Some(std::sync::Arc::new(info));
         }
         app.run_now(app.compare_request());
-        assert!(app.fill_may_be_stale());
+        assert!((app.beside_result().len() == 1));
         assert_eq!(app.diff.report.warnings.len(), warnings + 1);
         assert!(app.diff.report.warnings[0].starts_with("in the new board, the copper fill"));
         draw(&mut app);
         app.run_now(app.swap_request());
-        assert!(app.fill_may_be_stale());
+        assert!((app.beside_result().len() == 1));
         assert!(app.diff.report.warnings[0].starts_with("in the old board"));
 
         // The same words in a fab pack are only a file's name.
@@ -989,7 +989,7 @@ mod tests {
             &egui::Context::default(),
         );
         settle(&mut app);
-        assert!(!app.fill_may_be_stale());
+        assert!(app.beside_result().is_empty());
     }
 
     #[test]

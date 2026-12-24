@@ -894,6 +894,8 @@ fn text_variables_are_compared_as_plotted() {
         ("${FILEPATH}", "FILEPATH"),
         ("${CURRENT_DATE}", "CURRENT_DATE"),
         ("${NOT_THERE}", "${NOT_THERE}"),
+        // Its value has another variable in it.
+        ("${DEEP}", "$(DEEP)"),
         // The same with KiCad's signs for the brackets.
         ("{dollar}{brace}FILEPATH}", "FILEPATH"),
         ("{dollar}{brace}FILENAME}", "board-v1.kicad_pcb"),
@@ -902,8 +904,6 @@ fn text_variables_are_compared_as_plotted() {
     if is_ten(&tool) {
         cases.extend([
             ("a{slash}{dollar}{brace}FILEPATH}", "a/FILEPATH"),
-            // KiCad 9 draws what is in the variable as it is written.
-            ("${DEEP}", "xA"),
             ("${U1:VALUE}", "V1"),
             ("@{1+1}", "2"),
             ("${CURRENT_TIME_HH_MM_SS}", "CURRENT_TIME_HH_MM_SS"),
@@ -931,18 +931,42 @@ fn text_variables_are_compared_as_plotted() {
     let slash = plain("${FILENAME} {brace}slash} {slash}");
     assert_eq!(slash, plain("board-v1.kicad_pcb {brace}slash} /"));
     assert_ne!(slash, plain("board-v1.kicad_pcb / /"));
-    // KiCad 10 finds variables that others are the parts of.
-    for (text, part) in [
-        ("${${A}}", "FILEPATH"),
-        ("${A}{FILEPATH}", "$"),
-        ("$${A}", "{FILEPATH}"),
-        ("${A}PATH}", "${FILE"),
+    // KiCad 10 finds variables that others are the parts of, so these are drawn as they are
+    // written, and what they stand for is compared apart from the plots.
+    for (text, a, b) in [
+        ("${${A}}", "FILEPATH}", ""),
+        ("${FILE${A}}", "PATH}", ""),
+        ("${J1${A}${B}}", ":FILE", "PATH"),
+        ("${${A}}", "FILEPATH", ""),
+        ("${A}{FILEPATH}", "$", ""),
+        ("$${A}", "{FILEPATH}", ""),
+        ("${A}PATH}", "${FILE", ""),
+        ("$${B}{FILEPATH}", "", ""),
     ] {
-        let board = Texts::new(text);
-        let project = format!(r#"{{ "text_variables": {{ "A": "{part}" }} }}"#);
-        board.write("board-v1.kicad_pro", &project);
-        let e = board.try_load(&tool).unwrap_err();
-        assert!(e.contains("made of parts"), "{text}: {e}");
+        let with = |a: &str| {
+            let board = Texts::new(text);
+            let project = format!(r#"{{ "text_variables": {{ "A": "{a}", "B": "{b}" }} }}"#);
+            board.write("board-v1.kicad_pro", &project);
+            board.load(&tool)
+        };
+        let board = with(a);
+        let drawn = text.replace('{', "(").replace('}', ")");
+        assert_eq!(silk(&board), plain(&drawn), "{text}");
+        assert!(
+            board
+                .warnings
+                .iter()
+                .any(|w| w.contains("as it is written")),
+            "{text}"
+        );
+        let none = Cancel::default();
+        let same = compare_designs(&board.design, &with(a).design, &none);
+        assert_eq!(same.text_changes, [""; 0], "{text}");
+        if text.contains("${A}") {
+            let other = with("other${");
+            let said = compare_designs(&board.design, &other.design, &none).text_changes;
+            assert!(said[0].contains("new \"other${\""), "{text}: {said:?}");
+        }
     }
     // Without an end the rest is the name.
     assert_eq!(plain("a ${FILEPATH"), plain("a FILEPATH"));
