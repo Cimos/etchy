@@ -176,13 +176,15 @@ fn a_way_into_the_other_design_is_refused() {
     assert!(ran.stderr.contains("way.pth leads to"), "{ran:?}");
 }
 
-/// Python gets only what it needs, and no way to a program that came with a design.
+/// Python gets only what it needs, and no way to a program that came with a design. macOS
+/// gives every program one more variable by itself.
 #[test]
 fn python_gets_an_environment_of_its_own() {
     let look = "import os\n\
         for name in os.environ:\n    \
         assert name.upper() in ('PATH', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'LC_CTYPE', \
-        'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'NUMBER_OF_PROCESSORS'), name\n\
+        'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'NUMBER_OF_PROCESSORS', \
+        '__CF_USER_TEXT_ENCODING'), name\n\
         path = os.environ['PATH']\n\
         assert 'old' not in path and 'new' not in path, path\n\
         assert [os.path.basename(p) for p in path.split(os.pathsep)] == ['tools'], path\n";

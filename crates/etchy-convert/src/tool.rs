@@ -193,6 +193,19 @@ fn on_the_way(path: &Path, mut found: impl FnMut(&Path) -> bool) -> bool {
             if found(&at) {
                 return true;
             }
+            // A drive letter can stand for a folder. Then it goes on from that folder, since
+            // a link can also lead out of it to the folders above.
+            if at.has_root() && at.parent().is_none() {
+                let real = fs::canonicalize(&at).map(without_prefix);
+                if let Some(real) = real.ok().filter(|real| real.parent().is_some()) {
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return true;
+                    }
+                    path = real.join(parts.as_path());
+                    continue 'again;
+                }
+            }
             if let Ok(target) = fs::read_link(&at) {
                 links += 1;
                 if links > MAX_LINKS {
@@ -215,6 +228,21 @@ type Identity = (u64, u64);
 #[cfg(not(unix))]
 type Identity = PathBuf;
 
+/// Where a path really leads.
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    let found = fs::canonicalize(path);
+    // The Python of the Microsoft Store is an entry that only Windows itself can start. It
+    // leads to no other file or folder.
+    #[cfg(windows)]
+    if let (Err(e), Some(folder), Some(name)) = (&found, path.parent(), path.file_name()) {
+        const ERROR_CANT_ACCESS_FILE: i32 = 1920;
+        if e.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE) {
+            return Ok(fs::canonicalize(folder)?.join(name));
+        }
+    }
+    found
+}
+
 /// `None` only if nothing is there. Any other problem is an error, which never counts as
 /// "not in a design".
 fn identity(path: &Path) -> std::io::Result<Option<Identity>> {
@@ -225,7 +253,7 @@ fn identity(path: &Path) -> std::io::Result<Option<Identity>> {
         fs::metadata(path).map(|found| (found.dev(), found.ino()))
     };
     #[cfg(not(unix))]
-    let found = fs::canonicalize(path);
+    let found = resolved(path);
     match found {
         Ok(found) => Ok(Some(found)),
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
@@ -270,12 +298,15 @@ fn is_inside_by(
     if on_the_way(&path, is_design) {
         return true;
     }
-    // A drive letter can stand for a folder, and then the folders above that are not on
-    // the way.
-    match fs::canonicalize(&path) {
-        Ok(real) => real.ancestors().any(is_design),
-        Err(_) => identity(&path).is_err(),
+    // And once more as the system resolves it, or as much of it as is there.
+    for place in path.ancestors() {
+        match resolved(place) {
+            Ok(real) => return real.ancestors().any(is_design),
+            Err(_) if matches!(identity(place), Ok(None)) => {}
+            Err(_) => return true,
+        }
     }
+    true
 }
 
 /// With links followed, so that one folder can't pass under two names.
@@ -582,12 +613,30 @@ mod tests {
             .into_iter()
             .find(|d| !Path::new(&format!(r"{d}\")).exists() && subst(&[d.as_ref(), bin.as_ref()]))
             .expect("a free drive letter");
-        let found = is_inside(
-            Path::new(&format!(r"{drive}\x.exe")),
-            &[t.path().join("design")],
-        );
+        let design = [t.path().join("design")];
+        let at = |name: &str| std::path::PathBuf::from(format!(r"{drive}\{name}"));
+        // Also one that is not there, and a link in the design that leads out of it.
+        let found = is_inside(&at("x.exe"), &design) && is_inside(&at(""), &design);
+        let tools = t.path().join("tools");
+        fs::create_dir(&tools).unwrap();
+        let link = bin.join("out");
+        let is_linked = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &tools])
+            .status();
+        let is_linked = is_linked.is_ok_and(|s| s.success());
+        let found = found && (!is_linked || is_inside(&at(r"out\x.exe"), &design));
+        // A link that climbs above the drive, to another folder of the design.
+        fs::create_dir(t.path().join("design").join("other")).unwrap();
+        let up = std::os::windows::fs::symlink_dir(r"..\other", bin.join("up"));
+        let up = up.map(|()| is_inside(&at(r"up\x.exe"), &design));
+        if up.is_err() {
+            eprintln!("not tried: Windows makes no symbolic link without the right to");
+        }
+        let found = found && up.unwrap_or(true);
+        let outside = is_inside(&tools.join("x.exe"), &design);
         subst(&[drive.as_ref(), "/D".as_ref()]);
-        assert!(found);
+        assert!(found && is_linked && !outside);
     }
 
     /// On Windows and macOS `DESIGN` is `design`. Elsewhere it is another folder, and
