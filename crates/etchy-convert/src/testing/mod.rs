@@ -149,7 +149,7 @@ pub fn fake_python(folder: &Path, version: &str, tweak: &str) -> PathBuf {
 pub fn run_script(tool: &crate::Tool, forbidden: &[PathBuf]) -> String {
     let script = include_str!("../altium_read.py");
     let mut command = Command::new(&tool.path);
-    command.args(["-I", "-S", "-c", script, "version"]);
+    command.args(["-I", "-S", "-X", "utf8", "-c", script, "version"]);
     let out = command.args(forbidden).output().unwrap();
     String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
 }

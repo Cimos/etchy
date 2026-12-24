@@ -1,8 +1,8 @@
 """Part of etchy. Reads an Altium project with the user's altium_monkey and writes
 what it says as JSON. All comparing and checking is done by etchy.
 
-    python -I -S -c <this file> version [folder ...]
-    python -I -S -c <this file> read <project> <output> [folder ...]
+    python -I -S -X utf8 -c <this file> version [folder ...]
+    python -I -S -X utf8 -c <this file> read <project> <output> [folder ...]
 
 The folders are those of both designs. Nothing is loaded from them. With -S Python does
 not look at its packages by itself, since a .pth file among them can lead anywhere and
@@ -13,13 +13,30 @@ import json
 import os
 import re
 import site
+import stat
 import sys
 
 NO_MODULE = 3
 
 
 def is_remote(path):
+    # `\\\\?\\C:\\x` is the long form of a path on this computer.
+    if re.match(r"[\\/]{2}\?[\\/][A-Za-z]:", path):
+        return False
     return path.replace("\\", "/").startswith(("//", "/??/"))
+
+
+def link_at(path):
+    """Where a link leads, or None. Python does not take a junction of Windows for a link."""
+    found = os.lstat(path) if os.path.lexists(path) else None
+    is_junction = getattr(found, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if not found or not (stat.S_ISLNK(found.st_mode) or is_junction):
+        return None
+    target = os.readlink(path)
+    # Windows writes a whole path in its long form. A disk that has no letter is no other place.
+    if re.match(r"\\\\\?\\[A-Za-z]:", target):
+        return target[4:]
+    return None if target.startswith("\\\\?\\Volume{") else target
 
 
 def places(path):
@@ -33,6 +50,15 @@ def places(path):
         drive, rest = os.path.splitdrive(path)
         at, parts = drive + os.sep, re.split(r"[\\/]" if os.name == "nt" else "/", rest)
         yield at
+        # A drive letter can stand for a folder. Then it goes on from that folder, since a link
+        # can also lead out of it to the folders above.
+        real = os.path.realpath(at)
+        if os.path.dirname(real) != real:
+            links += 1
+            if links > 40:
+                raise PermissionError(f"etchy does not follow {path}, which leads to itself")
+            path = os.path.join(real, *parts)
+            continue
         for n, part in enumerate(parts):
             if part in ("", "."):
                 continue
@@ -41,11 +67,12 @@ def places(path):
                 continue
             at = os.path.join(at, part)
             yield at
-            if os.path.islink(at):
+            target = link_at(at)
+            if target is not None:
                 links += 1
                 if links > 40:
                     raise PermissionError(f"etchy does not follow {path}, which leads to itself")
-                path = os.path.join(os.path.dirname(at), os.readlink(at), *parts[n + 1 :])
+                path = os.path.join(os.path.dirname(at), target, *parts[n + 1 :])
                 break
         else:
             return
@@ -72,8 +99,8 @@ def above(path):
 def inside(path, folders):
     """Whether a path is in one of these folders, given by their identity: where it is
     named, where it really is, or at any link between. Whoever can change a link decides
-    where it leads. Every folder above a place is a place on the way as well, but not where
-    a drive letter stands for a folder, so those above the real path are looked at too."""
+    where it leads. Every folder above a place is a place on the way as well. At the end
+    all is looked at once more as the system resolves it."""
     if not folders:
         return False
     if any(identity(place) in folders for place in places(path)):
@@ -186,10 +213,14 @@ def guard(folder):
     def text(path):
         return os.fsdecode(os.fspath(path))
 
+    def paths_in(args):
+        # Only for events that are about files. Others can have any bytes, such as the code
+        # of a module that is imported late, and Windows takes only UTF-8 for a path.
+        # A number stands for a file that is open already.
+        return [text(a) for a in args if isinstance(a, (str, bytes, os.PathLike))]
+
     def allowed(event, args):
         family = event.partition(".")[0]
-        # A number stands for a file that is open already.
-        paths = [text(a) for a in args if isinstance(a, (str, bytes, os.PathLike))]
         if event == "open":
             if isinstance(args[0], int):
                 return True
@@ -198,13 +229,14 @@ def guard(folder):
             writes = writes or isinstance(flags, int) and flags & write_flags
             return not writes and not is_remote(path)
         if event == "ctypes.dlopen":
+            paths = paths_in(args)
             name = os.path.basename(paths[0]) if paths else ""
             local = bool(paths) and not is_remote(paths[0]) and not inside(paths[0], folder)
             return local and bool(icu.fullmatch(name))
         if event.startswith(starts) or family in families:
             return False
         if event in only_read:
-            return not any(map(is_remote, paths))
+            return not any(map(is_remote, paths_in(args)))
         return family not in changes or event in ("os.putenv", "os.unsetenv")
 
     def check(event, args):
