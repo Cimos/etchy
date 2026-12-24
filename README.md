@@ -119,6 +119,24 @@ etchy runs your own `kicad-cli` on a copy, so the design folder is not touched. 
 `ETCHY_KICAD_CLI` to its full path if it isn't found. `--format json|md` and `--html`
 work here too.
 
+**Altium projects** — the same comparison for two `.PrjPcb` files (from 0.5.0):
+
+```sh
+etchy old/board.PrjPcb new/board.PrjPcb
+```
+
+This needs no Altium. It needs Python 3 with
+[altium_monkey](https://pypi.org/project/altium-monkey/), a separate package under the
+AGPL that etchy does not include:
+
+```sh
+python3 -m venv ~/altium-monkey
+~/altium-monkey/bin/pip install altium-monkey
+export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
+```
+
+What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST.md#schematics).
+
 ## Install
 
 - **From source** — `cargo install --path crates/etchy-cli` (needs a Rust toolchain).
@@ -172,8 +190,7 @@ ask once before the first run.
 **Non-goals:** DRC and IPC-2581 / ODB++ ingestion. (Pick-and-place is diffed as
 *placement geometry* — where parts sit — not a parts list.)
 
-**Planned:** comparing **Altium projects** the same way as KiCad schematics, and
-opening KiCad boards directly. etchy will run the KiCad or altium_monkey you already have
+**Planned:** opening KiCad boards directly, by running the KiCad you already have
 installed ([design](docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md)).
 A built-in KiCad board reader comes later ([#122](../../issues/122)).
 
@@ -196,7 +213,7 @@ A built-in KiCad board reader comes later ([#122](../../issues/122)).
 | `etchy-gui` | native egui viewer (separate binary; never compiled in headless builds) |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; keeps the pure-Rust hayro PDF stack out of the core) |
 | `etchy-circuit` | compares parts and nets (0.5.0 work in progress) |
-| `etchy-convert` | reads schematics by running the user's KiCad (0.5.0 work in progress) |
+| `etchy-convert` | reads schematics by running the user's KiCad or altium_monkey (0.5.0 work in progress) |
 
 ## License
 

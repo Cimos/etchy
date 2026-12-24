@@ -213,6 +213,9 @@ fn it_runs_in_a_folder_of_its_own() {
     assert_eq!(lines[..3], ["a b", "$(x)", "c;d"]);
     let folder = Path::new(lines[3]);
     assert_ne!(folder, env::current_dir().unwrap());
+    // KiCad has a lock file in the temporary folder, so that is its own too.
+    let same = |a: &str| Path::new(a).file_name().map(|n| n.to_owned());
+    assert_eq!(same(lines[4]), same(lines[3]));
     assert!(!folder.exists(), "the folder is removed afterwards");
 }
 

@@ -1,5 +1,5 @@
 //! Two schematics compared as circuits: the list that fills the viewer instead
-//! of a canvas. Native only, because it needs KiCad.
+//! of a canvas. Native only, because it needs KiCad or altium_monkey.
 //!
 //! The rows come from the report the command line prints, so both always say the
 //! same. What is shown for a search or filter is plain code, tested below.

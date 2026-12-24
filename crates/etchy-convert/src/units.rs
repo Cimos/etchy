@@ -21,7 +21,7 @@ use crate::sheets::{unit_letters, Settings, SheetTree, Unit, UnitVariant};
 use crate::variables::{Filled, Variables};
 use crate::ConvertError;
 
-type Fields = BTreeMap<String, String>;
+pub(crate) type Fields = BTreeMap<String, String>;
 
 /// The switches under etchy's names, each `yes` or `no`.
 fn switches(s: &Settings) -> [(&'static str, bool); 5] {
@@ -47,10 +47,10 @@ fn usual(name: &str) -> &'static str {
 
 /// Everything one symbol says, under etchy's names.
 #[derive(Clone, Default)]
-struct Said {
-    fields: Fields,
+pub(crate) struct Said {
+    pub fields: Fields,
     /// Fields with text variables that could not be filled in for certain.
-    open: BTreeSet<String>,
+    pub open: BTreeSet<String>,
 }
 
 impl Said {
@@ -262,11 +262,11 @@ pub(crate) fn complete(
 }
 
 #[derive(Default)]
-struct Done {
+pub(crate) struct Done {
     /// Names that the units do not agree on.
-    disagree: BTreeSet<String>,
+    pub disagree: BTreeSet<String>,
     /// Names where text that could not be filled in is now part of the result.
-    open: BTreeSet<String>,
+    pub open: BTreeSet<String>,
 }
 
 /// The text that the plain field gets where units differ. KiCad's own answer comes
@@ -285,7 +285,7 @@ fn plain_answer(name: &str, said: &BTreeMap<u64, Said>, kicad: &str) -> String {
     }
 }
 
-fn complete_part(part: &mut Part, said: &BTreeMap<u64, Said>) -> Done {
+pub(crate) fn complete_part(part: &mut Part, said: &BTreeMap<u64, Said>) -> Done {
     let mut done = Done::default();
     let names: BTreeSet<&String> = said.values().flat_map(|s| s.fields.keys()).collect();
     for name in names {
@@ -337,7 +337,7 @@ fn complete_part(part: &mut Part, said: &BTreeMap<u64, Said>) -> Done {
 
 /// `given` is what KiCad's netlist lists for this variant of the part. Returns it
 /// complete, with the names whose text could not be filled in.
-fn complete_variant(
+pub(crate) fn complete_variant(
     part: &Part,
     said: &BTreeMap<u64, Said>,
     in_variant: &BTreeMap<u64, Said>,

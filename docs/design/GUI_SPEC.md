@@ -285,11 +285,11 @@ defaults display as e.g. "Q (preset)" until explicitly rebound.
 
 ## Schematics (native, 0.5.0)
 
-Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad and
-shown as a list of circuit changes in place of the canvas.
+Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad, or two
+`.PrjPcb` files with the user's own altium_monkey, and shown as a list of circuit changes in place of the canvas.
 
 - **Order:** nets, renamed nets, parts, variants, renumbered parts, then the
-  totals, what was read, KiCad's version and any warnings. The rows are the
+  totals, what was read, the tool's version and any warnings. The rows are the
   command line's, so both always say the same.
 - **Folding and search:** each heading has its count and folds its rows. The
   search matches part numbers, nets and values, and a heading then says how many
@@ -306,7 +306,10 @@ shown as a list of circuit changes in place of the canvas.
   the same folder, never a sub-sheet. One schematic alone asks for a second.
 - **KiCad:** Settings has the full path of `kicad-cli`; empty means etchy looks for
   it. A program inside a folder of either design is refused, also through a link. Cancel stops KiCad.
-- **Reload:** every sheet and the project file are watched. KiCad runs in the
+- **Altium:** beside that, Settings has the full path of a Python that has altium_monkey;
+  empty means etchy looks for one. The same rules hold for it. A project dropped with its
+  own sheet is one side, and a sheet alone is refused with the name of its project.
+- **Reload:** every sheet and the project file are watched. The tool runs in the
   background, and the search, folds and open net are kept. If it fails, the old
   list stays with the error above it.
 - **Web:** a dropped schematic says that it needs the desktop viewer or the

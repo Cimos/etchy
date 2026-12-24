@@ -263,10 +263,10 @@ fn kicad_pro_works() {
 }
 
 #[test]
-fn altium_files_say_not_yet() {
+fn boards_say_not_yet() {
     let _one = one_at_a_time();
     let b = Bench::new();
-    for name in ["a.SchDoc", "a.PrjPcb", "a.PcbDoc", "a.kicad_pcb"] {
+    for name in ["a.PcbDoc", "a.kicad_pcb"] {
         b.write(name, "x");
         for pair in [[name, name], [name, "old"], ["old/main.kicad_sch", name]] {
             let ran = b.etchy(&pair);
@@ -378,6 +378,50 @@ fn a_kicad_behind_a_linked_design_is_not_run() {
         assert_eq!(ran.code, 2, "{design} {ran:?}");
         assert!(ran.stderr.contains("design folder"), "{design} {ran:?}");
     }
+}
+
+/// KiCad gets no way to a program that came with either design, for its version or for
+/// the netlist.
+#[cfg(unix)]
+#[test]
+fn a_design_on_path_is_not_passed_to_kicad() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let real = b.path("real").join("kicad-cli");
+    fs::create_dir_all(b.path("real")).unwrap();
+    fs::copy(b.kicad(), &real).unwrap();
+    let plan = "version 10.0.5\ncopy-named\n";
+    fs::write(real.with_extension("plan"), plan).unwrap();
+    fs::remove_file(b.kicad()).unwrap();
+    let log = b.path("log");
+    let script = format!(
+        "#!/bin/sh\necho \"$PATH;$PYTHONPATH;$KEPT\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+        log.display(),
+        real.display()
+    );
+    fs::write(b.kicad(), script).unwrap();
+    let runs = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+    fs::set_permissions(b.kicad(), runs).unwrap();
+    let path = [
+        b.path("old"),
+        "".into(),
+        b.path("new"),
+        ".".into(),
+        "/usr/bin".into(),
+    ];
+    let out = Command::new(env!("CARGO_BIN_EXE_etchy"))
+        .current_dir(b.0.path())
+        .args(PAIR)
+        .env("ETCHY_KICAD_CLI", b.kicad())
+        .env("PATH", env::join_paths(path).unwrap())
+        .env("PYTHONPATH", b.path("new"))
+        .env("KEPT", "yes")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{error}");
+    let log = fs::read_to_string(log).unwrap();
+    assert_eq!(log, "/usr/bin;;yes\n".repeat(3));
 }
 
 /// No program is run, not even for its version, until both designs are known: the

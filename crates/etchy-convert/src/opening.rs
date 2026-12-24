@@ -127,6 +127,19 @@ impl Opener {
         find(name)
     }
 
+    /// The file that `name` stands for in an Altium project. Altium writes `\\` between
+    /// folders and gives no other character a meaning. As with [`Self::named`], nothing
+    /// is opened.
+    pub fn named_in_altium(&self, parent: &Path, name: &str) -> Result<PathBuf, ConvertError> {
+        if !is_plain_name(name, &self.home) {
+            return Err(refused(name, parent));
+        }
+        let name = name.replace('\\', "/");
+        let path = tidy(&parent.with_file_name("").join(&name))?;
+        self.check(&path).map_err(|_| refused(&name, parent))?;
+        Ok(path)
+    }
+
     /// Fails if the path is on another computer, by its text or through a link.
     fn check(&self, path: &Path) -> Result<(), ConvertError> {
         match self.leads_away(path, MAX_LINKS) {

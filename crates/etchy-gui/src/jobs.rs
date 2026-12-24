@@ -357,7 +357,7 @@ impl ViewApp {
         new: Option<SourceOrigin>,
         show: Option<Show>,
     ) -> Request {
-        // Neither design may bring its own kicad-cli, whichever side is loading. The
+        // Neither design may bring its own program, whichever side is loading. The
         // folders of a loaded one are known, whatever is on disk by now.
         let loaded = [&self.src_old, &self.src_new].into_iter().flatten();
         let forbidden = loaded.flat_map(|src| match src {
@@ -365,15 +365,16 @@ impl ViewApp {
             _ => vec![],
         });
         let loading = self.jobs.iter().flat_map(|j| j.designs.iter().cloned());
-        let kicad = self.kicad_path.trim();
+        let typed = |path: &str| Some(path.trim()).filter(|p| !p.is_empty()).map(Into::into);
         let cancel = etchy_convert::Cancel::default();
         let how = ReadHow {
             find: etchy_convert::FindOptions {
-                explicit: (!kicad.is_empty()).then(|| kicad.into()),
+                explicit: typed(&self.kicad_path),
                 // The job adds those of the designs it reads.
                 forbidden: forbidden.collect(),
                 cancel: cancel.clone(),
             },
+            altium_python: typed(&self.altium_python),
             other_designs: loading.collect(),
             cancel,
         };
@@ -906,6 +907,22 @@ mod tests {
         );
         assert!(app.circuit_shown());
 
+        // And an Altium project needs a Python with altium_monkey, from its own setting.
+        app.altium_python = "/no/such/etchy/python".into();
+        let folder = p.0.join("rev3");
+        let mut sheet = etchy_convert::testing::Drawing::new();
+        sheet.part("R1", "ID", "1k", (0, 0));
+        let project = folder.join("main.PrjPcb");
+        etchy_convert::testing::write_project(&project, &[("main.SchDoc", &sheet)], "");
+        app.load_side(RevSide::New, SourceOrigin::Path(project), &ctx);
+        settle(&mut app);
+        let error = app.load_error.clone().unwrap();
+        assert!(
+            error.contains("Python for Altium in etchy's settings"),
+            "{error}"
+        );
+        assert!(app.circuit_shown());
+
         // The same when a file on disk changed.
         app.origin_new = Some(SourceOrigin::Path("/no/such/etchy/main.kicad_sch".into()));
         app.reload_in_background(false, true, &ctx);
@@ -965,6 +982,18 @@ mod tests {
         assert_eq!(pair("/b/old/m.kicad_sch", "/b/new/m.kicad_sch"), expected);
         let one = drop_origins(&["/b/m.kicad_pro".into(), "/b/m.kicad_sch".into()]);
         assert!(matches!(one, DroppedOrigins::One(SourceOrigin::Path(_))));
+        let expected = ("old/m.PrjPcb".to_string(), "new/m.PrjPcb".to_string());
+        assert_eq!(pair("/b/new/m.PrjPcb", "/b/old/m.PrjPcb"), expected);
+        // Of a project and its sheet, the project.
+        for files in [
+            ["/b/m.SchDoc", "/b/m.PrjPcb"],
+            ["/b/m.PrjPcb", "/b/m.SchDoc"],
+        ] {
+            match drop_origins(&files.map(Into::into)) {
+                DroppedOrigins::One(one) => assert_eq!(one.label(), "b/m.PrjPcb"),
+                DroppedOrigins::Pair { .. } => panic!("one design"),
+            }
+        }
     }
 
     #[test]
@@ -992,6 +1021,7 @@ mod tests {
         let mut app = app();
         app.src_old = Some(schematic("a", &std::sync::Arc::new(old)));
         app.kicad_path = " /opt/kicad-cli ".into();
+        app.altium_python = " /opt/python ".into();
         app.load_side(
             RevSide::New,
             SourceOrigin::Path("/b/new/main.kicad_sch".into()),
@@ -999,6 +1029,7 @@ mod tests {
         );
         let how = app.load_request(None, None).how;
         assert_eq!(how.find.explicit, Some("/opt/kicad-cli".into()));
+        assert_eq!(how.altium_python, Some("/opt/python".into()));
         assert_eq!(
             how.find.forbidden,
             ["/b/old", "/b/shared"].map(std::path::PathBuf::from)
