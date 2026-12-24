@@ -5,7 +5,7 @@
 //! KiCad open or write another file.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use etchy_kicad::{Node, NodeKind};
@@ -22,7 +22,9 @@ use crate::ConvertError;
 const MAX_TEXT: usize = 10_000;
 const MAX_LEVELS: usize = 10;
 /// What all text may come to at the most when KiCad fills in the variables.
-const MAX_GROWN: usize = 50_000_000;
+const MAX_GROWN: usize = 200_000_000;
+/// How far KiCad 10 follows variables in the values of others. KiCad 9 stops after 3.
+const KICAD_LEVELS: u32 = 6;
 /// What all names of files that are filled in may come to.
 const MAX_FILLED: usize = 20_000_000;
 
@@ -564,67 +566,51 @@ impl Fill<'_> {
 }
 
 /// Refuses a small file that could become a huge text in KiCad. This is only an upper
-/// limit: it takes the longest value for each name, and does not say what a text will be.
+/// limit, and does not say what a text will be: each variable counts as the longest string
+/// anywhere in the files, grown by the most variables that any value has.
 fn check_growth(root: &Node, project: Option<&Value>) -> Result<(), ConvertError> {
     let signs = ["${", "@{", "{dollar}", "{brace}"];
-    let count = |text: &str| match text.contains('{') {
-        true => signs.iter().map(|sign| text.matches(sign).count()).sum(),
-        false => 0usize,
+    let count = |text: &str| -> usize { signs.iter().map(|s| text.matches(s).count()).sum() };
+    let (mut longest, mut most, mut uses) = (0usize, 1usize, 0usize);
+    let mut see = |text: &str, can_be_value: bool| {
+        let count = if text.contains('{') { count(text) } else { 0 };
+        longest = longest.max(text.len());
+        uses += count;
+        if can_be_value {
+            most = most.max(count);
+        }
     };
-    // Every value by its name, and other text with a variable by none. Text that is only
-    // drawn is not the value of anything.
-    let variables = project.and_then(|p| p["text_variables"].as_object());
-    let variables = variables.into_iter().flatten();
-    let variables = variables.filter_map(|(n, v)| Some((Some(n.to_lowercase()), v.as_str()?)));
-    let mut all: Vec<(Option<String>, &str)> = variables.collect();
-    let mut longest = all.iter().map(|(_, text)| text.len()).max().unwrap_or(0);
-    let mut queue = vec![root];
-    while let Some(node) = queue.pop() {
-        let kind = head(node).unwrap_or_default();
-        if matches!(kind, "embedded_files" | "image" | "model") {
-            continue;
-        }
-        let is_drawn = kind.contains("_text") || kind == "table_cell";
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
         let children = node.as_list().unwrap_or_default();
-        let name = children.get(1).and_then(Node::text).unwrap_or_default();
-        for child in children.iter().skip(1) {
-            match child.text() {
-                None => queue.push(child),
-                Some(text) if kind == "property" => all.push((Some(name.to_lowercase()), text)),
-                Some(text) if count(text) > 0 => all.push(((!is_drawn).then(String::new), text)),
-                Some(_) => {}
-            }
-            longest = longest.max(child.text().map_or(0, str::len));
+        // KiCad has no way to name the text of these. Old files have the reference and the
+        // value of a part in `fp_text` too.
+        let is_drawn = match head(node) {
+            Some("gr_text" | "gr_text_box" | "fp_text_box") => true,
+            Some("fp_text") => children.get(1).and_then(Node::text) == Some("user"),
+            _ => false,
+        };
+        for text in children.iter().filter_map(Node::text) {
+            see(text, !is_drawn);
+        }
+        if head(node) != Some("embedded_files") {
+            nodes.extend(children.iter().filter(|n| n.as_list().is_some()));
         }
     }
-    // Level by level, with the longest value of each name. What is not in a plain `${NAME}`, or has
-    // a name that etchy does not know, is as long as the longest of all.
-    let mut sizes = HashMap::from([("layer".to_string(), 100)]);
-    let (mut any, mut total) = (longest, 0usize);
-    for _ in 0..=MAX_LEVELS {
-        let mut next = sizes.clone();
-        total = 0;
-        for (name, text) in &all {
-            let used = text.split("${").skip(1).filter_map(|part| {
-                let name = part.split_once('}')?.0.to_lowercase();
-                sizes.get(name.rsplit(':').next()?).copied()
-            });
-            let used: Vec<usize> = used.collect();
-            let unknown = count(text).saturating_sub(used.len()).saturating_mul(any);
-            let grown = used.into_iter().fold(unknown, usize::saturating_add);
-            total = total.saturating_add(grown);
-            if let Some(name) = name {
-                let known = next.entry(name.clone()).or_insert(0);
-                *known = (*known).max(grown.saturating_add(text.len()));
-            }
+    let mut values: Vec<&Value> = project.into_iter().collect();
+    while let Some(value) = values.pop() {
+        see(value.as_str().unwrap_or_default(), true);
+        values.extend(value.as_array().into_iter().flatten());
+        for (key, value) in value.as_object().into_iter().flatten() {
+            see(key, true);
+            values.push(value);
         }
-        any = next.values().copied().fold(any, usize::max);
-        sizes = next;
     }
-    match total <= MAX_GROWN {
+    let one = longest.saturating_mul(most.saturating_pow(KICAD_LEVELS));
+    match one.saturating_mul(uses) <= MAX_GROWN {
         true => Ok(()),
         false => {
-            bad("has text that KiCad could make more than 50 MB of when it fills in the variables")
+            bad("has text that KiCad could make more than 200 MB of when it fills in the variables")
         }
     }
 }
@@ -984,28 +970,52 @@ mod tests {
             }})
         };
         assert!(copy(text, Some(chain(2, 10))).is_ok());
-        assert!(copy(&text.repeat(1_000), Some(chain(2, 10_000))).is_ok());
-        assert!(copy(&text.repeat(2_000), Some(chain(2, 10_000))).is_err());
+        assert!(copy(&text.repeat(400), Some(chain(2, 10_000))).is_err());
         assert!(copy(text, Some(chain(100, 10_000))).is_err());
         // The same with fields, which are named after their part.
-        let fields = field("A", &"${U1:B}".repeat(100)) + &field("B", &"${U1:C}".repeat(100));
-        assert!(copy(&(fields.clone() + &field("C", "x") + text), None).is_ok());
+        let fields = field("A", &"${U1:B}".repeat(400)) + &field("B", &"${U1:C}".repeat(400));
         assert!(copy(&(fields + &field("C", &"x".repeat(9_000)) + text), None).is_err());
+        // Cells of a table that name each other.
+        let cell = |next: &str| format!("(table_cell \"{}\") ", next.repeat(100));
+        let cells = cell("${CELL(0,1)}") + &cell("${CELL(1,0)}") + &cell("x");
+        assert!(copy(&format!("(table (cells {cells}))"), None).is_err());
         // A huge plain value, once and many times.
         let huge = field("A", &"x".repeat(1_000_000));
         assert!(copy(&(huge.clone() + text), None).is_ok());
-        assert!(copy(&(huge.clone() + &text.repeat(100)), None).is_err());
+        assert!(copy(&(huge.clone() + &text.repeat(400)), None).is_err());
+        // Whatever the name is that it could have.
+        for hidden in [
+            format!(
+                "(title_block (rev \"{0}\")) (property \"REVISION\" \"x\")",
+                "x".repeat(1_000_000)
+            ),
+            format!(
+                "(footprint \"f\" (fp_text value \"{0}\"))",
+                "x".repeat(1_000_000)
+            ),
+        ] {
+            let text = text.replace("${A}", "${REVISION}").repeat(400);
+            assert!(copy(&(hidden + &text), None).is_err());
+        }
+        let class = json!({ "net_settings": { "classes": [{ "name": "x".repeat(1_000_000) }] } });
+        assert!(copy(&text.repeat(400), Some(class)).is_err());
         // By a name that etchy does not know, or behind KiCad's signs.
         for other in ["${WHAT}", "{dollar}{brace}A}", "@{A}"] {
             let text = text.replace("${A}", other);
             assert!(
-                copy(&(huge.clone() + &text.repeat(100)), None).is_err(),
+                copy(&(huge.clone() + &text.repeat(400)), None).is_err(),
                 "{other}"
             );
         }
-        // Names that KiCad gives up on do not count for ever.
+        // Long notes on a board, and what a usual title or part has.
+        let usual = "(gr_text \"${TITLE} ${REVISION} ${COMPANY} ${ISSUE_DATE}\") ".repeat(20)
+            + &field("Note", "${VALUE} ${REFERENCE}").repeat(50);
+        let usual = usual + &"(fp_text user \"${A} ${B} ${C} ${D} ${E} ${F}\") ".repeat(20);
+        let notes = format!("(gr_text_box \"{}\") ", "x".repeat(5_000));
+        assert!(copy(&(notes + &usual), None).is_ok());
+        // One that holds itself.
         let own = json!({ "text_variables": { "A": "${A}" } });
-        assert!(copy(&text.repeat(10_000), Some(own)).is_ok());
+        assert!(copy(&text.repeat(100), Some(own)).is_ok());
         assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 
