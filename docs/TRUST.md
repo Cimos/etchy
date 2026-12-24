@@ -294,8 +294,8 @@ the path and git's state are drawn as their names, and the name of the file is t
 design. Where these are in a text in a harder way, such as `${${A}}` or behind KiCad's signs
 for brackets, KiCad draws the date, or the name and place of etchy's copy. etchy warns that a
 difference there may not be real. A text with variables, or the value of one, of more than
-10,000 characters or with more than 10 brackets in brackets is refused, as KiCad could make a
-huge text of it.
+10,000 characters or with more than 10 brackets in brackets is refused, and so is a board
+whose text could come to more than 50 MB in KiCad.
 
 A zone that was filled and has no copper on a layer, as where another zone covers it, is a
 warning. One that was never filled is an error. An item on a layer that is switched off is
