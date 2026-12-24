@@ -1283,7 +1283,8 @@ Read with KiCad 10.0.5
         BoardResult::Checked {
             board: "main.kicad_pcb".into(),
             check: crate::check_board(schematic, &pins, &BTreeSet::new(), |_| Ok::<_, ()>(()))
-                .unwrap(),
+                .unwrap()
+                .into(),
             notes: vec![],
         }
     }

@@ -18,7 +18,7 @@ pub enum BoardResult {
     Checked {
         /// The way to the file from the schematic or project.
         board: String,
-        check: BoardCheck,
+        check: Box<BoardCheck>,
         /// What else to know about the board.
         notes: Vec<String>,
     },
@@ -395,7 +395,7 @@ fn few_of<T: ToString>(all: &[T], count: usize) -> String {
 
 fn checks(boards: &[BoardResult]) -> impl Iterator<Item = &BoardCheck> {
     boards.iter().filter_map(|board| match board {
-        BoardResult::Checked { check, .. } => Some(check),
+        BoardResult::Checked { check, .. } => Some(&**check),
         BoardResult::NotChecked { .. } => None,
     })
 }

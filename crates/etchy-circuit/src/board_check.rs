@@ -394,7 +394,7 @@ mod tests {
         for (name, own) in nets {
             for pin in pins(own) {
                 let nets = out.entry(pin).or_default();
-                nets.insert(Some(BoardNet::from(*name)).filter(|_| !name.starts_with('-')));
+                nets.insert((!name.starts_with('-')).then(|| BoardNet::from(*name)));
             }
         }
         out

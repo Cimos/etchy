@@ -51,7 +51,25 @@ pub struct BoardNets {
 }
 
 impl BoardNets {
-    /// Counts what is kept, for all of the board together.
+    /// The nets of a pin that a pad with this one goes to. Every pad comes through here: the
+    /// names are limited, and what is kept is counted for all of the board together.
+    fn pin(
+        &mut self,
+        part: &str,
+        pad: &str,
+        net: Option<&BoardNet>,
+        work: &Work<'_>,
+    ) -> Result<&mut BTreeSet<Option<BoardNet>>, ConvertError> {
+        let names = [part, pad, net.map_or("", |net| &net.name)];
+        if names.iter().any(|name| name.len() > MAX_NAME) {
+            return Err(ConvertError::Design(format!(
+                "a part, pad or net of the board has a name of over {MAX_NAME} bytes"
+            )));
+        }
+        work.text(&[names.iter().map(|name| name.len() + 50).sum()])?;
+        Ok(self.pins.entry(Pin::new(part, pad)).or_default())
+    }
+
     fn add(
         &mut self,
         part: &str,
@@ -59,17 +77,7 @@ impl BoardNets {
         net: Option<BoardNet>,
         work: &Work<'_>,
     ) -> Result<(), ConvertError> {
-        let names = [part, pad, net.as_ref().map_or("", |net| &net.name)];
-        if names.iter().any(|name| name.len() > MAX_NAME) {
-            return Err(ConvertError::Design(format!(
-                "a part, pad or net of the board has a name of over {MAX_NAME} bytes"
-            )));
-        }
-        work.text(&[names.iter().map(|name| name.len() + 50).sum()])?;
-        self.pins
-            .entry(Pin::new(part, pad))
-            .or_default()
-            .insert(net);
+        self.pin(part, pad, net.as_ref(), work)?.insert(net);
         Ok(())
     }
 
@@ -178,7 +186,7 @@ pub fn kicad_board_nets(path: &Path, cancel: &Cancel) -> Result<BoardNets, Conve
         for (pad, net, is_on_copper) in pads {
             if net.is_none() && !is_on_copper {
                 // It says nothing about the other pads of the pin.
-                out.pins.entry(Pin::new(number, pad)).or_default();
+                out.pin(number, pad, None, work)?;
                 continue;
             }
             out.add(number, pad, net.map(BoardNet::from), work)?;
@@ -740,7 +748,7 @@ fn compared(
         check.pins_not_checked -= left_out;
         BoardResult::Checked {
             board: way,
-            check,
+            check: Box::new(check),
             notes: board.warnings,
         }
     };
@@ -936,6 +944,14 @@ mod tests {
             let e = kicad(&text).unwrap_err().to_string();
             assert!(e.contains("a name of over 1024 bytes"), "{e}");
         }
+        // Also for a pad that is not on copper.
+        let text = format!(
+            r#"(kicad_pcb (footprint "R" (property "Reference" "R1") (pad "{long}" smd rect (layers "F.Paste"))))"#
+        );
+        assert!(kicad(&text).is_err());
+        let mut board = BoardNets::default();
+        let work = Work::with(&cancel, 0, 1_000);
+        assert!((0..100).any(|n| board.pin("R1", &n.to_string(), None, &work).is_err()));
         let mut board = BoardNets::default();
         let work = Work::with(&cancel, 0, 1_000);
         let mut add = |n: usize| board.add(&format!("R{n}"), "1", Some("NET".into()), &work);

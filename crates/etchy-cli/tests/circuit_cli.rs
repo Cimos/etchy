@@ -209,7 +209,7 @@ fn a_board_beside_the_schematic_is_checked() {
     assert!(lines
         .next()
         .unwrap()
-        .starts_with("! The list has no net change"));
+        .starts_with("! The boards of the two revisions do not agree"));
     assert!(ran
         .stdout
         .contains("new: joined on the schematic, apart on the board: A is X, Y"));

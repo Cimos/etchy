@@ -654,7 +654,7 @@ mod tests {
                 check_board(&s.circuit, &pins.into(), &Default::default(), no_limit).unwrap();
             Arc::get_mut(&mut s).unwrap().boards = vec![BoardResult::Checked {
                 board: "main.kicad_pcb".into(),
-                check,
+                check: check.into(),
                 notes: vec![],
             }];
             s
