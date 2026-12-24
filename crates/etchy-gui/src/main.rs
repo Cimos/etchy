@@ -3065,27 +3065,15 @@ impl ViewApp {
         self.measure_mode = false;
     }
 
-    /// What the changes on screen may lack for KiCad boards: the saved copper of a zone may
-    /// not fit its board any more, or text changed that is drawn as it is written. With the
-    /// full words for each.
+    /// The saved copper of a KiCad zone may not fit its board any more, so the changes on
+    /// screen may not be all.
     #[cfg(not(target_arch = "wasm32"))]
-    fn beside_result(&self) -> Vec<(&'static str, &'static str)> {
-        let mut sides = [&self.src_old, &self.src_new].into_iter().flatten();
-        if !sides.any(|s| matches!(s, LoadedSource::Board(b) if b.native.is_some())) {
-            return Vec::new();
-        }
-        let has = |is: fn(&str) -> bool| self.diff.report.warnings.iter().any(|w| is(w));
-        let mut said = Vec::new();
-        if has(etchy_convert::is_about_text_change) {
-            said.push(("[!] text changed, see warnings", etchy_convert::TEXT_RESULT));
-        }
-        if has(etchy_convert::is_about_stale_fill) {
-            said.push((
-                "[!] copper fill may be out of date",
-                etchy_convert::STALE_RESULT,
-            ));
-        }
-        said
+    fn fill_may_be_stale(&self) -> bool {
+        let native = [&self.src_old, &self.src_new].into_iter().flatten();
+        let mut native =
+            native.filter(|s| matches!(s, LoadedSource::Board(b) if b.native.is_some()));
+        let mut warnings = self.diff.report.warnings.iter();
+        native.next().is_some() && warnings.any(|w| etchy_convert::is_about_stale_fill(w))
     }
 
     /// A list of circuit changes is on screen, so there is no canvas.
@@ -3744,7 +3732,20 @@ fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<Boa
         let between = &notes.stale_fills;
         // What can hide a change comes first.
         let stale = etchy_convert::all_stale_fills(&o.stale_fills, &n.stale_fills, between);
-        let mut first = [&notes.text_changes[..], &stale].concat();
+        let changed = d.report.layers.iter();
+        let changed = changed.filter(|l| l.status != etchy_core::LayerStatus::Unchanged);
+        let files = changed.flat_map(|l| [&l.label_old, &l.label_new]).flatten();
+        let files: Vec<&str> = files.map(String::as_str).collect();
+        for text in &notes.text_changes {
+            let drawn = etchy_convert::text_is_drawn(text, files.iter().copied());
+            // It must be on the canvas, or nothing is.
+            anyhow::ensure!(
+                drawn,
+                "{text}, but that does not show in the plot of the layer"
+            );
+        }
+        let mut first: Vec<String> = notes.text_changes.iter().map(|t| t.to_string()).collect();
+        first.extend(stale);
         first.push(etchy_convert::how_read(
             &o.read_with,
             &o.left_out,
@@ -3752,6 +3753,10 @@ fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<Boa
         ));
         first.extend(notes.warnings);
         d.report.warnings.splice(0..0, first);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for warning in &mut d.report.warnings {
+        *warning = etchy_circuit::clean(warning);
     }
     Ok(d)
 }
@@ -4846,11 +4851,11 @@ impl eframe::App for ViewApp {
                             .strong(),
                         );
                         #[cfg(not(target_arch = "wasm32"))]
-                        for (short, full) in self.beside_result() {
+                        if self.fill_may_be_stale() {
                             ui.add_space(10.0);
-                            let text = egui::RichText::new(short);
+                            let text = egui::RichText::new("[!] copper fill may be out of date");
                             ui.label(text.size(14.0).strong().color(C_REMOVED))
-                                .on_hover_text(full);
+                                .on_hover_text(etchy_convert::STALE_RESULT);
                         }
                     }
                 });

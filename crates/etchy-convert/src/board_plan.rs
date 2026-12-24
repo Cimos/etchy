@@ -482,7 +482,7 @@ fn point_of(node: &Node, name: &str) -> Result<Point, ConvertError> {
 }
 
 /// Whether `node` has the word `name` or `(name yes)`.
-fn is_set(node: &Node, name: &str) -> bool {
+pub(crate) fn is_set(node: &Node, name: &str) -> bool {
     let children = node.as_list().unwrap_or_default();
     let word = children.iter().skip(1).any(|n| n.as_atom() == Some(name));
     word || lists(node, name).any(|n| {

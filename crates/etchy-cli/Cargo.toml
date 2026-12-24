@@ -36,6 +36,7 @@ pdf = ["dep:etchy-pdf", "etchy-pdf/pdf"]
 
 [dependencies]
 etchy-core = { path = "../etchy-core" }
+etchy-circuit = { path = "../etchy-circuit" }
 etchy-convert = { path = "../etchy-convert" }
 # Ctrl+C has to stop KiCad and remove its temporary folder. MIT OR Apache-2.0.
 ctrlc = { version = "3", features = ["termination"] }

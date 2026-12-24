@@ -290,9 +290,13 @@ What is not compared:
 
 KiCad can make a variable out of text that it has just filled in. So text with a variable in
 the name of another, such as `${${A}}`, or with a variable whose value has a `$`, `@`, `{` or
-`}` in it, is drawn as it is written: `$($(A))`. etchy warns, compares the values such text
-uses apart from the plots, and says beside the result if one changed. Text with KiCad's signs
-for brackets (`{dollar}`, `{brace}`) written twice over is refused.
+`}` in it, is drawn as it is written, with a number: `$($(A)) #1a2b3c4d`. The number stands for
+everything the text uses, looked up where the text is: in its own footprint, in the one it
+names, in the title block and the project. If a value changes, so does the number, and that is
+a change of the layer like any other, listed with the old and the new value. If a name leads
+nowhere, everything counts that it could stand for, and etchy says that it can't be sure. If
+the number is covered by something else on the layer, etchy stops with an error. Text with
+KiCad's signs for brackets (`{dollar}`, `{brace}`) written twice over is refused.
 
 A zone that was filled and has no copper on a layer, as where another zone covers it, is a
 warning. One that was never filled is an error. An item on a layer that is switched off is

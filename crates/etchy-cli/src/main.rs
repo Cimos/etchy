@@ -15,12 +15,14 @@ use etchy_core::{
     GerberFormat, LayerStatus, Waiver, WaiverReport,
 };
 use serde::Serialize;
+use terminal::say;
 
 mod board;
 mod circuit;
 mod log;
 #[cfg(feature = "pdf")]
 mod pdf;
+mod terminal;
 
 /// etchy's CI exit-code contract.
 #[repr(i32)]
@@ -281,7 +283,11 @@ impl Gate {
                 let w = load_waivers(path)
                     .with_context(|| format!("reading waivers from {}", path.display()))?;
                 // Never apply a waiver file without saying so.
-                eprintln!("etchy: using {} waiver(s) from {}", w.len(), path.display());
+                say(format!(
+                    "etchy: using {} waiver(s) from {}",
+                    w.len(),
+                    path.display()
+                ));
                 Some(w)
             }
             None => None,
@@ -608,7 +614,7 @@ fn main() -> ExitCode {
     let gate = match Gate::from_cli(&cli) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("etchy: error: {e:#}");
+            say(format!("etchy: error: {e:#}"));
             return Exit::Error.into();
         }
     };
@@ -625,7 +631,7 @@ fn main() -> ExitCode {
         Ok(RunOutcome::Circuit { any_changes }) => Exit::from_passed(!any_changes).into(),
         Err(e) => {
             // Print the full error chain to stderr; map any failure to exit 2.
-            eprintln!("etchy: error: {e:#}");
+            say(format!("etchy: error: {e:#}"));
             Exit::Error.into()
         }
     }
@@ -781,9 +787,9 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
             // Whole-repo scans flatten every Gerber/Excellon blob at the ref into
             // one board — fine for a single-board repo, garbage when the tree
             // holds several. Say so, loudly, rather than merging boards silently.
-            eprintln!(
+            say(
                 "etchy: note: no [SUBDIR] given — diffing every fab file in the whole tree \
-                 at each ref; pass a subdirectory to scope the comparison"
+                 at each ref; pass a subdirectory to scope the comparison",
             );
         }
         let old_ref = cli.old.to_string_lossy();
@@ -810,6 +816,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     let mut report = report_with_load_warnings(&diff, ow, nw, of, nf);
 
     if let Some(native) = &native {
+        native.check_texts(&report)?;
         native.add_warnings(&mut report.warnings);
     }
 
@@ -820,6 +827,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     if let Some(w) = &waived {
         report.warnings.extend(w.warnings());
     }
+    terminal::clean_all(&mut report.warnings);
 
     // Optional SVG export: one file per changed layer (headless render).
     if let Some(dir) = &cli.svg {
@@ -853,7 +861,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // "differences found" while the process exits 0 unqualified.
     let verdict = gate.verdict(&report, waived.as_ref());
     if verdict.configured {
-        eprintln!("{}", verdict.describe());
+        say(verdict.describe());
     }
 
     // `--json` is the deprecated alias for `--format json`.
@@ -875,9 +883,10 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         Format::Summary => {
             // Warnings go to stderr (as before); the table + result to stdout.
             if !report.warnings.is_empty() {
-                eprintln!("\nwarnings:");
+                eprintln!();
+                say("warnings:");
                 for w in &report.warnings {
-                    eprintln!("  - {w}");
+                    say(format!("  - {w}"));
                 }
             }
             let s = format_summary(&report, &verdict, waived.as_ref());
@@ -927,6 +936,7 @@ fn report_with_load_warnings(
             report.warnings.push(w);
         }
     }
+    terminal::clean_all(&mut report.warnings);
     report
 }
 
@@ -1126,7 +1136,7 @@ fn write_svgs(diff: &etchy_core::BoardDiff, dir: &Path) -> Result<usize> {
         // (e.g. two `other` layers) never clobber each other's file.
         let path = dir.join(format!("{i:02}-{}.svg", layer.name()));
         std::fs::write(&path, svg).with_context(|| format!("writing {}", path.display()))?;
-        eprintln!("etchy: wrote {}", path.display());
+        say(format!("etchy: wrote {}", path.display()));
         written += 1;
     }
     Ok(written)

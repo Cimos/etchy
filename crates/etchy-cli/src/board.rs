@@ -5,9 +5,9 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use etchy_convert::{
     all_stale_fills, board_folders, compare_designs, how_read, load_board, match_drills,
-    BoardOptions, ConvertError, NativeBoard, STALE_RESULT, TEXT_RESULT,
+    text_is_drawn, BoardOptions, ConvertError, NativeBoard, TextChange, STALE_RESULT,
 };
-use etchy_core::{Board, GerberFormat};
+use etchy_core::{Board, DiffReport, GerberFormat, LayerStatus};
 use serde::Serialize;
 
 use crate::circuit::start_kicad;
@@ -29,13 +29,38 @@ pub(crate) struct Native {
     /// under it, whatever the result says. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stale_fills: Vec<String>,
-    /// Text that is drawn as it is written, and stands for something else than before.
-    /// Omitted when empty.
+    /// Text that is drawn as it is written, and stands for something else than before. Its
+    /// layer has changed by that. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    text_changes: Vec<String>,
+    text_changes: Vec<TextOf>,
     /// For the report's list of warnings.
     #[serde(skip)]
     warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct TextOf {
+    layer: String,
+    text: String,
+    owner: String,
+    old: String,
+    new: String,
+    #[serde(skip)]
+    change: TextChange,
+}
+
+impl From<TextChange> for TextOf {
+    fn from(change: TextChange) -> Self {
+        let own = change.clone();
+        Self {
+            layer: own.layer,
+            text: own.text,
+            owner: own.owner,
+            old: own.old,
+            new: own.new,
+            change,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -54,32 +79,45 @@ impl Native {
     pub(crate) fn add_to_html(&self, html: &str) -> String {
         let line = self.line();
         let line = line.replace('&', "&amp;").replace('<', "&lt;");
-        let stale = self
-            .beside()
-            .map(|said| format!("<div class=\"warn\"><b>[!] {said}</b></div>\n"));
-        let stale: String = stale.collect();
+        let stale = match self.stale_fills.is_empty() {
+            true => String::new(),
+            false => format!("<div class=\"warn\"><b>[!] {STALE_RESULT}</b></div>\n"),
+        };
         let line = format!("</header>\n{stale}<p>{line}</p>\n");
         let html = html.replacen("</header>\n", &line, 1);
         self.not_clean(html)
     }
 
-    /// What has to be said beside the result, as a change can be missing in the plots.
-    fn beside(&self) -> impl Iterator<Item = &'static str> {
-        let fills = (!self.stale_fills.is_empty()).then_some(STALE_RESULT);
-        let text = (!self.text_changes.is_empty()).then_some(TEXT_RESULT);
-        text.into_iter().chain(fills)
+    /// A text whose value changed has to be in the plots. If something covers it, there is
+    /// no telling what else is hidden, so that is no result at all.
+    pub(crate) fn check_texts(&self, report: &DiffReport) -> Result<()> {
+        let changed = report
+            .layers
+            .iter()
+            .filter(|l| l.status != LayerStatus::Unchanged);
+        let files = changed.flat_map(|l| [&l.label_old, &l.label_new]).flatten();
+        let files: Vec<&str> = files.map(String::as_str).collect();
+        for text in &self.text_changes {
+            if !text_is_drawn(&text.change, files.iter().copied()) {
+                anyhow::bail!(
+                    "{}, but that does not show in the plot of the layer",
+                    text.change
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Puts what can hide a change before all other warnings.
     pub(crate) fn add_warnings(&self, warnings: &mut Vec<String>) {
-        let own = self.text_changes.iter().chain(&self.stale_fills);
-        let own = own.chain(&self.warnings);
-        warnings.splice(0..0, own.cloned());
+        let own = self.stale_fills.iter().chain(&self.warnings).cloned();
+        let texts = self.text_changes.iter().map(|t| t.change.to_string());
+        warnings.splice(0..0, texts.chain(own).collect::<Vec<_>>());
     }
 
     /// "No differences" is only half of the truth if there is something beside it.
     fn not_clean(&self, text: String) -> String {
-        if self.beside().next().is_none() {
+        if self.stale_fills.is_empty() {
             return text;
         }
         text.replace(
@@ -98,21 +136,24 @@ impl Native {
 
     /// The text of the summary, with what belongs beside its last line.
     pub(crate) fn add_to_summary(&self, summary: String) -> String {
-        let stale: String = self.beside().map(|said| format!("\nBUT {said}")).collect();
+        let stale = match self.stale_fills.is_empty() {
+            true => String::new(),
+            false => format!("\nBUT {STALE_RESULT}"),
+        };
         format!("{}{stale}\n{}", self.not_clean(summary), self.line())
     }
 
     /// The same for Markdown, where the result is at the top.
     pub(crate) fn add_to_markdown(&self, text: String) -> String {
         let mut text = self.not_clean(text);
-        for said in self.beside() {
+        if !self.stale_fills.is_empty() {
             // Under the result if that is all there is, or under the heading.
             let result = "**No differences in the plots.**\n";
             let at = text.find(result).map(|at| at + result.len());
             let at = at
                 .or_else(|| text.find("\n\n").map(|at| at + 1))
                 .unwrap_or(0);
-            let mut line = said.to_string();
+            let mut line = STALE_RESULT.to_string();
             line.replace_range(..1, "T");
             text.insert_str(at, &format!("\n⚠️ **{line}.**\n"));
         }
@@ -163,7 +204,7 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
             left_out: std::mem::take(&mut new.left_out),
         },
         stale_fills: all_stale_fills(&old.stale_fills, &new.stale_fills, &notes.stale_fills),
-        text_changes: notes.text_changes,
+        text_changes: notes.text_changes.into_iter().map(TextOf::from).collect(),
         warnings: notes.warnings,
     };
     let read = |side: NativeBoard| -> Result<Loaded> {

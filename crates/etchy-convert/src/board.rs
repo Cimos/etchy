@@ -60,7 +60,7 @@ pub struct NativeBoard {
 pub struct DesignFacts {
     fills: Fills,
     plot_settings: BTreeMap<String, String>,
-    named: NamedText,
+    named: Vec<NamedText>,
 }
 
 /// What two boards say about each other that is in no plot.
@@ -68,8 +68,8 @@ pub struct DesignFacts {
 pub struct DesignNotes {
     /// Like [`NativeBoard::stale_fills`].
     pub stale_fills: Vec<String>,
-    /// What changed in texts that the plots show by name and not by value.
-    pub text_changes: Vec<String>,
+    /// What changed in texts that are drawn as they are written.
+    pub text_changes: Vec<TextChange>,
     pub warnings: Vec<String>,
 }
 
@@ -99,51 +99,91 @@ pub const STALE_RESULT: &str =
     "the copper fill may be out of date, so changes can be missing here: refill all zones in \
      KiCad (B), save and compare again";
 
-/// What to say beside a result when there are changes in text that is not in the plots.
-pub const TEXT_RESULT: &str =
-    "text changed that is drawn as it is written, so it is not in the plots: see the warnings";
-
-/// Whether a warning is one of [`DesignNotes::text_changes`].
-pub fn is_about_text_change(warning: &str) -> bool {
-    warning.starts_with(TEXT_CHANGED)
+/// A text that is drawn as it is written, and stands for something else than before. It
+/// has a number in the plots that is different then, so it is a change of its layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextChange {
+    /// By KiCad's name.
+    pub layer: String,
+    /// As it is written, such as `${${A}}`.
+    pub text: String,
+    /// The reference of its footprint, or nothing.
+    pub owner: String,
+    pub old: String,
+    pub new: String,
 }
 
-const TEXT_CHANGED: &str = "text that is drawn as it is written changed";
-
-fn text_changes(old: &NamedText, new: &NamedText) -> Vec<String> {
-    if old == new {
-        return Vec::new();
-    }
-    let start = |text: &str| -> String { text.chars().take(40).collect() };
-    let names: BTreeSet<&String> = old.values.keys().chain(new.values.keys()).collect();
-    let of = |side: &NamedText, other: &NamedText, name: &String| {
-        let Some(values) = side.values.get(name) else {
-            return "not used".to_string();
+impl std::fmt::Display for TextChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let start = |text: &str| -> String { text.chars().take(60).collect() };
+        let of = match self.owner.is_empty() {
+            true => String::new(),
+            false => format!(" of {}", start(&self.owner)),
         };
-        let not_there = |v: &&String| other.values.get(name).is_none_or(|o| !o.contains(*v));
-        match values.iter().find(not_there) {
-            Some(value) => format!("\"{}\"", start(value)),
-            None => "the same without it".into(),
+        write!(
+            f,
+            "changed on {}: the text \"{}\"{of}",
+            self.layer,
+            start(&self.text)
+        )?;
+        match self.old == self.new {
+            true => write!(f, ", in something that it uses or could use"),
+            false => write!(
+                f,
+                ", old \"{}\", new \"{}\"",
+                start(&self.old),
+                start(&self.new)
+            ),
         }
-    };
-    let changed = names
-        .into_iter()
-        .filter(|name| old.values.get(*name) != new.values.get(*name));
-    let changed = changed.map(|name| {
-        let name_shown = start(name);
-        format!(
-            "{name_shown}: old {}, new {}",
-            of(old, new, name),
-            of(new, old, name)
-        )
-    });
-    let mut changed: Vec<String> = changed.take(5).collect();
-    if old.texts != new.texts {
-        let one = old.texts.symmetric_difference(&new.texts).next();
-        let one = one.map(|text| start(text)).unwrap_or_default();
-        changed.push(format!("the text \"{one}\" is only in one of them"));
     }
-    vec![format!("{TEXT_CHANGED}: {}", changed.join("; "))]
+}
+
+/// Whether a change of a text is in the plots, where something could cover it. `changed`
+/// has the names of the files whose layers differ.
+pub fn text_is_drawn<'a>(change: &TextChange, changed: impl IntoIterator<Item = &'a str>) -> bool {
+    let (stems, _) = plot_of(&change.layer, 0);
+    changed.into_iter().any(|file| {
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        stems.iter().any(|s| stem.strip_prefix("board-") == Some(s))
+    })
+}
+
+/// Compares each text with the one at its place, or else with one that was moved.
+fn text_changes(old: &[NamedText], new: &[NamedText]) -> Vec<TextChange> {
+    let mut left: Vec<&NamedText> = new.iter().collect();
+    let mut before: Vec<&NamedText> = old.iter().collect();
+    let mut changes = Vec::new();
+    for with_place in [true, false] {
+        let key = |n: &NamedText| -> (String, String, String, String) {
+            let at = if with_place {
+                n.at.clone()
+            } else {
+                String::new()
+            };
+            (n.layer.clone(), n.text.clone(), n.owner.clone(), at)
+        };
+        let mut by_key: BTreeMap<_, Vec<&NamedText>> = BTreeMap::new();
+        for text in before.drain(..).rev() {
+            by_key.entry(key(text)).or_default().push(text);
+        }
+        left.retain(|text| {
+            let Some(was) = by_key.get_mut(&key(text)).and_then(Vec::pop) else {
+                return true;
+            };
+            if was.meaning.mark != text.meaning.mark {
+                changes.push(TextChange {
+                    layer: text.layer.clone(),
+                    text: text.text.clone(),
+                    owner: text.owner.clone(),
+                    old: was.meaning.text.clone(),
+                    new: text.meaning.text.clone(),
+                });
+            }
+            false
+        });
+        before = by_key.into_values().flatten().collect();
+    }
+    changes
 }
 
 /// Compares what is not in the plots: zones that changed while their copper did not, and
@@ -326,7 +366,7 @@ pub fn load_board(
     let facts = Layers::read(&root).map(|layers| DesignFacts {
         fills: Fills::read(&root, &layers, project.as_ref(), rules.as_deref(), cancel),
         plot_settings: plan.plot_settings.clone(),
-        named: NamedText::default(),
+        named: Vec::new(),
     });
     let mut facts = facts.map_err(|e| about(path, e))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();

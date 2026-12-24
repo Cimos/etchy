@@ -329,44 +329,89 @@ fn a_stale_fill_is_said_beside_the_result() {
     );
 }
 
-/// Text that is drawn as it is written looks the same whatever it stands for.
+/// Text that is drawn as it is written has a number for its values in the plot, so a
+/// change of them is a change of its layer.
 #[test]
-fn a_change_behind_text_drawn_as_written_is_said() {
+fn a_change_behind_text_drawn_as_written_is_one_of_its_layer() {
     let _one = one_at_a_time();
     let b = Bench::new();
-    let text = r#"(gr_text "${${A}}" (at 5 5) (layer "F.Cu")) (segment"#;
-    let board = b.read(PAIR[0]).replacen("(segment", text, 1);
-    b.write(PAIR[0], &board);
-    b.write("moved/main.kicad_pcb", &board);
-    let project = |a: &str| format!(r#"{{ "text_variables": {{ "A": "{a}" }} }}"#);
-    let beside_old = PAIR[0].replace(".kicad_pcb", ".kicad_pro");
-    b.write(&beside_old, &project("REV1"));
-    b.write("moved/main.kicad_pro", &project("REV2"));
-    let args = |more: &[&'static str]| [&[PAIR[0], "moved/main.kicad_pcb"][..], more].concat();
-
-    let ran = b.etchy(&args(&["--html", "text.html"]));
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let beside =
-        "result: no differences in the plots\nBUT text changed that is drawn as it is written";
-    assert!(ran.stdout.contains(beside), "{ran:?}");
-    let first =
-        "warnings:\n  - text that is drawn as it is written changed: A: old \"REV1\", new \"REV2\"";
-    assert!(ran.stderr.contains(first), "{ran:?}");
-    let html = b.read("text.html");
-    assert!(html.contains("[!] text changed that is drawn"), "{html}");
-    assert!(!html.contains("are identical"), "{html}");
-    let ran = b.etchy(&args(&["--format", "md"]));
+    let with = |layer: &str| {
+        let text = format!(r#"(gr_text "${{${{A}}}}" (at 5 5) (layer "{layer}")) (segment"#);
+        for (side, value) in [("old", "REV1"), ("new", "REV2")] {
+            let board = format!("{side}/main.kicad_pcb");
+            let plain = b.read(&board);
+            let plain = plain.replacen("(end 25 10)", "(end 20 10)", 1);
+            let from = plain.find("(segment").unwrap();
+            let start = plain.find("(gr_text \"${").unwrap_or(from);
+            let new = format!(
+                "{}{text}{}",
+                &plain[..start],
+                &plain[from + "(segment".len()..]
+            );
+            b.write(&board, &new);
+            let project = format!(r#"{{ "text_variables": {{ "A": "{value}" }} }}"#);
+            b.write(&format!("{side}/main.kicad_pro"), &project);
+        }
+    };
+    with("F.Cu");
+    let line = "changed on F.Cu: the text \"${${A}}\", old \"${REV1}\", new \"${REV2}\"";
+    let ran = b.pair(&["--html", "text.html"]);
+    assert_eq!(ran.code, 1, "{ran:?}");
     assert!(
-        ran.stdout.contains("**Text changed that is drawn"),
+        ran.stderr.contains(&format!("warnings:\n  - {line}")),
         "{ran:?}"
     );
-    let ran = b.etchy(&args(&["--format", "json"]));
+    assert!(ran.stdout.contains("result: differences found"), "{ran:?}");
+    assert!(b.read("text.html").contains("changed on F.Cu"));
+    assert!(b
+        .pair(&["--format", "md"])
+        .stdout
+        .contains("changed on F.Cu"));
+    assert_eq!(b.pair(&["--gate-layers", "copper"]).code, 1);
+    assert_eq!(b.pair(&["--gate-layers", "silk"]).code, 0);
+    let ran = b.pair(&["--format", "json", "--gate-layers", "copper"]);
     let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
-    let said = json["native"]["text_changes"][0].as_str().unwrap();
-    assert_eq!(json["warnings"][0], said);
+    let change = &json["native"]["text_changes"][0];
+    assert_eq!(change["layer"], "F.Cu");
+    assert_eq!(
+        (&change["old"], &change["new"]),
+        (&"${REV1}".into(), &"${REV2}".into())
+    );
+    assert_eq!(json["gate"]["passed"], false, "{json}");
 
-    let same = b.etchy(&[PAIR[0], PAIR[0]]);
-    assert!(same.stdout.contains("result: no differences\n"), "{same:?}");
+    // The plots of B.Cu are the same. Something could be over the text, but whatever it
+    // is, there is no result.
+    with("B.Cu");
+    for more in [&[][..], &["--gate-layers", "silk"]] {
+        let ran = b.pair(more);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        assert!(ran.stderr.contains("does not show in the plot"), "{ran:?}");
+    }
+    assert_eq!(b.etchy(&[PAIR[0], PAIR[0]]).code, 0);
+}
+
+/// Names from a design can't write what they want on the terminal.
+#[test]
+fn characters_that_steer_the_terminal_are_spelled_out() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let bad = "a\u{1b}[2K\u{202e}b\u{200b}";
+    let text = format!("(gr_text \"{bad}${{${{A}}}}\" (at 5 5) (layer \"F.Cu\")) (segment");
+    let board = b.read(PAIR[0]).replacen("(segment", &text, 1);
+    b.write(PAIR[0], &board);
+    for format in ["summary", "md"] {
+        let ran = b.pair(&["--format", format]);
+        let all = ran.stdout.clone() + &ran.stderr;
+        assert!(all.contains("\\u{202e}"), "{ran:?}");
+        assert!(!all.contains(['\u{1b}', '\u{202e}', '\u{200b}']), "{ran:?}");
+    }
+    // An error too.
+    let ran = b.etchy(&["no\u{1b}[31m.kicad_pcb", PAIR[0]]);
+    assert_eq!(ran.code, 2);
+    assert!(
+        !ran.stderr.contains('\u{1b}') && ran.stderr.contains("\\u{1b}"),
+        "{ran:?}"
+    );
 }
 
 #[test]

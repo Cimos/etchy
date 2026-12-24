@@ -894,8 +894,6 @@ fn text_variables_are_compared_as_plotted() {
         ("${FILEPATH}", "FILEPATH"),
         ("${CURRENT_DATE}", "CURRENT_DATE"),
         ("${NOT_THERE}", "${NOT_THERE}"),
-        // Its value has another variable in it.
-        ("${DEEP}", "$(DEEP)"),
         // The same with KiCad's signs for the brackets.
         ("{dollar}{brace}FILEPATH}", "FILEPATH"),
         ("{dollar}{brace}FILENAME}", "board-v1.kicad_pcb"),
@@ -950,8 +948,6 @@ fn text_variables_are_compared_as_plotted() {
             board.load(&tool)
         };
         let board = with(a);
-        let drawn = text.replace('{', "(").replace('}', ")");
-        assert_eq!(silk(&board), plain(&drawn), "{text}");
         assert!(
             board
                 .warnings
@@ -961,11 +957,13 @@ fn text_variables_are_compared_as_plotted() {
         );
         let none = Cancel::default();
         let same = compare_designs(&board.design, &with(a).design, &none);
-        assert_eq!(same.text_changes, [""; 0], "{text}");
+        assert_eq!(same.text_changes, [], "{text}");
+        assert_eq!(silk(&board), silk(&with(a)), "{text}");
         if text.contains("${A}") {
             let other = with("other${");
             let said = compare_designs(&board.design, &other.design, &none).text_changes;
-            assert!(said[0].contains("new \"other${\""), "{text}: {said:?}");
+            assert_eq!(said[0].layer, "F.SilkS", "{text}");
+            assert_eq!(changed(&compare(&board, &other)), ["top-silk"], "{text}");
         }
     }
     // Without an end the rest is the name.
@@ -987,6 +985,162 @@ fn text_variables_are_compared_as_plotted() {
     );
     let diff = compare(&old.load(&tool), &new.load(&tool));
     assert_eq!(changed(&diff), ["top-silk"]);
+}
+
+/// Each case changes one value on a board with two footprints. If KiCad itself plots
+/// something else then, etchy has to list a change, whatever it makes of the text.
+#[test]
+fn a_text_that_kicad_plots_otherwise_is_never_missed() {
+    let Some(tool) = kicad() else { return };
+    // Each text has a strip of its own on the board. `true` is for those of U1, the others
+    // belong to no footprint. `${BR}` is a bracket, so that etchy does not leave the text to
+    // KiCad.
+    let id = "00000000-0000-4000-8000-000000000001";
+    let by_id = format!("${{{id}:X}}${{BR}}");
+    let cases = [
+        ("${X}${BR}", true),
+        ("${Y}${BR}", true),
+        ("${NET_NAME(1)}${BR}", true),
+        ("${SHORT_NET_NAME(1)}${BR}", true),
+        ("${PIN_NAME(1)}${BR}", true),
+        ("${NET_${N}(1)}", true),
+        ("${FOOTPRINT_${N}}", true),
+        ("${SHEETNAME}${BR}", true),
+        ("${NOBODY}${BR}", true),
+        ("${TITLE}${BR}", true),
+        ("${A}${BR}", true),
+        ("${U1:X}${U2:X}${BR}", false),
+        ("${U1:Y} ${U2:Y}${BR}", false),
+        (&by_id[..], false),
+        ("${U1:NET_NAME(1)}${BR}", false),
+        ("${U2:PIN_NAME(1)}${BR}", false),
+        ("${U1:FOOTPRINT_NAME}${BR}", false),
+        ("${TITLE} ${A}${BR}", false),
+        ("@{'${A}' + '}'}", false),
+        // These KiCad fills in.
+        (
+            "${X} ${NET_NAME(1)} ${PIN_NAME(1)} ${FOOTPRINT_NAME} ${A} ${TITLE}",
+            true,
+        ),
+        ("${U1:X} ${U2:X} ${U1:NET_NAME(1)} ${A} ${TITLE}", false),
+    ];
+    let font = "(effects (font (size 1 1) (thickness 0.1)))";
+    let strip = |n: usize| 20 + 5 * n;
+    let texts = |of_footprint: bool| -> String {
+        let all = cases.iter().enumerate();
+        let own = all.filter(|(_, (_, own))| *own == of_footprint);
+        let one = |(n, (text, _)): (usize, &(&str, bool))| match of_footprint {
+            true => format!(
+                "(fp_text user \"{text}\" (at 50 {}) (layer \"F.SilkS\") {font}) ",
+                strip(n) - 10
+            ),
+            false => format!(
+                "(gr_text \"{text}\" (at 60 {}) (layer \"F.SilkS\") {font}) ",
+                strip(n)
+            ),
+        };
+        own.map(one).collect()
+    };
+    let board = |values: [&str; 8]| -> tempfile::TempDir {
+        let [x1, x2, net, pin, sheet, name, a, title] = values;
+        let part = |n: u32, x: &str, more: &str| {
+            format!(
+                r#"(footprint "lib:{name}" (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000000{n}") (at {n}0 10)
+                (property "Reference" "U{n}" (at 0 0) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.1))))
+                (property "Value" "V{n}" (at 0 2) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.1))))
+                (property "X" "{x}" (at 0 3) (layer "F.Fab") (hide yes) (effects (font (size 1 1) (thickness 0.1))))
+                (property "Y" "${{X}}" (at 0 4) (layer "F.Fab") (hide yes) (effects (font (size 1 1) (thickness 0.1))))
+                (sheetname "{sheet}") {more}
+                (pad "1" smd rect (at 0 -3) (size 1 1) (layers "F.Cu") (net 1 "{net}") (pinfunction "{pin}")
+                (uuid "00000000-0000-4000-8000-0000000000b{n}")))"#
+            )
+        };
+        let (one, two) = (part(1, x1, &texts(true)), part(2, x2, ""));
+        let on_board = texts(false);
+        let all = format!(
+            r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+            (general (thickness 1.6)) (paper "A4") (title_block (title "{title}"))
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (25 "Edge.Cuts" user) (35 "F.Fab" user))
+            (setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "{net}")
+            (gr_rect (start 0 0) (end 140 140) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+            {one} {two} {on_board})"#
+        );
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("b.kicad_pcb"), all).unwrap();
+        let project =
+            format!(r#"{{ "text_variables": {{ "A": "{a}", "N": "NAME", "BR": "}}" }} }}"#);
+        fs::write(folder.path().join("b.kicad_pro"), project).unwrap();
+        folder
+    };
+    let first = ["p", "q", "NET1", "PIN1", "/s1", "name1", "one", "t1"];
+    let changes = [
+        ["r", "q", "NET1", "PIN1", "/s1", "name1", "one", "t1"],
+        // The two values change places.
+        ["q", "p", "NET1", "PIN1", "/s1", "name1", "one", "t1"],
+        ["p", "q", "NET2", "PIN1", "/s1", "name1", "one", "t1"],
+        ["p", "q", "NET1", "PIN2", "/s1", "name1", "one", "t1"],
+        ["p", "q", "NET1", "PIN1", "/s2", "name1", "one", "t1"],
+        ["p", "q", "NET1", "PIN1", "/s1", "name2", "one", "t1"],
+        ["p", "q", "NET1", "PIN1", "/s1", "name1", "two", "t1"],
+        ["p", "q", "NET1", "PIN1", "/s1", "name1", "one", "t2"],
+        ["${A}", "q", "NET1", "PIN1", "/s1", "name1", "one", "t1"],
+        ["p$", "q", "NET1", "PIN1", "/s1", "name1", "one", "t1"],
+    ];
+    // What KiCad makes of the board itself.
+    let theirs = |folder: &Path| {
+        let out = tempfile::tempdir().unwrap();
+        let args = ["gerbers", "--layers", "F.SilkS"];
+        assert!(raw(&tool, &folder.join("b.kicad_pcb"), out.path(), &args));
+        let files = contents(out.path());
+        let silk = files
+            .iter()
+            .find(|(n, _)| n.to_string_lossy().contains("Silk"));
+        drawing(silk.unwrap().1)
+    };
+    // The points of a plot that are in the strip of a text.
+    let in_strip = |plot: &[String], n: usize| -> Vec<String> {
+        let middle = strip(n) as f64 * -1e6;
+        let is_in = |line: &&String| {
+            let y = line.strip_prefix('X').and_then(|l| l.split_once('Y'));
+            let y = y.map(|(_, y)| y.split('D').next().unwrap().parse::<f64>().unwrap());
+            y.is_some_and(|y| (y - middle).abs() < 2.5e6)
+        };
+        plot.iter().filter(is_in).cloned().collect()
+    };
+    let read = |values: [&str; 8]| {
+        let folder = board(values);
+        let ours = load(&folder.path().join("b.kicad_pcb"), &tool).unwrap();
+        let (_, silk) = ours.files.iter().find(|(n, _)| n.contains("Silk")).unwrap();
+        let silk = drawing(silk);
+        (ours, silk, theirs(folder.path()))
+    };
+    let (before, our_before, their_before) = read(first);
+    let (mut seen, mut more) = (0, Vec::new());
+    for change in changes {
+        let (now, ours, theirs) = read(change);
+        for (n, (text, _)) in cases.iter().enumerate() {
+            assert!(!in_strip(&ours, n).is_empty(), "{text}");
+            let differs = in_strip(&their_before, n) != in_strip(&theirs, n);
+            let listed = in_strip(&our_before, n) != in_strip(&ours, n);
+            assert!(listed || !differs, "{text}: {change:?}");
+            seen += usize::from(differs);
+            if listed && !differs {
+                more.push(*text);
+            }
+        }
+        // And those are differences for the comparison too.
+        let layers = changed(&compare(&before, &now));
+        assert!(
+            layers.iter().any(|l| l == "top-silk"),
+            "{change:?}: {layers:?}"
+        );
+    }
+    eprintln!(
+        "KiCad plots {seen} changes; {} listed that it does not: {more:?}",
+        more.len()
+    );
+    // KiCad 9 fills in fewer of them.
+    assert!(seen > 20, "{seen}");
 }
 
 /// From KiCad 10 design rules can set the size of openings in the mask.
