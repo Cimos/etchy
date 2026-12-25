@@ -153,7 +153,31 @@ jobs:
           if ($p.HasExited) { throw "the viewer closed with exit code $($p.ExitCode)" }
           if ($p.MainWindowHandle -eq 0) { throw 'the viewer has no window' }
           "window: $($p.MainWindowTitle)"
+          # An open window can still be blank.
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          $g = [System.Drawing.Graphics]::FromImage($shot)
+          $g.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $shot.Save("$PWD/viewer.png")
           $p.Kill()
+          $colours = @{}
+          for ($x = $screen.Width / 2 - 200; $x -lt $screen.Width / 2 + 200; $x += 2) {
+            for ($y = $screen.Height / 2 - 150; $y -lt $screen.Height / 2 + 150; $y += 2) {
+              $colours[$shot.GetPixel($x, $y).ToArgb()] = 1
+            }
+          }
+          "colours in the middle of the screen: $($colours.Count)"
+          if ($colours.Count -lt 20) { throw 'the viewer looks blank' }
+
+      - name: Keep the picture of the viewer
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: viewer-without-graphics-driver
+          path: viewer.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Schematics and boards compared with real KiCad 9 and 10, in KiCad's own images pinned by
   # digest. Only a few small crates are built, so there is no cache. Most of the
