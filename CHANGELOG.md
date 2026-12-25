@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+
 ### Fixed
 - The desktop viewer opens on Windows without a graphics driver, as in a virtual machine
   or some remote sessions. It draws with Direct3D there. Before, starting it did nothing
@@ -545,7 +547,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Cimos/etchy/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Cimos/etchy/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Cimos/etchy/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Cimos/etchy/compare/v0.3.0...v0.3.1
