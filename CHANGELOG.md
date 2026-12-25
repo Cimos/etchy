@@ -13,6 +13,11 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 - The viewer started with two designs opens in the middle of the screen. On a small one
   part of it could be off the edge.
 
+### Changed
+- Newer versions of the geometry libraries, one of which had a security advisory for a part
+  etchy never used. Results are the same: on test boards areas differ by less than
+  0.00001 mm².
+
 ## [0.5.1] - 2026-12-25
 
 ### Fixed
