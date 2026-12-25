@@ -139,7 +139,8 @@ mod native {
                 viewport: viewport.clone(),
                 renderer,
                 multisampling,
-                centered: picker,
+                // Windows would place it lower with every start, and off a small screen.
+                centered: true,
                 // eframe would reopen the picker at the viewer's last size, and the
                 // viewer at the picker's. The viewer's size is in our own settings.
                 persist_window: false,
