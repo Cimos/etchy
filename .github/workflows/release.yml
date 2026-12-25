@@ -220,6 +220,35 @@ jobs:
             exit 1
           fi
 
+      # What a user does: install, open two boards, run the command line, uninstall.
+      - name: Install the .msi and open two boards
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path 'target/packager/*.msi').Path
+          function Run-Msi($what) {
+            $p = Start-Process msiexec -ArgumentList $what, "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "msiexec $what ended with $($p.ExitCode)" }
+          }
+          Run-Msi '/i'
+          $dir = "$env:ProgramFiles\etchy"
+          $version = & "$dir\etchy.exe" --version
+          $version
+          $wanted = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($version -ne "etchy $wanted") { throw "expected etchy $wanted" }
+          $demo = 'crates/etchy-gui/assets/demo'
+          scripts/check-viewer-opens.ps1 -Exe "$dir\etchy-gui.exe" -Open "$demo/old", "$demo/new"
+          Run-Msi '/x'
+          if (Test-Path "$dir\etchy-gui.exe") { throw 'the viewer is still there after uninstalling' }
+
+      - name: Keep the picture of the viewer
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: viewer-picture
+          path: viewer.png
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Package
         shell: bash
         env:
@@ -304,7 +333,10 @@ jobs:
           merge-multiple: true
 
       - name: Checksums
-        run: (cd dist && sha256sum * > SHA256SUMS)
+        run: |
+          # Only for us to look at, not a release file.
+          rm -f dist/viewer.png
+          (cd dist && sha256sum * > SHA256SUMS)
 
       # Sigstore-signed SLSA provenance tying every asset (SHA256SUMS too) to
       # this workflow run, tag and commit. Verify with `gh attestation verify`.

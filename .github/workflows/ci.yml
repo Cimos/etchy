@@ -144,31 +144,7 @@ jobs:
       - name: Viewer opens without a graphics driver
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $p = Start-Process target/debug/etchy-gui.exe -PassThru -RedirectStandardError viewer.txt
-          $null = $p.Handle
-          Start-Sleep 25
-          $p.Refresh()
-          Get-Content viewer.txt
-          if ($p.HasExited) { throw "the viewer closed with exit code $($p.ExitCode)" }
-          if ($p.MainWindowHandle -eq 0) { throw 'the viewer has no window' }
-          "window: $($p.MainWindowTitle)"
-          # An open window can still be blank.
-          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $shot = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-          $g = [System.Drawing.Graphics]::FromImage($shot)
-          $g.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-          $shot.Save("$PWD/viewer.png")
-          $p.Kill()
-          $colours = @{}
-          for ($x = $screen.Width / 2 - 200; $x -lt $screen.Width / 2 + 200; $x += 2) {
-            for ($y = $screen.Height / 2 - 150; $y -lt $screen.Height / 2 + 150; $y += 2) {
-              $colours[$shot.GetPixel($x, $y).ToArgb()] = 1
-            }
-          }
-          "colours in the middle of the screen: $($colours.Count)"
-          if ($colours.Count -lt 20) { throw 'the viewer looks blank' }
+        run: scripts/check-viewer-opens.ps1 -Exe target/debug/etchy-gui.exe
 
       - name: Keep the picture of the viewer
         if: always() && runner.os == 'Windows'
