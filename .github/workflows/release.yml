@@ -333,7 +333,10 @@ jobs:
           merge-multiple: true
 
       - name: Checksums
-        run: (cd dist && sha256sum * > SHA256SUMS)
+        run: |
+          # Only for us to look at, not a release file.
+          rm -f dist/viewer.png
+          (cd dist && sha256sum * > SHA256SUMS)
 
       # Sigstore-signed SLSA provenance tying every asset (SHA256SUMS too) to
       # this workflow run, tag and commit. Verify with `gh attestation verify`.
