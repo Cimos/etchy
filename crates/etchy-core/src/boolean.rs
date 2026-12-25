@@ -54,7 +54,7 @@ pub(crate) fn difference_grouped(subj: &[Contour], clip: &[Contour]) -> PolygonS
 pub(crate) fn overlaps(a: &[Contour], b: &[Contour]) -> bool {
     let a = to_int(a);
     let b = to_int(b);
-    !Overlay::<i64>::with_contours(&a, &b)
+    !Overlay::<i64>::from_subj_and_clip(&a, &b)
         .overlay(OverlayRule::Intersect, FillRule::NonZero)
         .is_empty()
 }
@@ -104,7 +104,7 @@ pub(crate) fn union_grouped(a: &[Contour], b: &[Contour]) -> PolygonSet {
 fn overlay(subj: &[Contour], clip: &[Contour], rule: OverlayRule) -> PolygonSet {
     let s = to_int(subj);
     let c = to_int(clip);
-    from_int(Overlay::<i64>::with_contours(&s, &c).overlay(rule, FillRule::NonZero))
+    from_int(Overlay::<i64>::from_subj_and_clip(&s, &c).overlay(rule, FillRule::NonZero))
 }
 
 /// Contours per overlay pass in [`by_groups`]. Small enough that a pass stays
@@ -241,8 +241,7 @@ pub(crate) fn flatten(ps: &PolygonSet) -> Vec<Contour> {
 /// the correct semantics for a Gerber `G36/G37` region.
 pub(crate) fn fill_even_odd(contours: &[Contour]) -> Vec<Contour> {
     let s = to_int(contours);
-    let out =
-        Overlay::<i64>::with_contours(&s, &[]).overlay(OverlayRule::Subject, FillRule::EvenOdd);
+    let out = Overlay::<i64>::from_subj(&s).overlay(OverlayRule::Subject, FillRule::EvenOdd);
     flatten(&from_int(out))
 }
 

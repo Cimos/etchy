@@ -26,8 +26,8 @@ authors = ["Cimos"]
 # Real deps land per-crate as each module is built in Milestone 1+.
 [workspace.dependencies]
 # engine
-i_overlay = "7"
-i_triangle = "0.45.0"
+i_overlay = "9"
+i_triangle = "0.53.0"
 gerber_parser = "0.5"
 gerber-types = "0.7"
 thiserror = "2"
