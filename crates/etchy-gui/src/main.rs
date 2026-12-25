@@ -43,8 +43,10 @@ use pdfview::PdfView;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
+    use std::cell::Cell;
     use std::path::PathBuf;
     use std::process::ExitCode;
+    use std::rc::Rc;
 
     /// WSLg's GPU OpenGL path (ZINK/Vulkan-on-GL) commonly fails to initialize, and
     /// its Wayland socket can drop ("Broken pipe"). Software rendering (llvmpipe) over
@@ -130,29 +132,92 @@ mod native {
                 "etchy-gui: MSAA off for software rendering (WSL) — set ETCHY_MSAA=4 to force it on"
             );
         }
-        let native_options = eframe::NativeOptions {
-            viewport,
-            multisampling,
-            centered: picker,
-            // eframe would reopen the picker at the viewer's last size, and the
-            // viewer at the picker's. The viewer's size is in our own settings.
-            persist_window: false,
-            ..Default::default()
+        let open = |(renderer, multisampling)| {
+            let native_options = eframe::NativeOptions {
+                #[cfg(windows)]
+                wgpu_options: direct3d(),
+                viewport: viewport.clone(),
+                renderer,
+                multisampling,
+                centered: picker,
+                // eframe would reopen the picker at the viewer's last size, and the
+                // viewer at the picker's. The viewer's size is in our own settings.
+                persist_window: false,
+                ..Default::default()
+            };
+            let started = Rc::new(Cell::new(false));
+            let (start, has_started) = (start.clone(), started.clone());
+            let result = eframe::run_native(
+                "etchy",
+                native_options,
+                Box::new(move |cc| {
+                    has_started.set(true);
+                    Ok(Box::new(build_app(cc, start)))
+                }),
+            );
+            (result, started.get())
         };
-        match eframe::run_native(
-            "etchy",
-            native_options,
-            Box::new(move |cc| Ok(Box::new(build_app(cc, start)))),
-        ) {
-            Ok(()) => ExitCode::from(0),
-            Err(e) => {
-                eprintln!("etchy-gui: window error: {e}");
-                ExitCode::from(2)
+        let mut failed = Vec::new();
+        for way in ways_to_draw(multisampling) {
+            match open(way) {
+                (Ok(()), _) => return ExitCode::from(0),
+                (Err(e), started) => {
+                    eprintln!(
+                        "etchy-gui: window error with {} (MSAA {}): {e}",
+                        way.0, way.1
+                    );
+                    failed.push(format!("{}: {e}", way.0));
+                    // Not a second window after one that worked.
+                    if started {
+                        break;
+                    }
+                }
             }
+        }
+        // There is no console on Windows, so without this nothing at all would happen.
+        #[cfg(windows)]
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("etchy")
+            .set_description(format!(
+                "etchy could not open its window. Updating the graphics driver may help.\n\n{}",
+                failed.join("\n")
+            ))
+            .show();
+        ExitCode::from(2)
+    }
+
+    /// Direct3D with the shader compiler that is part of Windows. By default it looks for
+    /// `dxcompiler.dll` first, also in the current folder, which can be a design from
+    /// someone else.
+    #[cfg(windows)]
+    fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
+        use eframe::{egui_wgpu, wgpu};
+        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        let instance = &mut setup.instance_descriptor;
+        instance.backends = wgpu::Backends::DX12;
+        instance.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        egui_wgpu::WgpuConfiguration {
+            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+            ..Default::default()
         }
     }
 
+    /// The renderers to try in turn, with the samples per pixel for each. Some drivers have
+    /// no mode with several samples.
+    fn ways_to_draw(multisampling: u16) -> Vec<(eframe::Renderer, u16)> {
+        let mut ways = vec![(eframe::Renderer::Glow, multisampling)];
+        if multisampling > 0 {
+            ways.push((eframe::Renderer::Glow, 0));
+        }
+        // Windows without a graphics driver has no usable OpenGL.
+        #[cfg(windows)]
+        ways.push((eframe::Renderer::Wgpu, 0));
+        ways
+    }
+
     /// What to open first.
+    #[derive(Clone)]
     enum Start {
         Picker,
         Single(PathBuf),

@@ -68,6 +68,13 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 etchy-circuit = { path = "../etchy-circuit" }
 etchy-convert = { path = "../etchy-convert" }
 
+# Windows without a graphics driver, as in a virtual machine or some remote sessions, has
+# only OpenGL 1.1. Direct3D 12 always has a software renderer there, so the viewer falls
+# back to it. MIT/Apache-2.0.
+[target.'cfg(windows)'.dependencies]
+eframe = { workspace = true, features = ["wgpu_no_default_features"] }
+wgpu = { version = "29", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12"] }
+
 # Embeds the app icon into etchy-gui.exe so Windows shows it on the taskbar,
 # Start menu and in Explorer (#390). MIT.
 [target.'cfg(windows)'.build-dependencies]
