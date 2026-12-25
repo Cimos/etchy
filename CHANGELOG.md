@@ -9,6 +9,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Fixed
+- The viewer started with two designs opens in the middle of the screen. On a small one
+  part of it could be off the edge.
+
 ## [0.5.1] - 2026-12-25
 
 ### Fixed
