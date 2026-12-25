@@ -144,14 +144,18 @@ jobs:
       - name: Viewer opens without a graphics driver
         if: runner.os == 'Windows'
         shell: pwsh
-        run: scripts/check-viewer-opens.ps1 -Exe target/debug/etchy-gui.exe
+        run: |
+          $exe = 'target/debug/etchy-gui.exe'
+          $demo = 'crates/etchy-gui/assets/demo'
+          scripts/check-viewer-opens.ps1 -Exe $exe -Seconds 10 -Picture viewer-start.png
+          scripts/check-viewer-opens.ps1 -Exe $exe -Open "$demo/old", "$demo/new"
 
-      - name: Keep the picture of the viewer
+      - name: Keep the pictures of the viewer
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: viewer-without-graphics-driver
-          path: viewer.png
+          path: viewer*.png
           if-no-files-found: ignore
           retention-days: 7
 
