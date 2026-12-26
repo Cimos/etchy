@@ -20,6 +20,10 @@ import sys
 
 NO_MODULE = 3
 
+# Letters of one drawing, and of all together. etchy itself stops at a little more.
+MOST_IN_ONE = 64 * 1024 * 1024
+MOST_DRAWN = 500 * 1024 * 1024
+
 
 def is_remote(path):
     # `\\\\?\\C:\\x` is the long form of a path on this computer.
@@ -398,8 +402,8 @@ def board(read):
 
 
 def draw(folder, output):
-    """Each sheet as SVG, one after another. Text is written as lines, so no font is needed
-    to show it."""
+    """Each sheet as SVG in a line of its own, written as soon as it is drawn. Text becomes
+    lines, so no font is needed to show it."""
     from altium_monkey import AltiumSchDoc
     from altium_monkey.sch_paint_ir import SchPaintSvgOptions
 
@@ -407,15 +411,20 @@ def draw(folder, output):
     output = open(output, "w", encoding="utf-8")
     options = SchPaintSvgOptions(text_mode="paths")
     guard(folder)
-    answers = []
+    left = MOST_DRAWN
     for name in files:
         try:
             sheet = AltiumSchDoc(os.path.join(folder, name))
-            answers.append({"svg": sheet.to_svg(include_border=False, options=options)})
+            svg = sheet.to_svg(include_border=False, options=options)
+            line = json.dumps({"svg": svg}) if len(svg) <= min(left, MOST_IN_ONE) else ""
+            if not line or len(line) > left:
+                line = json.dumps({"problem": "the drawing is larger than etchy shows"})
         except Exception as problem:
-            answers.append({"problem": f"{type(problem).__name__}: {problem}"[:500]})
-    with output:
-        json.dump({"sheets": answers}, output)
+            line = json.dumps({"problem": f"{type(problem).__name__}: {problem}"[:500]})
+        left -= len(line)
+        output.write(line + "\n")
+        output.flush()
+    output.close()
 
 
 def version():

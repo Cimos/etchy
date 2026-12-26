@@ -9,7 +9,8 @@ use etchy_circuit::{NameKind, PlacedName, PlacedPin, PlacedSheet, PlacedSymbol, 
 
 use crate::altium_sheet::{What, GRAPHICAL, KIND};
 use crate::altium_tree::{NewIds, Tree};
-use crate::ConvertError;
+use crate::work::Work;
+use crate::{Cancel, ConvertError};
 
 /// Altium's unit is 10 mil, and etchy has it in hundred-thousandths.
 const PER_UNIT: i64 = 100_000;
@@ -36,6 +37,12 @@ pub(crate) fn id_of(tree: &Tree, at: usize) -> String {
 }
 
 pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, ConvertError> {
+    places_within(source, &Work::new(&Cancel::default()))
+}
+
+/// Every use of a sheet has its own copy of all names on it, so a long name on a sheet that
+/// is used often comes to very much. `work` counts them before they are copied.
+fn places_within(source: &AltiumSource, work: &Work) -> Result<Vec<Sheet>, ConvertError> {
     let tree = &source.tree;
     let mut times: HashMap<usize, usize> = HashMap::new();
     for used in &tree.uses {
@@ -48,6 +55,11 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
             below.entry(above).or_default().push(at);
         }
     }
+    let mut ids = Vec::new();
+    for (at, used) in tree.uses.iter().enumerate() {
+        work.text(&[used.path.len()])?;
+        ids.push(id_of(tree, at));
+    }
     let mut left = MAX_ITEMS;
     let mut seen: HashMap<usize, usize> = HashMap::new();
     let mut out = Vec::new();
@@ -57,7 +69,7 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
         let points: usize = own.wires.iter().map(Vec::len).sum();
         let entries = own.things.iter().map(|thing| match thing.what {
             What::SheetEntry(sub) => below.get(&(at, sub)).map_or(0, Vec::len),
-            _ => 2,
+            _ => thing.at.len(),
         });
         let items = 1 + pins + points + entries.sum::<usize>();
         left = left.checked_sub(items).ok_or_else(|| {
@@ -65,6 +77,9 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
                 "the sheets have over {MAX_ITEMS} pins and wires, more than etchy marks"
             ))
         })?;
+
+        let looked_at = own.things.iter().map(|thing| thing.at.len()).sum::<usize>();
+        work.steps(&[looked_at + points, own.masks.len()])?;
 
         // Altium counts up from the bottom, and a drawing down from the top.
         let height = own.page.map_or(0, |(_, height)| height * PER_UNIT);
@@ -88,16 +103,17 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
             let leads_to = match thing.what {
                 What::SheetEntry(sub) => {
                     let uses = below.get(&(at, sub)).into_iter().flatten();
-                    uses.map(|at| id_of(tree, *at)).collect()
+                    uses.map(|at| ids[*at].as_str()).collect()
                 }
-                _ => vec![String::new()],
+                _ => vec![""],
             };
             for leads_to in leads_to {
+                work.text(&[thing.at.len(), thing.name.len() + leads_to.len()])?;
                 names.extend(thing.at.iter().map(|p| PlacedName {
                     text: thing.name.clone(),
                     at: place(*p),
                     kind,
-                    leads_to: leads_to.clone(),
+                    leads_to: leads_to.to_string(),
                     ..PlacedName::default()
                 }));
             }
@@ -116,6 +132,8 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
             let Some(part) = part.filter(|_| symbol.fields[KIND] != GRAPHICAL) else {
                 continue;
             };
+            let numbers = symbol.pins.iter().map(|pin| pin.number.len());
+            work.text(&[part.len() + numbers.sum::<usize>()])?;
             let pins: Vec<PlacedPin> = (symbol.pins.iter())
                 .map(|pin| PlacedPin {
                     number: pin.number.clone(),
@@ -141,15 +159,18 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
         }
 
         // The box of a sheet symbol, by where its entries and its corner are.
-        let sub_sheets = own.subs.iter().enumerate().flat_map(|(n, sub)| {
-            let uses = below.get(&(at, n)).into_iter().flatten();
-            uses.map(move |child| PlacedSheet {
-                id: id_of(tree, *child),
-                name: sub.name.clone(),
-                min: place((sub.location.0, sub.location.1)),
-                max: place((sub.location.0 + sub.size.0, sub.location.1 - sub.size.1)),
-            })
-        });
+        let mut sub_sheets = Vec::new();
+        for (n, sub) in own.subs.iter().enumerate() {
+            for child in below.get(&(at, n)).into_iter().flatten() {
+                work.text(&[ids[*child].len() + sub.name.len()])?;
+                sub_sheets.push(PlacedSheet {
+                    id: ids[*child].clone(),
+                    name: sub.name.clone(),
+                    min: place((sub.location.0, sub.location.1)),
+                    max: place((sub.location.0 + sub.size.0, sub.location.1 - sub.size.1)),
+                });
+            }
+        }
 
         let stem = tree.file(used.sheet).file_stem().unwrap_or_default();
         let mut name = stem.to_string_lossy().into_owned();
@@ -164,7 +185,7 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
             note = Some(format!("{one} may differ"));
         }
         out.push(Sheet {
-            id: id_of(tree, at),
+            id: ids[at].clone(),
             name,
             prefix: String::new(),
             page: own
@@ -178,7 +199,7 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
                 .collect(),
             junctions: junctions.flat_map(|j| &j.at).map(|p| place(*p)).collect(),
             names,
-            sub_sheets: sub_sheets.collect(),
+            sub_sheets,
             note,
         });
     }
@@ -191,4 +212,31 @@ pub(crate) fn altium_places(source: &AltiumSource) -> Result<Vec<Sheet>, Convert
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::altium_tree::read_tree;
+    use crate::testing::{write_project, Drawing};
+
+    #[test]
+    fn long_names_on_a_sheet_that_is_used_often_are_counted() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("p.PrjPcb");
+        let (mut top, mut io) = (Drawing::new(), Drawing::new());
+        top.sub("Repeat(CH,1,20)", "SUB", "io.SchDoc");
+        io.label(&"x".repeat(1000), (0, 0));
+        write_project(&path, &[("top.SchDoc", &top), ("io.SchDoc", &io)], "");
+        let cancel = Cancel::default();
+        let (tree, _) = read_tree(&path, &Work::new(&cancel)).unwrap();
+        let ids = NewIds::new(&tree.sheets);
+        let parts = HashMap::new();
+        let source = AltiumSource { tree, ids, parts };
+        // 20 names of 1000 letters, and the ids.
+        let sheets = places_within(&source, &Work::with(&cancel, 1000, 25_000)).unwrap();
+        assert_eq!(sheets.len(), 21);
+        let error = places_within(&source, &Work::with(&cancel, 1000, 15_000)).unwrap_err();
+        assert!(error.to_string().contains("too much text"), "{error}");
+    }
 }

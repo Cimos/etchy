@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use crate::altium_sheet::CopyNames;
 use crate::kicad::{is_in_design, quoted, read_up_to, without_paths, EXPORT_LIMIT};
 use crate::names::{new_key, FOLDER};
 use crate::opening::Opener;
-use crate::python::draw_with_python;
+use crate::python::{draw_with_python, DRAWINGS};
 use crate::sheets::{SheetTree, Written};
 use crate::tool::{first_words, is_inside, run_within, Bounds, Cancel, Environment, Tool};
 use crate::{ConvertError, Schematic, Source};
@@ -168,9 +169,10 @@ fn draw_altium(
         // The script takes them in the order of their names.
         fs::write(folder.join(format!("sheet{n:05}.SchDoc")), copy).map_err(failed)?;
     }
-    let output = temp.path().join("drawings.json");
+    let output = temp.path().join("drawings");
+    fs::create_dir(&output).map_err(failed)?;
     let limit = EXPORT_LIMIT + Duration::from_secs(5 * tree.sheets.len() as u64);
-    let out = draw_with_python(tool, &folder, &output, kept_out, limit, cancel)?;
+    let out = draw_with_python(tool, &folder, (&output, MAX_JSON), kept_out, limit, cancel)?;
     if !out.ok {
         let said = out
             .stderr
@@ -186,31 +188,30 @@ fn draw_altium(
             "{name} could not draw the sheets: {said}"
         )));
     }
-    let json = read_up_to(&output, MAX_JSON + 1).map_err(failed)?;
-    if json.len() as u64 > MAX_JSON {
-        return Err(ConvertError::Tool(
-            "the drawings are larger than etchy shows".into(),
-        ));
-    }
     #[derive(serde::Deserialize)]
     struct Answer {
         svg: Option<String>,
         problem: Option<String>,
     }
-    #[derive(serde::Deserialize)]
-    struct Answers {
-        sheets: Vec<Answer>,
+    let file = fs::File::open(output.join(DRAWINGS)).map_err(failed)?;
+    let mut answers: Vec<Answer> = Vec::new();
+    // A line at a time, so that only one is there twice.
+    for line in BufReader::new(file.take(MAX_JSON)).split(b'\n') {
+        match serde_json::from_slice(&line.map_err(failed)?) {
+            Ok(answer) if answers.len() < tree.sheets.len() => answers.push(answer),
+            _ => return Err(ConvertError::Tool(format!("{name} gave no drawings"))),
+        }
     }
-    let answers: Option<Answers> = serde_json::from_slice(&json).ok();
-    let answers = answers.filter(|a| a.sheets.len() == tree.sheets.len());
-    let Some(answers) = answers else {
+    if answers.len() < tree.sheets.len() {
         return Err(ConvertError::Tool(format!("{name} gave no drawings")));
-    };
+    }
     let files: Vec<Result<Arc<Vec<u8>>, String>> = answers
-        .sheets
         .into_iter()
         .zip(&tree.sheets)
         .map(|(answer, sheet)| match (answer.svg, answer.problem) {
+            (Some(svg), _) if svg.len() as u64 > MAX_SVG => {
+                Err("its drawing is larger than etchy shows".into())
+            }
             (Some(svg), _) => {
                 // The drawing is in mil, ten to Altium's unit.
                 let page = sheet

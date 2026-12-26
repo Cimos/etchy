@@ -1657,6 +1657,19 @@ fn a_sheet_that_is_not_drawn_says_why() {
     let b = Bench::with("AltiumSchDoc.size = lambda self: 1 / 0");
     let error = drawn(&load(&b, &on_a_page())).remove(0).unwrap_err();
     assert!(error.contains("ZeroDivisionError"), "{error}");
+    // One that is too large is left out, and the others are there.
+    let b = Bench::with(
+        "def size(self):\n    big = any(r.get('TEXT') == 'BIG' for r in self.records)\n    \
+         return '15000 9500' + ' ' * (big * 65 * 1024 * 1024)\nAltiumSchDoc.size = size",
+    );
+    let mut big = Drawing::new();
+    big.0[0] += "|SheetStyle=6";
+    big.label("BIG", (0, 0));
+    let s = b.load(&[("big.SchDoc", &big), ("main.SchDoc", &on_a_page())], "");
+    let drawings = drawn(&s);
+    let error = drawings[0].as_ref().unwrap_err();
+    assert!(error.contains("larger than etchy shows"), "{error}");
+    assert!(drawings[1].is_ok());
     // It may not write anything.
     let b = Bench::with("AltiumSchDoc.size = lambda self: open('x.txt', 'w')");
     let error = drawn(&load(&b, &on_a_page())).remove(0).unwrap_err();
