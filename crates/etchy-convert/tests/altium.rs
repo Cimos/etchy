@@ -8,8 +8,9 @@ use std::{env, fs, thread};
 use etchy_circuit::{Pin, WarningKind};
 use etchy_convert::testing::{fake_python, pcb_doc, write_project, Drawing};
 use etchy_convert::{
-    altium_board_nets, compare_schematics, design_files, design_folders, find_altium_python,
-    find_altium_python_in, load_altium, Cancel, ConvertError, FindOptions, Places, Schematic, Tool,
+    altium_board_nets, compare_schematics, design_files, design_folders, draw_sheets,
+    find_altium_python, find_altium_python_in, load_altium, Cancel, ConvertError, FindOptions,
+    Places, Schematic, Tool,
 };
 
 const VERSION: &str = "2026.11.26";
@@ -1569,4 +1570,127 @@ fn a_python_that_fails_at_boards_is_said() {
         text.contains("Board b.PcbDoc not checked:") && text.contains("no boards today"),
         "{text}"
     );
+}
+
+/// [`drawing`] on a sheet of 15 x 9.5 inches.
+fn on_a_page() -> Drawing {
+    let mut d = drawing();
+    d.0[0] += "|SheetStyle=6";
+    d
+}
+
+/// The drawing of each sheet as text, or why there is none.
+fn drawn(s: &Schematic) -> Vec<Result<String, String>> {
+    let sheets = s.sheets().unwrap();
+    let drawings = draw_sheets(s, &sheets, &[], &Cancel::default()).unwrap();
+    assert_eq!(drawings.len(), sheets.len());
+    let text = |svg: std::sync::Arc<Vec<u8>>| String::from_utf8(svg.to_vec()).unwrap();
+    drawings.into_iter().map(|d| d.svg.map(text)).collect()
+}
+
+#[test]
+fn every_use_of_a_sheet_has_places_and_the_one_drawing() {
+    use etchy_circuit::{trace, Place};
+    let b = Bench::new();
+    let mut top = Drawing::new();
+    top.0[0] += "|SheetStyle=6";
+    top.sub("Repeat(CH,1,2)", "SUBA", r"parts\io.SchDoc");
+    let mut io = on_a_page();
+    // Only drawn, and it could be taken for a file.
+    io.add("RECORD=4|Location.X=5|Location.Y=5|Text=see notes/power.pdf");
+    let files = [("top.SchDoc", &top), (r"parts\io.SchDoc", &io)];
+    let path = b.project("design", &files, "");
+    let before = contents(&b.at("design"));
+    let s = b.try_load(&path).unwrap();
+    let sheets = s.sheets().unwrap();
+    let names: Vec<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["top", "io, use 1 of 2", "io, use 2 of 2"]);
+    assert_eq!(sheets[0].note, None);
+    assert!(sheets[1].note.as_ref().unwrap().contains("may differ"));
+    assert_eq!(sheets[1].page, Some((381.0, 241.3)));
+    // Each use has its own part numbers, at the same places.
+    let parts =
+        |n: usize| -> Vec<&str> { sheets[n].symbols.iter().map(|s| s.part.as_str()).collect() };
+    let all: Vec<&str> = s.circuit.parts().keys().map(String::as_str).collect();
+    let mut both = [parts(1), parts(2)].concat();
+    both.sort_unstable();
+    assert_eq!(both, all);
+    assert_eq!(sheets[0].sub_sheets.len(), 2);
+    assert_eq!(sheets[0].sub_sheets[1].id, sheets[2].id);
+    // Down from the top: pin 2 of R1 is 40 from the left and 950 from there.
+    let pin = &sheets[1].symbols[0].pins[1];
+    assert_eq!(pin.at, (4_000_000, 95_000_000));
+    let traced = trace(&sheets, &s.circuit);
+    for (net, pins) in s.circuit.nets().iter().map(|(name, net)| (name, &net.pins)) {
+        for pin in pins {
+            let places = traced.iter().map(|t| t.as_ref().unwrap().place(pin, net));
+            let proven = places.filter(|p| matches!(p, Place::Proven(_))).count();
+            assert_eq!(proven, 1, "{pin} on {net}");
+        }
+    }
+
+    let drawings = drawn(&s);
+    let svg = drawings[1].as_ref().unwrap();
+    assert_eq!(Ok(svg), drawings[2].as_ref());
+    assert!(svg.contains("see notes/power.pdf"), "{svg}");
+    // The file below a sheet symbol has its own name and no folder.
+    let top = drawings[0].as_ref().unwrap();
+    assert!(top.contains("'io.SchDoc'"), "{top}");
+    assert_eq!(contents(&b.at("design")), before);
+}
+
+#[test]
+fn a_sheet_that_is_not_drawn_says_why() {
+    let sheets = |d: &Drawing| vec![("main.SchDoc", d.clone())];
+    let load = |b: &Bench, d: &Drawing| {
+        let own = sheets(d);
+        let own: Vec<(&str, &Drawing)> = own.iter().map(|(n, d)| (*n, d)).collect();
+        b.load(&own, "")
+    };
+    let b = Bench::with("AltiumSchDoc.size = lambda self: '1000 1000'");
+    let error = drawn(&load(&b, &on_a_page())).remove(0).unwrap_err();
+    assert_eq!(error, "its drawing has another size than the sheet");
+    let mut odd = drawing();
+    odd.0[0] += "|SheetStyle=99";
+    let error = drawn(&load(&b, &odd)).remove(0).unwrap_err();
+    assert_eq!(error, "the size of the sheet is not known");
+    let b = Bench::with("AltiumSchDoc.size = lambda self: 1 / 0");
+    let error = drawn(&load(&b, &on_a_page())).remove(0).unwrap_err();
+    assert!(error.contains("ZeroDivisionError"), "{error}");
+    // One that is too large is left out, and the others are there.
+    let b = Bench::with(
+        "def size(self):\n    big = any(r.get('TEXT') == 'BIG' for r in self.records)\n    \
+         return '15000 9500' + ' ' * (big * 65 * 1024 * 1024)\nAltiumSchDoc.size = size",
+    );
+    let mut big = Drawing::new();
+    big.0[0] += "|SheetStyle=6";
+    big.label("BIG", (0, 0));
+    let s = b.load(&[("big.SchDoc", &big), ("main.SchDoc", &on_a_page())], "");
+    let drawings = drawn(&s);
+    let error = drawings[0].as_ref().unwrap_err();
+    assert!(error.contains("larger than etchy shows"), "{error}");
+    assert!(drawings[1].is_ok());
+    // It may not write anything.
+    let b = Bench::with("AltiumSchDoc.size = lambda self: open('x.txt', 'w')");
+    let error = drawn(&load(&b, &on_a_page())).remove(0).unwrap_err();
+    assert!(error.contains("etchy does not allow open"), "{error}");
+}
+
+#[test]
+fn a_wrongly_read_part_and_a_mask_have_no_marks() {
+    use etchy_circuit::{trace, Pin, Place};
+    let b = Bench::new();
+    let s = b.load(&[("main.SchDoc", &on_a_page())], "");
+    let mut sheets = s.sheets().unwrap();
+    let place = |sheets: &[etchy_circuit::Sheet]| {
+        trace(sheets, &s.circuit)[0]
+            .as_ref()
+            .map(|t| t.place(&Pin::new("R1", "1"), "A"))
+            .map_err(Clone::clone)
+    };
+    assert!(matches!(place(&sheets), Ok(Place::Proven(_))));
+    let pins = &mut sheets[0].symbols[0].pins;
+    let (a, z) = (pins[0].at, pins[1].at);
+    (pins[0].at, pins[1].at) = (z, a);
+    assert!(!matches!(place(&sheets), Ok(Place::Proven(_))));
 }

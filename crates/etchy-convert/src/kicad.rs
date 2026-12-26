@@ -13,6 +13,7 @@ use etchy_circuit::{
 };
 
 use crate::altium_load::altium_files;
+use crate::altium_places::{altium_places, AltiumSource};
 use crate::board_nets::{beside_kicad, board_beside};
 use crate::kicad_places::places;
 use crate::kinds::{is_altium, same_kind};
@@ -65,6 +66,7 @@ pub enum Source {
     None,
     /// With the program that read them, which draws them too.
     Kicad(Arc<SheetTree>, Tool),
+    Altium(Arc<AltiumSource>, Tool),
 }
 
 impl Schematic {
@@ -74,6 +76,7 @@ impl Schematic {
         match &self.source {
             Source::None => Ok(vec![]),
             Source::Kicad(tree, _) => places(tree),
+            Source::Altium(source, _) => altium_places(source),
         }
     }
 }

@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::tool::{
-    first_words, is_inside, is_program, is_same, real_path, run_apart, Environment, Output, Places,
+    first_words, is_inside, is_program, is_same, real_path, run_apart, run_within, Bounds,
+    Environment, Output, Places,
 };
 use crate::{Cancel, ConvertError, FindOptions, Tool};
 
@@ -21,6 +22,9 @@ const SCRIPT: &str = include_str!("altium_read.py");
 
 /// The version that etchy's tests run.
 pub(crate) const TESTED: &str = "2026.11.26";
+
+/// The file that the drawings are written to.
+pub(crate) const DRAWINGS: &str = "drawings.jsonl";
 
 const VERSION_LIMIT: Duration = Duration::from_secs(30);
 
@@ -172,6 +176,33 @@ pub(crate) fn read_boards_with_python(
     cancel: &Cancel,
 ) -> Result<Output, ConvertError> {
     ask_about("boards", tool, folder, output, forbidden, limit, cancel)
+}
+
+/// Runs the script on a folder of sheets that etchy wrote. It is stopped if the folder of the
+/// output comes to more than `most` bytes.
+pub(crate) fn draw_with_python(
+    tool: &Tool,
+    folder: &Path,
+    (output, most): (&Path, u64),
+    forbidden: &[PathBuf],
+    limit: Duration,
+    cancel: &Cancel,
+) -> Result<Output, ConvertError> {
+    let file = output.join(DRAWINGS);
+    let files = [folder.as_os_str(), file.as_os_str()];
+    let bounds = Bounds {
+        environment: Environment::Least,
+        forbidden,
+        output: Some((output, most)),
+        ..Bounds::default()
+    };
+    run_within(
+        tool,
+        &arguments("draw", &files, forbidden),
+        limit,
+        cancel,
+        &bounds,
+    )
 }
 
 fn ask_about(

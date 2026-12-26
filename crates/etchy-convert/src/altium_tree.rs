@@ -86,6 +86,7 @@ fn channels(name: &str) -> Result<Option<u64>, ()> {
 }
 
 /// The ids that the copy has: eight letters each, and none that the design uses.
+#[derive(Debug)]
 pub(crate) struct NewIds {
     /// For each sheet, the first number of its symbols, of its pins and sheet symbols.
     symbols: Vec<usize>,

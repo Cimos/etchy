@@ -543,6 +543,33 @@ What is not compared:
 - What Altium keeps beside the project, such as the `.PrjPcbStructure` and `.Harness`
   files. The nets are worked out from the sheets.
 
+### Marks on the sheet
+
+The viewer shows a change on the sheet that KiCad or altium_monkey draws. etchy places the
+marks from its own reading of the files, and never changes the list for them.
+
+- **A ring needs proof.** etchy follows the wires, junctions, labels, ports and power names from each
+  pin. It rings a pin only where that leads to the pin's own net. Otherwise the part gets a
+  frame and a line says that the pin could not be placed for certain.
+- **A sheet that does not agree has no marks.** If two pins meet on the sheet and are not on one net in the
+  list, or a pin that should be connected touches nothing, the sheet is shown without marks and says why.
+- **The drawing is checked too:** it must have the size of the sheet, and for KiCad the part numbers of that use of it.
+
+How well this works, measured on public designs for 0.6.0:
+
+| | Pins on a net with others that are ringed | Symbols read wrongly on purpose | Rings on a wrong net |
+|---|---|---|---|
+| KiCad 10, its own demos | 16,925 of 17,165 | 4,569 | 0 |
+| KiCad 9, its own demos | 12,100 of 12,233 | 3,693 | 0 |
+| altium_monkey, its examples | 2,669 of 2,680 | 1,044 | 0 |
+
+What it can't tell:
+
+- Two pins of one part on the same net can be taken for each other if etchy reads a symbol wrongly. The ring is then
+  on the right part and net.
+- Lines of a bus are followed by name only, and harnesses not at all, so more of those pins have a frame.
+- A part's frame goes around its pins and lines as etchy reads them. There is no second source to check it against.
+
 ## KiCad boards
 
 From 0.5.0, etchy can open two `.kicad_pcb` files. KiCad plots them to Gerber and drill

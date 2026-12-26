@@ -689,3 +689,159 @@ fn a_broken_connection_is_named_by_the_board() {
     assert!(lines.first && text.contains("joined on the board") && text.contains("D3"));
     fs::remove_dir_all(copy.parent().unwrap()).unwrap();
 }
+
+/// Every wire is drawn where etchy has it, most pins have a proven place, and a symbol that
+/// is read wrongly on purpose has none in a wrong one.
+#[test]
+fn changes_can_be_marked_on_the_sheets() {
+    use etchy_circuit::{trace, Pin, Place};
+    let Some((tool, folder)) = setup() else {
+        return;
+    };
+    let (mut all, mut good, mut tried, mut twins) = (0, 0, 0, 0);
+    let mut wrong = Vec::new();
+    for project in projects(&folder) {
+        let name = project.file_stem().unwrap().to_string_lossy().into_owned();
+        let Ok(schematic) = load_altium(&project, &tool, &[], &Cancel::default()) else {
+            eprintln!("{name}: not compared");
+            continue;
+        };
+        let circuit = &schematic.circuit;
+        let sheets = schematic.sheets().unwrap();
+        let start = std::time::Instant::now();
+        let drawings = etchy_convert::draw_sheets(&schematic, &sheets, &[], &Cancel::default());
+        let took = start.elapsed();
+        let mut lines = 0;
+        for (sheet, drawing) in sheets.iter().zip(drawings.unwrap()) {
+            let svg = drawing
+                .svg
+                .unwrap_or_else(|e| panic!("{name} {}: {e}", sheet.name));
+            let svg = String::from_utf8_lossy(&svg);
+            // The drawing is in mil and upside down as a whole.
+            let height = (sheet.page.unwrap().1 / 0.0254).round();
+            let turned = format!("transform=\"matrix(1 0 0 -1 0 {height})\"");
+            assert_eq!(svg.matches(&turned).count(), 1, "{name}");
+            let mil = |v: i64| v as f64 / 10_000.0;
+            let value = |tag: &str, key: &str| {
+                let rest = tag.split_once(&format!(" {key}=\""))?.1;
+                Some(rest.split_once('"')?.0.to_string())
+            };
+            let mut drawn: Vec<[f64; 4]> = Vec::new();
+            for tag in svg.split('<').filter(|t| t.starts_with("line ")) {
+                let ends = ["x1", "y1", "x2", "y2"].map(|k| value(tag, k)?.parse().ok());
+                if let [Some(a), Some(b), Some(c), Some(d)] = ends {
+                    drawn.push([a, b, c, d]);
+                }
+            }
+            for tag in svg.split('<').filter(|t| t.starts_with("path d=\"M ")) {
+                let points = value(tag, "d").unwrap_or_default();
+                let points = points[2..].split(" L ").map(|point| {
+                    let (x, y) = point.split_once(',')?;
+                    Some((x.parse().ok()?, y.parse().ok()?))
+                });
+                let points: Option<Vec<(f64, f64)>> = points.collect();
+                let points = points.unwrap_or_default();
+                drawn.extend(points.windows(2).map(|p| [p[0].0, p[0].1, p[1].0, p[1].1]));
+            }
+            for ends in sheet.wires.iter().flat_map(|w| w.windows(2)) {
+                let [a, b] = [ends[0], ends[1]].map(|p| (mil(p.0), height - mil(p.1)));
+                lines += 1;
+                // Several pieces in a row are drawn as one line.
+                let on = |p: (f64, f64), l: &[f64; 4]| {
+                    let near = |v: f64, a: f64, b: f64| v > a.min(b) - 0.1 && v < a.max(b) + 0.1;
+                    let cross = (l[2] - l[0]) * (p.1 - l[1]) - (l[3] - l[1]) * (p.0 - l[0]);
+                    let length = (l[2] - l[0]).hypot(l[3] - l[1]).max(1.0);
+                    near(p.0, l[0], l[2]) && near(p.1, l[1], l[3]) && (cross / length).abs() < 0.1
+                };
+                assert!(
+                    drawn.iter().any(|l| on(a, l) && on(b, l)),
+                    "{name} {}: no line from {a:?} to {b:?}",
+                    sheet.name
+                );
+            }
+        }
+        let traced = trace(&sheets, circuit);
+        let mut missing = Vec::new();
+        let mut found = 0;
+        for net in circuit.nets().values().filter(|net| net.pins.len() > 1) {
+            for pin in &net.pins {
+                let mut places = traced.iter().flatten().map(|t| t.place(pin, &net.name));
+                if places.any(|p| matches!(p, Place::Proven(_))) {
+                    found += 1;
+                } else {
+                    missing.push(format!("{pin} on {}", net.name));
+                }
+            }
+        }
+        let bad: Vec<String> = (sheets.iter().zip(&traced))
+            .filter_map(|(s, t)| Some(format!("{}: {}", s.name, t.as_ref().err()?)))
+            .collect();
+        eprintln!(
+            "{name}: {found} of {} pins, {} of {} sheets without marks, {lines} lines, drawn in {took:?}",
+            found + missing.len(), bad.len(), sheets.len()
+        );
+        for line in bad.iter().take(5).chain(missing.iter().take(5)) {
+            eprintln!("    {line}");
+        }
+        good += found;
+        all += found + missing.len();
+
+        for (at, sheet) in sheets
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| traced[*at].is_ok())
+        {
+            let step = sheet.symbols.len() / 40 + 1;
+            for n in (0..sheet.symbols.len()).step_by(step) {
+                let right = &sheet.symbols[n];
+                let (x, y) = (right.min.0 + right.max.0, right.min.1 + right.max.1);
+                for how in 0..3 {
+                    let mut read = sheets.clone();
+                    for pin in &mut read[at].symbols[n].pins {
+                        let (px, py) = pin.at;
+                        pin.at = [(x - px, y - py), (x - px, py), (px, y - py)][how];
+                    }
+                    if read[at].symbols[n].pins == right.pins {
+                        continue;
+                    }
+                    tried += 1;
+                    let Ok(traced) = trace(&read, circuit).swap_remove(at) else {
+                        continue;
+                    };
+                    for pin in &right.pins {
+                        let own = Pin::new(&right.part, &pin.number);
+                        for net in circuit
+                            .nets()
+                            .values()
+                            .filter(|net| net.pins.contains(&own))
+                        {
+                            let Place::Proven(spots) = traced.place(&own, &net.name) else {
+                                continue;
+                            };
+                            for spot in spots.iter().filter(|spot| spot.at != pin.at) {
+                                let units = sheet.symbols.iter().filter(|s| s.part == right.part);
+                                let mut pins = units.flat_map(|s| &s.pins);
+                                let twin = pins.any(|other| {
+                                    let other_name = Pin::new(&right.part, &other.number);
+                                    other.at == spot.at && net.pins.contains(&other_name)
+                                });
+                                if twin {
+                                    twins += 1;
+                                } else {
+                                    wrong.push(format!(
+                                        "{name} {}: {own} on {}",
+                                        sheet.name, net.name
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{good} of {all} pins proven, {tried} read wrongly, {twins} on a twin, wrong: {wrong:#?}"
+    );
+    assert!(good * 100 >= all * 95 && wrong.is_empty());
+}

@@ -10,9 +10,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ## [Unreleased]
 
 ### Added
-- Viewer: click a change in a KiCad schematic to see it on the sheet, old beside new. Your own
-  KiCad draws the sheet, and etchy rings the pins that a net lost or gained and frames changed
-  parts. A pin is only ringed if its place is proven, and otherwise the viewer says so.
+- Viewer: click a change in a KiCad or Altium schematic to see it on the sheet, old beside new.
+  Your own KiCad or altium_monkey draws the sheet, and etchy rings the pins that a net lost or
+  gained and frames changed parts. A pin is only ringed if its place is proven, and otherwise the viewer says so.
 
 ## [0.5.2] - 2026-12-27
 

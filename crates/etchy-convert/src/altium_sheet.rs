@@ -115,6 +115,8 @@ pub(crate) type Point = (i64, i64);
 pub(crate) struct Sheet {
     pub symbols: Vec<Symbol>,
     pub subs: Vec<SubSheet>,
+    /// Width and height in Altium's unit, if it is one that etchy knows.
+    pub page: Option<(i64, i64)>,
     /// The parameters of the sheet itself.
     pub parameters: Vec<(String, String)>,
     /// What is written on labels, ports and power ports.
@@ -274,6 +276,8 @@ pub(crate) struct SymbolPin {
 pub(crate) struct SubSheet {
     pub id: String,
     pub location: Point,
+    /// Width and height. The location is the upper left corner.
+    pub size: Point,
     pub name: String,
     pub file: String,
     /// The names of its entries, where nets go in and out.
@@ -596,6 +600,7 @@ impl Sheet {
                     self.subs.push(SubSheet {
                         id: record.plain_text("UNIQUEID")?,
                         location: record.place("LOCATION.X", "LOCATION.Y")?,
+                        size: record.place("XSIZE", "YSIZE")?,
                         ..SubSheet::default()
                     });
                 }
@@ -644,6 +649,7 @@ impl Sheet {
                         _ => self.wires.push(points),
                     }
                 }
+                31 => self.page = page(record)?,
                 211 if !record.is_on("COLLAPSED")? => {
                     let a = record.place("LOCATION.X", "LOCATION.Y")?;
                     let b = record.place("CORNER.X", "CORNER.Y")?;
@@ -864,7 +870,7 @@ impl Sheet {
                 for (_, key, value) in pieces(&stream[range]) {
                     let key = capitals(key);
                     let own = kind == 33 && key == "TEXT";
-                    if !own && !is_kept(kind, &key, &from_windows(value))? {
+                    if !own && !is_kept(kind, &key, &from_windows(value), names.drawing)? {
                         return bad(&format!("files, in {key}"));
                     }
                 }
@@ -932,10 +938,13 @@ impl Sheet {
 
 /// Whether the copy keeps this value. A name that looks like a place on another computer
 /// is an error: nothing is certain about how that would be read.
-fn is_kept(kind: u16, key: &str, text: &str) -> Result<bool, String> {
+fn is_kept(kind: u16, key: &str, text: &str, drawing: bool) -> Result<bool, String> {
     let key = key.strip_prefix("%UTF8%").unwrap_or(key);
     if PLACES.iter().any(|part| key.contains(part)) {
         return Ok(false);
+    }
+    if drawing && ["TEXT", "NAME"].contains(&key) && kind != 33 {
+        return Ok(true);
     }
     // What is only drawn: labels, frames, notes and links.
     if [4, 28, 209, 226].contains(&kind) && key == "TEXT" {
@@ -997,7 +1006,8 @@ fn rewritten(stream: &[u8], places: &[Place], names: &CopyNames<'_>) -> Result<V
         let record = Record::new(bytes)?;
         let kind = record.kind()?;
         // Of a parameter that says a file, neither the text nor the name is kept.
-        let hidden = kind == 41
+        let hidden = !names.drawing
+            && kind == 41
             && ["NAME", "TEXT"]
                 .iter()
                 .any(|k| could_be_a_file(&record.text(k)));
@@ -1006,7 +1016,7 @@ fn rewritten(stream: &[u8], places: &[Place], names: &CopyNames<'_>) -> Result<V
             let plain = plain.strip_prefix("%UTF8%").unwrap_or(&plain);
             let replaced = own.as_ref().is_some_and(|(own, _)| *own == plain);
             let hidden = hidden && ["NAME", "TEXT"].contains(&plain);
-            if !replaced && !hidden && is_kept(kind, plain, &record.text(plain))? {
+            if !replaced && !hidden && is_kept(kind, plain, &record.text(plain), names.drawing)? {
                 add(key, value);
             }
         }
@@ -1019,8 +1029,41 @@ fn rewritten(stream: &[u8], places: &[Place], names: &CopyNames<'_>) -> Result<V
     Ok(out)
 }
 
+/// Width and height of a sheet, in Altium's unit.
+fn page(record: &Record<'_>) -> Result<Option<(i64, i64)>, String> {
+    if record.is_on("USECUSTOMSHEET")? {
+        let (w, h) = (record.number("CUSTOMX")?, record.number("CUSTOMY")?);
+        return Ok((w > 0 && h > 0).then_some((w, h)));
+    }
+    let (w, h) = match record.number("SHEETSTYLE")? {
+        0 => (1150, 760),
+        1 => (1550, 1110),
+        2 => (2230, 1570),
+        3 => (3150, 2230),
+        4 => (4460, 3150),
+        5 => (950, 750),
+        6 => (1500, 950),
+        7 => (2000, 1500),
+        8 => (3200, 2000),
+        9 => (4200, 3200),
+        10 => (1100, 850),
+        11 => (1400, 850),
+        12 => (1700, 1100),
+        13 => (990, 790),
+        14 => (1540, 990),
+        15 => (2060, 1560),
+        16 => (3260, 2060),
+        17 => (4280, 3280),
+        _ => return Ok(None),
+    };
+    let upright = record.number("WORKSPACEORIENTATION")? == 1;
+    Ok(Some(if upright { (h, w) } else { (w, h) }))
+}
+
 /// What the copy has instead of the design's own ids and file names.
 pub(crate) struct CopyNames<'a> {
+    /// The copy is only drawn, so text that no net depends on is kept.
+    pub drawing: bool,
     pub symbol: &'a dyn Fn(usize) -> String,
     pub pin: &'a dyn Fn(usize, usize) -> String,
     pub sub: &'a dyn Fn(usize) -> String,
@@ -1583,6 +1626,7 @@ mod tests {
         let none = |_| String::new();
         let copy = s
             .copy(&CopyNames {
+                drawing: false,
                 symbol: &none,
                 pin: &|_, _| String::new(),
                 sub: &none,
@@ -1598,6 +1642,7 @@ mod tests {
     fn no_record_of_any_kind_keeps_a_file() {
         let own = |_| "own.SchDoc".to_string();
         let names = CopyNames {
+            drawing: false,
             symbol: &|_| "OWN".into(),
             pin: &|_, _| String::new(),
             sub: &|_| "OWN".into(),
@@ -1707,6 +1752,7 @@ mod tests {
         let s = read(&d);
         let copy = s
             .copy(&CopyNames {
+                drawing: false,
                 symbol: &|n| format!("S{n}"),
                 pin: &|n, p| format!("P{n}{p}"),
                 sub: &|n| format!("B{n}"),

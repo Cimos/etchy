@@ -4,6 +4,7 @@ what it says as JSON. All comparing and checking is done by etchy.
     python -I -S -X utf8 -c <this file> version [folder ...]
     python -I -S -X utf8 -c <this file> read <project> <output> [folder ...]
     python -I -S -X utf8 -c <this file> boards <folder> <output> [folder ...]
+    python -I -S -X utf8 -c <this file> draw <folder> <output> [folder ...]
 
 The folders are those of both designs. Nothing is loaded from them. With -S Python does
 not look at its packages by itself, since a .pth file among them can lead anywhere and
@@ -18,6 +19,10 @@ import stat
 import sys
 
 NO_MODULE = 3
+
+# Letters of one drawing, and of all together. etchy itself stops at a little more.
+MOST_IN_ONE = 64 * 1024 * 1024
+MOST_DRAWN = 500 * 1024 * 1024
 
 
 def is_remote(path):
@@ -396,6 +401,32 @@ def board(read):
     }
 
 
+def draw(folder, output):
+    """Each sheet as SVG in a line of its own, written as soon as it is drawn. Text becomes
+    lines, so no font is needed to show it."""
+    from altium_monkey import AltiumSchDoc
+    from altium_monkey.sch_paint_ir import SchPaintSvgOptions
+
+    files = sorted(os.listdir(folder))
+    output = open(output, "w", encoding="utf-8")
+    options = SchPaintSvgOptions(text_mode="paths")
+    guard(folder)
+    left = MOST_DRAWN
+    for name in files:
+        try:
+            sheet = AltiumSchDoc(os.path.join(folder, name))
+            svg = sheet.to_svg(include_border=False, options=options)
+            line = json.dumps({"svg": svg}) if len(svg) <= min(left, MOST_IN_ONE) else ""
+            if not line or len(line) > left:
+                line = json.dumps({"problem": "the drawing is larger than etchy shows"})
+        except Exception as problem:
+            line = json.dumps({"problem": f"{type(problem).__name__}: {problem}"[:500]})
+        left -= len(line)
+        output.write(line + "\n")
+        output.flush()
+    output.close()
+
+
 def version():
     from importlib.metadata import version
 
@@ -403,7 +434,7 @@ def version():
 
 
 def main(command, *args):
-    reads = command in ("read", "boards")
+    reads = command in ("read", "boards", "draw")
     folders = args[2 if reads else 0 :]
     try:
         folders = {identity(f) for f in folders} - {None}
@@ -425,8 +456,8 @@ def main(command, *args):
         check_modules(folders)
     if command == "read":
         read(*args[:2], folders)
-    elif command == "boards":
-        boards(*args[:2])
+    elif command != "version":
+        (boards if command == "boards" else draw)(*args[:2])
         check_modules(folders)
 
 

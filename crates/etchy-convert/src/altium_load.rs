@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs};
 
@@ -19,6 +20,7 @@ use crate::altium::{
     drop_repeated_ids, read_with_names, unknown_in_variant, variation_fields, AltiumNetlist,
 };
 use crate::altium_fields::{copy_field, parameter_field, Made};
+use crate::altium_places::AltiumSource;
 use crate::altium_project::{breaks_line, sections_of, Section};
 use crate::altium_sheet::{
     could_be_a_file, CopyNames, Sheet, Symbol, Thing, What, GRAPHICAL, KIND,
@@ -172,6 +174,11 @@ pub fn load_altium(
         },
         (tool, &kept_out, cancel),
     )?;
+    let parts = found.part_of().into_iter();
+    let parts = parts.map(|(at, part)| (at, part.clone())).collect();
+    drop(maps);
+    let source = AltiumSource { tree, ids, parts };
+    let source = Source::Altium(Arc::new(source), tool.clone());
     Ok(Schematic {
         circuit,
         boards,
@@ -180,7 +187,7 @@ pub fn load_altium(
         files,
         folders,
         warnings,
-        source: Source::None,
+        source,
     })
 }
 
@@ -476,6 +483,7 @@ fn write_copy(
         work.steps(&[1])?;
         let bytes = sheet
             .copy(&CopyNames {
+                drawing: false,
                 symbol: &|s| ids.symbol(n, s).into(),
                 pin: &|s, p| ids.pin(n, s, p).into(),
                 sub: &|s| ids.sub(n, s).into(),
