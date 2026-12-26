@@ -22,6 +22,7 @@ mod board_nets;
 mod board_plan;
 mod error;
 mod kicad;
+mod kicad_places;
 mod kinds;
 mod names;
 mod netlist;
@@ -49,7 +50,7 @@ pub use board_plan::{plan_board, BoardPlan, UnfilledZone};
 pub use error::ConvertError;
 pub use kicad::{
     compare_schematics, design_files, design_folders, is_schematic, load_schematic,
-    not_supported_yet, Schematic,
+    not_supported_yet, Schematic, Source,
 };
 pub use kinds::{find_tool, is_altium, load_design, same_kind};
 pub use netlist::{read_kicad_netlist, Netlist};

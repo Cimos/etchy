@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use etchy_kicad::{parse_tree, Limits, Node};
 
+use crate::kicad_places::Use;
 use crate::opening::{tidy, Opener};
 use crate::variables::{calculates, uses_file_name};
 use crate::ConvertError;
@@ -61,7 +62,7 @@ pub struct SheetTree {
     /// What was read, byte for byte. KiCad gets copies of this and nothing else.
     pub(crate) contents: BTreeMap<PathBuf, Vec<u8>>,
     /// For each file, what is written of the sheets on it and which files they are.
-    pub(crate) links: BTreeMap<PathBuf, Vec<(Rc<Written>, PathBuf)>>,
+    pub(crate) links: BTreeMap<PathBuf, Vec<(Arc<Written>, PathBuf)>>,
     /// The project file, if there is one.
     pub(crate) project: Option<serde_json::Value>,
     /// The project file as text, with the characters that JSON can write as numbers.
@@ -70,6 +71,8 @@ pub struct SheetTree {
     pub(crate) calculates: bool,
     /// Whether such text uses the name of a file, as with `${FILENAME}`.
     pub(crate) uses_file_names: bool,
+    /// Every use of every sheet, for finding places on it.
+    pub(crate) uses: Vec<Use>,
 }
 
 /// The properties of a sheet symbol as they are in a file.
@@ -90,10 +93,10 @@ pub struct Scope {
     /// The sheet's name and path.
     own: [(&'static str, String); 2],
     /// Its other fields.
-    fields: Rc<BTreeMap<String, String>>,
+    fields: Arc<BTreeMap<String, String>>,
     /// The title block of its file.
-    title_block: Rc<BTreeMap<String, String>>,
-    above: Option<Rc<Scope>>,
+    title_block: Arc<BTreeMap<String, String>>,
+    above: Option<Arc<Scope>>,
 }
 
 impl Scope {
@@ -121,11 +124,11 @@ impl Scope {
     }
 
     #[cfg(test)]
-    pub(crate) fn of(texts: &BTreeMap<String, String>, above: Option<Rc<Scope>>) -> Rc<Self> {
-        Rc::new(Self {
+    pub(crate) fn of(texts: &BTreeMap<String, String>, above: Option<Arc<Scope>>) -> Arc<Self> {
+        Arc::new(Self {
             own: [("SHEETNAME", String::new()), ("SHEETPATH", String::new())],
-            fields: Rc::new(texts.clone()),
-            title_block: Rc::default(),
+            fields: Arc::new(texts.clone()),
+            title_block: Arc::default(),
             above,
         })
     }
@@ -141,7 +144,7 @@ pub struct Unit {
     /// or renames them.
     pub repeated: Vec<(String, Vec<String>)>,
     /// What text on its sheet can refer to.
-    pub scope: Rc<Scope>,
+    pub scope: Arc<Scope>,
     pub settings: Settings,
     /// The library symbol.
     pub symbol: String,
@@ -200,7 +203,7 @@ pub fn read_sheets(root: &Path) -> Result<SheetTree, ConvertError> {
             shown: "/".into(),
             base: Settings::default(),
             variants: BTreeMap::new(),
-            scope: Rc::new(Scope {
+            scope: Arc::new(Scope {
                 own: [("SHEETNAME", String::new()), ("SHEETPATH", "/".into())],
                 title_block: file.title_block.clone(),
                 ..Scope::default()
@@ -393,7 +396,7 @@ struct Place {
     base: Settings,
     /// The same in each variant that says something else.
     variants: BTreeMap<String, Settings>,
-    scope: Rc<Scope>,
+    scope: Arc<Scope>,
 }
 
 /// The switches of a symbol, or of every symbol on a sheet. A part is fitted, on
@@ -489,8 +492,8 @@ struct Walk {
     measured: BTreeMap<PathBuf, Size>,
     files: Vec<PathBuf>,
     contents: BTreeMap<PathBuf, Vec<u8>>,
-    links: BTreeMap<PathBuf, Vec<(Rc<Written>, PathBuf)>>,
-    read: BTreeMap<PathBuf, Rc<SheetFile>>,
+    links: BTreeMap<PathBuf, Vec<(Arc<Written>, PathBuf)>>,
+    read: BTreeMap<PathBuf, Arc<SheetFile>>,
     paths: BTreeMap<String, PathBuf>,
     designators: BTreeMap<String, BTreeSet<String>>,
     symbols: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
@@ -503,6 +506,7 @@ struct Walk {
     unnumbered: BTreeSet<String>,
     variants: BTreeSet<String>,
     variables: BTreeMap<String, String>,
+    uses: Vec<Use>,
 }
 
 impl Walk {
@@ -524,6 +528,7 @@ impl Walk {
             unnumbered: BTreeSet::new(),
             variants: BTreeSet::new(),
             variables: BTreeMap::new(),
+            uses: Vec::new(),
         }
     }
 
@@ -567,12 +572,12 @@ impl Walk {
         Ok(size)
     }
 
-    fn file(&mut self, path: &Path) -> Result<Rc<SheetFile>, ConvertError> {
+    fn file(&mut self, path: &Path) -> Result<Arc<SheetFile>, ConvertError> {
         if let Some(file) = self.read.get(path) {
             return Ok(file.clone());
         }
         let bytes = self.opener.read(path)?;
-        let file = Rc::new(parse_file(path, &bytes)?);
+        let file = Arc::new(parse_file(path, &bytes)?);
         self.contents.insert(path.into(), bytes);
         self.files.push(path.into());
         self.read.insert(path.into(), file.clone());
@@ -583,7 +588,7 @@ impl Walk {
     fn sheet(
         &mut self,
         path: &Path,
-        file: Rc<SheetFile>,
+        file: Arc<SheetFile>,
         place: Place,
     ) -> Result<(), ConvertError> {
         if place.path == "/" {
@@ -592,6 +597,13 @@ impl Walk {
         self.paths
             .entry(place.path.clone())
             .or_insert_with(|| path.into());
+        self.uses.push(Use {
+            id_path: place.id_path.clone(),
+            file: path.into(),
+            shown: place.shown.clone(),
+            symbols: BTreeMap::new(),
+            scope: place.scope.clone(),
+        });
         for symbol in &file.symbols {
             self.symbol(symbol, &place, path, file.has_rule_area);
         }
@@ -615,7 +627,7 @@ impl Walk {
             self.variants.extend(variants.keys().cloned());
             let shown = format!("{}{}/", place.shown, sub.name);
             let place = Place {
-                scope: Rc::new(Scope {
+                scope: Arc::new(Scope {
                     own: [("SHEETNAME", sub.name.clone()), ("SHEETPATH", shown)],
                     fields: sub.fields.clone(),
                     title_block: sub_file.title_block.clone(),
@@ -657,6 +669,10 @@ impl Walk {
             self.unnumbered.insert(format!("{reference} on {shown}"));
         }
         on_sheet.insert(reference.clone());
+        if let Some(used) = self.uses.last_mut() {
+            let record = (reference.clone(), unit);
+            used.symbols.insert(symbol.uuid.clone(), record);
+        }
         let ids = self.symbols.entry(place.path.clone()).or_default();
         let ids = ids.entry(reference.clone()).or_default();
         ids.insert(symbol.uuid.clone());
@@ -750,13 +766,14 @@ impl Walk {
             project_text: String::new(),
             calculates: self.read.values().any(|f| f.calculates),
             uses_file_names: self.read.values().any(|f| f.uses_file_names),
+            uses: self.uses,
         })
     }
 }
 
 /// The property of a sheet with its file's name, now and in KiCad 6.
 const FILE_NAMES: [&str; 2] = ["Sheetfile", "Sheet file"];
-const SHEET_NAMES: [&str; 2] = ["Sheetname", "Sheet name"];
+pub(crate) const SHEET_NAMES: [&str; 2] = ["Sheetname", "Sheet name"];
 
 /// What one `.kicad_sch` file holds, as far as it matters here.
 struct SheetFile {
@@ -771,7 +788,7 @@ struct SheetFile {
     calculates: bool,
     uses_file_names: bool,
     /// Under the names of the text variables for them.
-    title_block: Rc<BTreeMap<String, String>>,
+    title_block: Arc<BTreeMap<String, String>>,
 }
 
 impl SheetFile {
@@ -851,8 +868,8 @@ struct Sub {
     uuid: String,
     name: String,
     file: String,
-    written: Rc<Written>,
-    fields: Rc<BTreeMap<String, String>>,
+    written: Arc<Written>,
+    fields: Arc<BTreeMap<String, String>>,
     base: Settings,
     /// By the path of the sheet it is on, then variant name.
     variants: BTreeMap<String, BTreeMap<String, Settings>>,
@@ -1029,8 +1046,8 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
                     uuid: uuid.into(),
                     name: name.into(),
                     file: sub.into(),
-                    fields: Rc::new(written.others.iter().cloned().collect()),
-                    written: Rc::new(written),
+                    fields: Arc::new(written.others.iter().cloned().collect()),
+                    written: Arc::new(written),
                     base,
                     variants,
                 });
@@ -1060,7 +1077,7 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
 
 /// A symbol that names a net and is no part. Older libraries have such symbols
 /// without the mark: a single pin that takes or gives power.
-fn is_power_symbol(library: &Node) -> bool {
+pub(crate) fn is_power_symbol(library: &Node) -> bool {
     let units = lists(library, "symbol");
     let mut pins = units.flat_map(|unit| lists(unit, "pin"));
     let single = match (pins.next(), pins.next()) {
@@ -1191,19 +1208,19 @@ pub(crate) fn value<'a>(node: &'a Node, name: &'a str) -> Option<&'a str> {
     lists(node, name).next()?.as_list()?.get(1)?.text()
 }
 
-fn number(node: &Node, name: &str) -> Option<u64> {
+pub(crate) fn number(node: &Node, name: &str) -> Option<u64> {
     value(node, name)?.parse().ok()
 }
 
 /// `b` from `(property "name" "b" ...)` directly inside `node`.
-fn property<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
+pub(crate) fn property<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
     let mut found = properties(node).filter(|(n, _)| *n == name);
     found.next().map(|(_, text)| text)
 }
 
 /// The name and text of every property. `(property private "name" "text")` is one
 /// that KiCad leaves out of its netlist.
-fn properties(node: &Node) -> impl Iterator<Item = (&str, &str)> {
+pub(crate) fn properties(node: &Node) -> impl Iterator<Item = (&str, &str)> {
     lists(node, "property").filter_map(|p| {
         let first = property_at(p)?;
         let p = p.as_list()?;

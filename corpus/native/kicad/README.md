@@ -44,6 +44,14 @@ made with the PCBWay plot profile, so native projection is expected to differ
 where that profile applies plot settings (for example mask subtraction on silk);
 each difference must be classified in `manifest.toml`.
 
+## Mad_RP2040 schematics
+
+`mad_rp2040_sheets/old/` and `mad_rp2040_sheets/new/` hold the schematic and project files of
+the same repository at the same two tags, unchanged (MIT). The root has a sheet below it, and
+that one another. Between them the diodes of three key columns moved from the column nets to
+the row nets, and six mounting holes went from 2.2 mm to 3.2 mm. They are used to test the
+places of pins and wires, and the marks on a sheet.
+
 ## Regenerating the oracles
 
 From this directory, run for example:

@@ -466,6 +466,7 @@ pub(crate) mod testing {
             folders: vec![],
             warnings: vec![],
             boards: vec![],
+            source: Default::default(),
         })
     }
 
@@ -630,6 +631,7 @@ mod tests {
             folders: vec![],
             warnings: vec![],
             boards: vec![],
+            source: Default::default(),
         });
         let v = CircuitView::new(&old, &new).unwrap();
         let opened = v.opened(RowDetail::Net(0));
