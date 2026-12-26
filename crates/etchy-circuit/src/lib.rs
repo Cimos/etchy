@@ -31,7 +31,8 @@ pub use rebuild::check_for_tests;
 pub use rebuild::{compare, CompareError, Comparison};
 pub use report::{clean, CircuitReport, Row, RowDetail, Section, SectionKind, SideInfo};
 pub use sheet::{
-    trace, NameKind, Place, PlacedName, PlacedPin, PlacedSheet, PlacedSymbol, Point, Sheet, Traced,
+    trace, NameKind, Place, PlacedName, PlacedPin, PlacedSheet, PlacedSymbol, Point, Sheet, Spot,
+    Traced,
 };
 pub use variants::VariantChange;
 pub use warnings::{grouped, Warning, WarningKind};

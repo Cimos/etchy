@@ -26,7 +26,7 @@ use crate::altium_sheet::{
 use crate::altium_text::{is_formula, Filler, Texts};
 use crate::altium_tree::{read_tree, NewIds, Tree};
 use crate::board_nets::{listed_in_altium, BoardNets};
-use crate::kicad::{folders_of, read_up_to, way_to, Schematic};
+use crate::kicad::{folders_of, read_up_to, way_to, Schematic, Source};
 use crate::names::{new_key, Names, Original, FOLDER};
 use crate::netlist::{is_unit_field, MAX_NETLIST_BYTES};
 use crate::python::{read_with_python, TESTED};
@@ -180,6 +180,7 @@ pub fn load_altium(
         files,
         folders,
         warnings,
+        source: Source::None,
     })
 }
 

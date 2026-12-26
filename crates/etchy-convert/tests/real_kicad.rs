@@ -902,3 +902,283 @@ fn a_net_that_only_one_pin_holds_together_is_cut() {
     assert!(lines.first && has("new: joined on the schematic, apart on the board: GND is"));
     assert!(has("1 pin has pads that are not all on one net (U1.10)"));
 }
+
+/// A symbol with nothing the same on two sides: two units, two drawing styles, a pin that
+/// belongs to every unit, and a pin off the usual grid.
+const ODD: &str = r#"(symbol "T:Odd" (in_bom yes) (on_board yes)
+  (property "Reference" "X" (at 0 0 0)) (property "Value" "Odd" (at 0 0 0))
+  (symbol "Odd_0_0" (pin passive line (at 2.54 7.62 270) (length 2.54) (name "all") (number "1")))
+  (symbol "Odd_1_1" (rectangle (start -2.54 5.08) (end 5.08 -2.54))
+    (pin passive line (at -5.08 1.27 0) (length 2.54) (name "a") (number "2"))
+    (pin passive line (at 7.62 -1.27 180) (length 2.54) (name "b") (number "3")))
+  (symbol "Odd_1_2"
+    (pin passive line (at -6.35 3.81 0) (length 2.54) (name "a") (number "2"))
+    (pin passive line (at 8.89 0.635 180) (length 2.54) (name "b") (number "3")))
+  (symbol "Odd_2_1"
+    (pin passive line (at -10.16 2.54 0) (length 2.54) (name "c") (number "4"))
+    (pin passive line (at 1.27 -8.89 90) (length 2.54) (name "d") (number "5"))))"#;
+
+/// The place that etchy has for a pin is where KiCad connects it. A label is put at every
+/// place, and KiCad's own netlist has to have that pin, and no other, on its net.
+#[test]
+fn kicad_agrees_with_every_place() {
+    let Some(tool) = kicad() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("main.kicad_sch");
+    let root = "11111111-1111-4111-8111-111111111111";
+    let mut symbols = String::new();
+    let mut count = 0;
+    for turn in [0, 90, 180, 270] {
+        for mirror in ["", "(mirror x)", "(mirror y)"] {
+            for (unit, style) in [(1, 1), (1, 2), (2, 1)] {
+                let (x, y) = (
+                    25.4 + 38.1 * (count % 9) as f64,
+                    38.1 * (1 + count / 9) as f64,
+                );
+                count += 1;
+                symbols += &format!(
+                    r#"(symbol (lib_id "T:Odd") (at {x:.2} {y:.2} {turn}) {mirror} (unit {unit})
+  (convert {style}) (in_bom yes) (on_board yes) (dnp no) (uuid "22222222-2222-4222-8222-{count:012}")
+  (property "Reference" "X{count}" (at 0 0 0)) (property "Value" "Odd" (at 0 0 0))
+  (instances (project "main" (path "/{root}" (reference "X{count}") (unit {unit})))))
+"#
+                );
+            }
+        }
+    }
+    let write = |labels: &str| {
+        let text = format!(
+            r#"(kicad_sch (version 20230121) (generator eeschema) (uuid "{root}") (paper "A2")
+(lib_symbols {ODD})
+{labels}{symbols}(sheet_instances (path "/" (page "1"))))"#
+        );
+        fs::write(&file, text).unwrap();
+        load_schematic(&file, &tool, &Cancel::default()).unwrap()
+    };
+
+    let sheets = write("").sheets().unwrap();
+    let [sheet] = &sheets[..] else {
+        panic!("{} sheets", sheets.len())
+    };
+    assert_eq!(sheet.symbols.len(), count);
+    let mut labels = String::new();
+    let mut expected = BTreeMap::new();
+    for symbol in &sheet.symbols {
+        for pin in &symbol.pins {
+            let mm = |n: i64| n as f64 / sheet.units_per_mm;
+            let name = format!("L_{}_{}", symbol.part, pin.number);
+            let id = expected.len();
+            labels += &format!(
+                "(label \"{name}\" (at {} {} 0) (uuid \"33333333-3333-4333-8333-{id:012}\"))\n",
+                mm(pin.at.0),
+                mm(pin.at.1)
+            );
+            expected.insert(
+                format!("/{name}"),
+                format!("{}.{}", symbol.part, pin.number),
+            );
+        }
+    }
+    assert_eq!(expected.len(), 3 * count);
+
+    let schematic = write(&labels);
+    let nets = schematic.circuit.nets().iter();
+    let found: BTreeMap<String, String> = nets
+        .filter(|(name, _)| name.starts_with("/L_"))
+        .map(|(name, net)| {
+            let pins: Vec<String> = net.pins.iter().map(ToString::to_string).collect();
+            (name.clone(), pins.join(" "))
+        })
+        .collect();
+    assert_eq!(found, expected);
+
+    // And with the labels there, every pin can be marked.
+    let sheets = schematic.sheets().unwrap();
+    let traced = etchy_circuit::trace(&sheets, &schematic.circuit)
+        .remove(0)
+        .unwrap();
+    for (net, pin) in &found {
+        let (part, number) = pin.split_once('.').unwrap();
+        let place = traced.place(&etchy_circuit::Pin::new(part, number), net);
+        assert!(
+            matches!(place, etchy_circuit::Place::Proven(_)),
+            "{pin} on {net}"
+        );
+    }
+}
+
+/// How many pins that are on a net with others have a proven place, with those that have
+/// none and the sheets that do not agree with KiCad's nets.
+fn proven(schematic: &etchy_convert::Schematic) -> (usize, Vec<String>, Vec<String>) {
+    let sheets = schematic.sheets().unwrap();
+    let traced = etchy_circuit::trace(&sheets, &schematic.circuit);
+    let (mut good, mut unmarked) = (Vec::new(), Vec::new());
+    for (sheet, traced) in sheets.iter().zip(traced) {
+        match traced {
+            Ok(traced) => good.push(traced),
+            Err(e) => unmarked.push(format!("{}: {e}", sheet.name)),
+        }
+    }
+    let (mut proven, mut missing) = (0, Vec::new());
+    let nets = schematic.circuit.nets().values();
+    for net in nets.filter(|net| net.pins.len() > 1) {
+        for pin in &net.pins {
+            let mut places = good.iter().map(|t| t.place(pin, &net.name));
+            if places.any(|p| matches!(p, etchy_circuit::Place::Proven(_))) {
+                proven += 1;
+            } else {
+                missing.push(format!("{pin} on {}", net.name));
+            }
+        }
+    }
+    (proven, missing, unmarked)
+}
+
+/// Every design that can be compared can also be marked: its sheets agree with KiCad's nets,
+/// and every pin that is on a net with others has a proven place.
+#[test]
+fn every_fixture_can_be_marked() {
+    let Some(tool) = kicad() else { return };
+    let mut all = 0;
+    for folder in [corpus(), corpus().join("../mad_rp2040_sheets")] {
+        for file in contents(&folder).into_keys() {
+            let roots = ["main.kicad_sch", "Mad_RP2040.kicad_sch"];
+            if !roots.iter().any(|name| file.ends_with(name)) {
+                continue;
+            }
+            let Ok(schematic) = load_schematic(&file, &tool, &Cancel::default()) else {
+                continue;
+            };
+            let (good, missing, unmarked) = proven(&schematic);
+            assert!(unmarked.is_empty(), "{}: {unmarked:?}", file.display());
+            assert!(missing.is_empty(), "{}: {missing:?}", file.display());
+            all += good;
+        }
+    }
+    // KiCad 9 can't read the designs with variants.
+    assert!(all > 1400, "{all}");
+}
+
+/// The same for KiCad's own demos, which have what a small design does not.
+#[test]
+fn most_pins_of_every_demo_can_be_marked() {
+    let Some(tool) = kicad() else { return };
+    let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
+        return;
+    };
+    let (mut all, mut good) = (0, 0);
+    for path in contents(Path::new(&demos)).into_keys() {
+        let project = path.extension() == Some(OsStr::new("kicad_pro"));
+        if !project || !path.with_extension("kicad_sch").is_file() {
+            continue;
+        }
+        let Ok(schematic) = load_schematic(&path, &tool, &Cancel::default()) else {
+            continue;
+        };
+        let start = std::time::Instant::now();
+        let (found, missing, unmarked) = proven(&schematic);
+        eprintln!(
+            "{}: {found} of {} pins, {} sheets without marks, {:?}",
+            path.file_stem().unwrap().to_string_lossy(),
+            found + missing.len(),
+            unmarked.len(),
+            start.elapsed()
+        );
+        for line in unmarked.iter().take(4).chain(missing.iter().take(6)) {
+            eprintln!("    {line}");
+        }
+        good += found;
+        all += found + missing.len();
+    }
+    eprintln!("{good} of {all} pins proven");
+    assert!(all > 0 && good * 100 >= all * 95);
+}
+
+/// Reads symbols of the demos turned or mirrored, as a mistake in etchy would. A pin may
+/// then only be proven where another pin of the same part and net really is.
+#[test]
+fn a_symbol_read_wrongly_is_never_proven_in_a_wrong_place() {
+    let Some(tool) = kicad() else { return };
+    let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") else {
+        return;
+    };
+    const PER_SHEET: usize = 25;
+    let (mut tried, mut caught, mut twins) = (0, 0, 0);
+    let mut wrong = Vec::new();
+    for path in contents(Path::new(&demos)).into_keys() {
+        let project = path.extension() == Some(OsStr::new("kicad_pro"));
+        if !project || !path.with_extension("kicad_sch").is_file() {
+            continue;
+        }
+        let Ok(schematic) = load_schematic(&path, &tool, &Cancel::default()) else {
+            continue;
+        };
+        for sheet in schematic.sheets().unwrap() {
+            let step = sheet.symbols.len() / PER_SHEET + 1;
+            for n in (0..sheet.symbols.len()).step_by(step) {
+                let right = &sheet.symbols[n];
+                let sum = |a: i64, b: i64| a + b;
+                let (x, y) = (sum(right.min.0, right.max.0), sum(right.min.1, right.max.1));
+                for how in 0..3 {
+                    let mut read = sheet.clone();
+                    for pin in &mut read.symbols[n].pins {
+                        let (px, py) = pin.at;
+                        pin.at = match how {
+                            0 => (x - px, y - py),
+                            1 => (x - px, py),
+                            _ => (px, y - py),
+                        };
+                    }
+                    if read.symbols[n].pins == right.pins {
+                        continue;
+                    }
+                    tried += 1;
+                    let circuit = &schematic.circuit;
+                    let Ok(traced) = etchy_circuit::trace(&[read], circuit).remove(0) else {
+                        caught += 1;
+                        continue;
+                    };
+                    for pin in &right.pins {
+                        let name = etchy_circuit::Pin::new(&right.part, &pin.number);
+                        let nets = circuit.nets().values();
+                        for net in nets.filter(|net| net.pins.contains(&name)) {
+                            let etchy_circuit::Place::Proven(spots) =
+                                traced.place(&name, &net.name)
+                            else {
+                                continue;
+                            };
+                            for spot in spots.iter().filter(|spot| spot.at != pin.at) {
+                                // The other units of the part are read as they are.
+                                let units = sheet.symbols.iter().filter(|s| s.part == right.part);
+                                let mut units = units.flat_map(|s| &s.pins);
+                                if units.any(|p| p.number == pin.number && p.at == spot.at) {
+                                    continue;
+                                }
+                                let same_net = right.pins.iter().any(|other| {
+                                    let other_name =
+                                        etchy_circuit::Pin::new(&right.part, &other.number);
+                                    other.at == spot.at && net.pins.contains(&other_name)
+                                });
+                                if same_net {
+                                    twins += 1;
+                                } else {
+                                    wrong.push(format!(
+                                        "{} {}: {name} on {} at {:?}, not {:?}, read {how}",
+                                        path.file_stem().unwrap().to_string_lossy(),
+                                        sheet.name,
+                                        net.name,
+                                        spot.at,
+                                        pin.at
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{tried} tried, {caught} sheets refused, {twins} pins on a twin, wrong pins proven:");
+    eprintln!("{} {:#?}", wrong.len(), &wrong[..wrong.len().min(25)]);
+    assert!(tried > 1000 && wrong.is_empty());
+}

@@ -4,13 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs};
 
-use etchy_circuit::{compare, BoardResult, Circuit, CircuitReport, SideInfo, Warning, WarningKind};
+use etchy_circuit::{
+    compare, BoardResult, Circuit, CircuitReport, Sheet, SideInfo, Warning, WarningKind,
+};
 
 use crate::altium_load::altium_files;
 use crate::board_nets::{beside_kicad, board_beside};
+use crate::kicad_places::places;
 use crate::kinds::{is_altium, same_kind};
 use crate::names::{changed_name, new_key, Names, Original, FOLDER};
 use crate::netlist::{major_version, read_with_hints, Hints, Netlist, MAX_NETLIST_BYTES};
@@ -50,6 +54,27 @@ pub struct Schematic {
     pub warnings: Vec<Warning>,
     /// How it agrees with its boards, or why that was not checked.
     pub boards: Vec<BoardResult>,
+    /// What was read, to show the changes on the sheets.
+    pub source: Source,
+}
+
+/// The files of a schematic as they were when it was read.
+#[derive(Clone, Debug, Default)]
+pub enum Source {
+    #[default]
+    None,
+    Kicad(Arc<SheetTree>),
+}
+
+impl Schematic {
+    /// Every use of every sheet, with the places of what is on it. This reads the kept
+    /// files again, so it is done only when a sheet is to be shown.
+    pub fn sheets(&self) -> Result<Vec<Sheet>, ConvertError> {
+        match &self.source {
+            Source::None => Ok(vec![]),
+            Source::Kicad(tree) => places(tree),
+        }
+    }
 }
 
 fn bad<T>(what: String) -> Result<T, ConvertError> {
@@ -208,6 +233,7 @@ pub(crate) fn load_kicad(
         files,
         folders,
         warnings,
+        source: Source::Kicad(Arc::new(tree)),
     })
 }
 
