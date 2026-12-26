@@ -2,7 +2,7 @@
 
 Target: v0.6.0. Stage 5 of
 [`2026-12-23-kicad-altium-compare-design.md`](2026-12-23-kicad-altium-compare-design.md).
-Status: draft, waiting for the owner's approval.
+Status: approved by the owner on 2026-12-26.
 
 Items marked **(owner)** were decided by the owner. Everything else is the author's
 call and can be corrected.
