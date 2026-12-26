@@ -1,0 +1,391 @@
+//! The sheets of a schematic as pictures, drawn by the KiCad that read it.
+//!
+//! KiCad draws a second copy, made from the same bytes that were compared. In the first one
+//! the names of sheets and files are changed to protect the netlist, and that would show.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+use etchy_circuit::Sheet;
+
+use crate::kicad::{is_in_design, quoted, read_up_to, without_paths, EXPORT_LIMIT};
+use crate::names::{new_key, FOLDER};
+use crate::opening::Opener;
+use crate::sheets::{SheetTree, Written};
+use crate::tool::{first_words, is_inside, run_within, Bounds, Cancel, Environment, Tool};
+use crate::{ConvertError, Schematic, Source};
+
+/// One drawing, and all of them together. A large sheet comes to a few MB.
+const MAX_SVG: u64 = 64 * 1024 * 1024;
+const MAX_ALL: u64 = 1024 * 1024 * 1024;
+
+/// How far the size of a drawing may be from that of the sheet, in mm. KiCad rounds it.
+const NEAR: f64 = 0.05;
+
+/// The picture of one use of a sheet, or why there is none.
+#[derive(Debug)]
+pub struct Drawing {
+    /// [`Sheet::id`]
+    pub sheet: String,
+    pub svg: Result<Vec<u8>, String>,
+}
+
+/// Has the design tool draw every sheet. `sheets` is what [`Schematic::sheets`] gave. The
+/// design folder is not touched. No program from it or from a `forbidden` folder is run.
+pub fn draw_sheets(
+    schematic: &Schematic,
+    sheets: &[Sheet],
+    tool: &Tool,
+    forbidden: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Vec<Drawing>, ConvertError> {
+    let Source::Kicad(tree) = &schematic.source else {
+        return Err(ConvertError::Design("this design can't be drawn".into()));
+    };
+    let name = format!("{} {}", tool.name, tool.version);
+    if name != schematic.read_with {
+        let read_with = &schematic.read_with;
+        return Err(ConvertError::Tool(format!(
+            "the design was read with {read_with} and can't be drawn with {name}"
+        )));
+    }
+
+    let kept_out = [schematic.folders.as_slice(), forbidden].concat();
+    if is_inside(&tool.path, &kept_out) {
+        return Err(ConvertError::Tool(format!(
+            "{} is inside a design folder, so etchy will not run it",
+            tool.path.display()
+        )));
+    }
+
+    let key = new_key(|key| is_in_design(key, tree));
+    let failed = |e| ConvertError::file(&env::temp_dir(), e);
+    let temp = tempfile::Builder::new()
+        .prefix(&key)
+        .tempdir()
+        .map_err(failed)?;
+    let [design, output, settings] = [FOLDER, "sheets", "settings"].map(|f| temp.path().join(f));
+    for folder in [&design, &output, &settings] {
+        fs::create_dir(folder).map_err(failed)?;
+    }
+    let names = Names::new(tree);
+    let root = copy(tree, &names, &design)?;
+
+    let args = [
+        "sch",
+        "export",
+        "svg",
+        "--exclude-drawing-sheet",
+        "--no-background-color",
+        "--output",
+    ];
+    let mut args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    args.extend([output.as_os_str(), root.as_os_str()]);
+    let bounds = Bounds {
+        environment: Environment::Most,
+        forbidden: &kept_out,
+        // The user's own colours could be light lines for a dark background.
+        folders: &[("KICAD_CONFIG_HOME", &settings)],
+        output: Some((&output, MAX_ALL)),
+    };
+    let out = run_within(tool, &args, EXPORT_LIMIT, cancel, &bounds)?;
+    if !out.ok {
+        let said = first_words(&out).replace(&*temp.path().to_string_lossy(), "...");
+        return Err(ConvertError::Tool(format!(
+            "{name} could not draw the sheets: {said}"
+        )));
+    }
+
+    let mut left = MAX_ALL;
+    let mut drawings = Vec::new();
+    for sheet in sheets {
+        if cancel.is_cancelled() {
+            return Err(ConvertError::Cancelled);
+        }
+        let svg = match names.drawing(&sheet.id) {
+            Some(file) => read_drawing(&output.join(file), sheet, sheets, &name, &mut left),
+            None => Err("two sheets have names that KiCad can't tell apart".to_string()),
+        };
+        drawings.push(Drawing {
+            sheet: sheet.id.clone(),
+            svg,
+        });
+    }
+    Ok(drawings)
+}
+
+fn read_drawing(
+    file: &Path,
+    sheet: &Sheet,
+    all: &[Sheet],
+    tool: &str,
+    left: &mut u64,
+) -> Result<Vec<u8>, String> {
+    let bytes = read_up_to(file, MAX_SVG + 1).map_err(|_| format!("{tool} did not draw it"))?;
+    let size = bytes.len() as u64;
+    if size > MAX_SVG || size > *left {
+        return Err("its drawing is larger than etchy shows".into());
+    }
+    *left -= size;
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
+    let (Some(w), Some(h)) = (length(&start, "width"), length(&start, "height")) else {
+        return Err(format!("{tool} drew something that is not a sheet"));
+    };
+    if let Some((width, height)) = sheet.page {
+        if (w - width).abs() > NEAR || (h - height).abs() > NEAR {
+            return Err(format!(
+                "its drawing is {w:.0} x {h:.0} mm and the sheet {width:.0} x {height:.0} mm"
+            ));
+        }
+    }
+    // Each use of a sheet has part numbers of its own, so this shows a drawing of another.
+    // A part of several units is written with a letter, as in `U1B`.
+    let drawn: BTreeSet<&str> = descriptions(&bytes)
+        .flat_map(|text| {
+            [
+                text,
+                text.trim_end_matches(|c: char| c.is_ascii_uppercase()),
+            ]
+        })
+        .collect();
+    let has = |sheet: &Sheet| {
+        sheet
+            .symbols
+            .iter()
+            .any(|s| drawn.contains(s.part.as_str()))
+    };
+    if !sheet.symbols.is_empty() && !has(sheet) && all.iter().any(has) {
+        return Err(format!("{tool} drew another sheet in its place"));
+    }
+    Ok(bytes)
+}
+
+/// `width="297.0022mm"` in the first tag.
+fn length(start: &str, name: &str) -> Option<f64> {
+    let tag = &start[start.find("<svg")?..];
+    let tag = &tag[..tag.find('>')?];
+    let value = tag.split_once(&format!(" {name}=\""))?.1;
+    value.split_once("mm\"")?.0.parse().ok()
+}
+
+/// KiCad writes every text that it draws as lines in plain words before them.
+fn descriptions(svg: &[u8]) -> impl Iterator<Item = &str> {
+    const OPEN: &[u8] = b"<desc>";
+    let mut rest = svg;
+    std::iter::from_fn(move || {
+        let at = rest.windows(OPEN.len()).position(|w| w == OPEN)?;
+        rest = &rest[at + OPEN.len()..];
+        let end = rest.iter().position(|b| *b == b'<')?;
+        Some(std::str::from_utf8(&rest[..end]).unwrap_or_default())
+    })
+}
+
+/// The names that KiCad gets. It makes the name of each drawing from those of the sheets,
+/// and a name with a slash or a colon can lead out of the folder it is to write to.
+struct Names {
+    /// By file, a number for each.
+    stems: BTreeMap<PathBuf, String>,
+    /// By the file a sheet symbol is in and its id.
+    sheets: HashMap<(PathBuf, String), String>,
+    /// The drawing of each use, by its id path, if no other has the same.
+    drawings: BTreeMap<String, Option<String>>,
+}
+
+impl Names {
+    fn new(tree: &SheetTree) -> Self {
+        let stems: BTreeMap<PathBuf, String> = (tree.files.iter().zip(1..))
+            .map(|(file, n)| (file.clone(), format!("sheet{n}")))
+            .collect();
+        let mut sheets = HashMap::new();
+        for (file, links) in &tree.links {
+            let mut used = BTreeSet::new();
+            for (written, _) in links {
+                let plain = harmless(&written.name);
+                let mut name = plain.clone();
+                let mut n = 2;
+                while !used.insert(name.to_lowercase()) {
+                    name = format!("{plain}_{n}");
+                    n += 1;
+                }
+                sheets.insert((file.clone(), written.uuid.clone()), name);
+            }
+        }
+
+        // KiCad joins the names of the root's file and of every sheet on the way.
+        let mut stem_of: HashMap<&str, String> = HashMap::new();
+        let files: HashMap<&str, &PathBuf> = tree
+            .uses
+            .iter()
+            .map(|u| (u.id_path.as_str(), &u.file))
+            .collect();
+        // A sheet comes after the one it is on.
+        for used in &tree.uses {
+            let path = used.id_path.as_str();
+            let above = path
+                .rsplit_once('/')
+                .filter(|(above, _)| stem_of.contains_key(above));
+            let stem = match above {
+                Some((above, id)) => {
+                    let name = sheets.get(&(files[above].clone(), id.to_string()));
+                    let name = name.map_or("", String::as_str);
+                    format!("{}-{name}", stem_of[above])
+                }
+                None => stems[&used.file].clone(),
+            };
+            stem_of.insert(path, stem);
+        }
+        let mut count: HashMap<String, usize> = HashMap::new();
+        for stem in stem_of.values() {
+            // Windows takes names that differ in capitals for the same.
+            *count.entry(stem.to_lowercase()).or_default() += 1;
+        }
+        let drawings = stem_of.iter().map(|(path, stem)| {
+            let alone = count[&stem.to_lowercase()] == 1;
+            (path.to_string(), alone.then(|| format!("{stem}.svg")))
+        });
+        let drawings = drawings.collect();
+        Self {
+            stems,
+            sheets,
+            drawings,
+        }
+    }
+
+    fn drawing(&self, id_path: &str) -> Option<&str> {
+        self.drawings.get(id_path)?.as_deref()
+    }
+}
+
+/// The name without what a file name can't have or a text variable needs. The viewer shows
+/// the real one above the drawing.
+fn harmless(name: &str) -> String {
+    const LONGEST: usize = 40;
+    let plain = name.chars().take(LONGEST);
+    let plain = plain.map(|c| match c {
+        c if c.is_alphanumeric() || " -_+=,()".contains(c) => c,
+        _ => '_',
+    });
+    let plain: String = plain.collect();
+    match plain.trim() {
+        "" => "_".into(),
+        name => name.into(),
+    }
+}
+
+/// Writes the copy and gives the way to its root.
+fn copy(tree: &SheetTree, names: &Names, to: &Path) -> Result<PathBuf, ConvertError> {
+    let failed = |e| ConvertError::file(&env::temp_dir(), e);
+    let stem = |file: &Path| {
+        names.stems.get(file).ok_or_else(|| {
+            // Every sheet was read before, so this can't be.
+            ConvertError::Design(format!("{} was not read", file.display()))
+        })
+    };
+    for (file, bytes) in &tree.contents {
+        let mut sheets = Vec::new();
+        for (written, sheet) in tree.links.get(file).into_iter().flatten() {
+            let name = names.sheets.get(&(file.clone(), written.uuid.clone()));
+            let name = name.map_or("_", String::as_str);
+            sheets.push((&**written, name, format!("{}.kicad_sch", stem(sheet)?)));
+        }
+        let bytes = with_names(bytes, &sheets);
+        fs::write(to.join(format!("{}.kicad_sch", stem(file)?)), bytes).map_err(failed)?;
+    }
+    let root = tree.files.first().map_or(Path::new(""), PathBuf::as_path);
+    let root_stem = stem(root)?;
+    if let Some(project) = &tree.project {
+        let opener = Opener::new(root);
+        let name = |name: &str| Ok(format!("{}.kicad_sch", stem(&opener.named(root, name)?)?));
+        // Top-level sheets have their names here.
+        let mut project = project.clone();
+        let tops = project.pointer_mut("/schematic/top_level_sheets");
+        for (n, top) in (1..).zip(tops.and_then(|t| t.as_array_mut()).into_iter().flatten()) {
+            if let Some(top) = top.as_object_mut() {
+                top.insert("name".into(), format!("top{n}").into());
+            }
+        }
+        let project = without_paths(&project, name)?;
+        fs::write(to.join(format!("{root_stem}.kicad_pro")), project).map_err(failed)?;
+    }
+    Ok(to.join(format!("{root_stem}.kicad_sch")))
+}
+
+/// Writes the name and the file of each sheet anew. The name keeps its place and its look,
+/// and the file, which would show etchy's own name, is hidden. Other properties are
+/// written as plain text, as they are for the netlist, and hidden too.
+fn with_names(bytes: &[u8], sheets: &[(&Written, &str, String)]) -> Vec<u8> {
+    let mut changes = Vec::new();
+    for (written, name, file) in sheets {
+        let hidden = "(at 0 0 0) (effects (font (size 1.27 1.27)) hide)";
+        let look = written
+            .name_look
+            .iter()
+            .filter_map(|part| bytes.get(part.clone()));
+        let look: String = look.map(String::from_utf8_lossy).collect();
+        let mut all = format!(
+            "(property \"Sheetname\" {} {})(property \"Sheetfile\" {} {hidden})",
+            quoted(name),
+            if look.is_empty() { hidden } else { &look },
+            quoted(file)
+        );
+        for (name, text) in &written.others {
+            all += &format!("(property {} {} {hidden})", quoted(name), quoted(text));
+        }
+        let mut all = Some(all);
+        for place in &written.places {
+            changes.push((place, all.take().unwrap_or_default()));
+        }
+    }
+    changes.sort_by_key(|(at, _)| at.start);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut done = 0;
+    for (at, text) in changes {
+        out.extend_from_slice(&bytes[done..at.start]);
+        out.extend_from_slice(text.as_bytes());
+        done = at.end;
+    }
+    out.extend_from_slice(&bytes[done..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_name_leads_out_of_the_folder() {
+        for (name, expected) in [
+            ("Power", "Power"),
+            ("USB-C (left)", "USB-C (left)"),
+            ("ünï", "ünï"),
+            ("../../x", "______x"),
+            ("C:D", "C_D"),
+            ("a\\b", "a_b"),
+            ("${SHEETNAME}", "__SHEETNAME_"),
+            ("a.b", "a_b"),
+            ("\u{202e}x\n", "_x_"),
+            ("", "_"),
+            ("  ", "_"),
+        ] {
+            assert_eq!(harmless(name), expected, "{name:?}");
+        }
+        assert_eq!(harmless(&"x".repeat(500)).len(), 40);
+    }
+
+    #[test]
+    fn the_size_of_a_drawing_is_read() {
+        let svg = "<?xml?>\n<svg\n  version=\"1.1\"\n  width=\"297.0022mm\" height=\"210.0072mm\" x=\"1\">";
+        assert_eq!(length(svg, "width"), Some(297.0022));
+        assert_eq!(length(svg, "height"), Some(210.0072));
+        assert_eq!(length("<svg width=\"5px\">", "width"), None);
+        assert_eq!(length("text", "width"), None);
+    }
+
+    #[test]
+    fn the_words_of_a_drawing_are_found() {
+        let svg = b"<desc>R1</desc><g><desc>10k</desc><desc>R2";
+        assert_eq!(descriptions(svg).collect::<Vec<_>>(), ["R1", "10k"]);
+    }
+}

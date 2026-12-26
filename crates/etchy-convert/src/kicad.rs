@@ -238,7 +238,7 @@ pub(crate) fn load_kicad(
 }
 
 /// Whether text is anywhere in the design, as it is written or as it is read.
-fn is_in_design(text: &str, tree: &SheetTree) -> bool {
+pub(crate) fn is_in_design(text: &str, tree: &SheetTree) -> bool {
     let mut files = tree.contents.values();
     let mut paths = tree.files.iter();
     files.any(|bytes| String::from_utf8_lossy(bytes).contains(text))
@@ -388,7 +388,7 @@ struct Copied {
 /// The project file without the settings that name other files. A netlist needs
 /// none of them, and KiCad might open what they name. `sheet` gives the name for each
 /// top-level sheet.
-fn without_paths(
+pub(crate) fn without_paths(
     project: &serde_json::Value,
     sheet: impl Fn(&str) -> Result<String, ConvertError>,
 ) -> Result<Vec<u8>, ConvertError> {
@@ -673,6 +673,7 @@ mod tests {
             places: vec![place(r#"(property "B""#), place(r#"(property "Sheet"#)],
             name: r#"a"b\"#.into(),
             others: vec![("B".into(), "evil".into())],
+            ..Written::default()
         };
         let got = with_sheets(text.as_bytes(), &[(&written, "x-00002.kicad_sch".into())]);
         let expected = concat!(

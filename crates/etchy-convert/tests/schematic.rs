@@ -6,7 +6,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::{env, fs};
 
 use etchy_convert::{
-    compare_schematics, design_files, load_schematic, Cancel, ConvertError, Schematic, Tool,
+    compare_schematics, design_files, draw_sheets, load_schematic, Cancel, ConvertError, Schematic,
+    Tool,
 };
 
 /// The fake tool. `ETCHY_FAKE_KICAD` names it when the tests run on another
@@ -889,4 +890,134 @@ fn many_sheet_properties_are_written_in_one_go() {
     let main = &copied(&seen)["COPY00001.kicad_sch"];
     assert_eq!(main.matches("(property \"P").count(), 200_000);
     assert!(main.contains(r#"(property "P199999" "199999" (at 0 0 0))"#));
+}
+
+const DRAWN: &str = r#"<svg width="297.0022mm" height="210.0072mm"><desc>R1</desc></svg>"#;
+
+/// What the drawing of each sheet came to, or why there is none at all.
+fn drawn(b: &Bench, plan: &str, cancel: &Cancel) -> Result<Vec<Result<usize, String>>, String> {
+    let s = b.load().unwrap();
+    let sheets = s.sheets().unwrap();
+    let before = b.contents();
+    let tool = b.tool("10.0.5", plan);
+    let drawings = draw_sheets(&s, &sheets, &tool, &[], cancel).map_err(|e| e.to_string());
+    assert!(b.contents() == before, "the design folder has changed");
+    let sizes = |svg: Result<Vec<u8>, String>| svg.map(|svg| svg.len());
+    Ok(drawings?.into_iter().map(|d| sizes(d.svg)).collect())
+}
+
+#[test]
+fn a_drawing_goes_with_its_sheet() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.write("drawn.svg", DRAWN);
+    // A symbol with no place is on no sheet.
+    for name in ["main", "sheets/psu"] {
+        let file = b.path(&format!("design/{name}.kicad_sch"));
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(file, text.replace("(unit 1)", "(unit 1) (at 10 10 0)")).unwrap();
+    }
+    let plan = format!("draw {}", b.path("drawn.svg").display());
+    let none = Cancel::default();
+    // Only the root is drawn, and the sheet below says so.
+    let missing = Err("KiCad 10.0.5 did not draw it".to_string());
+    assert_eq!(drawn(&b, &plan, &none), Ok(vec![Ok(DRAWN.len()), missing]));
+
+    // The part on it is one of the other sheet.
+    b.write("drawn.svg", &DRAWN.replace("R1", "R3"));
+    let found = drawn(&b, &plan, &none).unwrap();
+    let other = "KiCad 10.0.5 drew another sheet in its place";
+    assert_eq!(found[0], Err(other.to_string()));
+
+    for wrong in ["", "<svg>", "<svg width=\"5px\" height=\"5px\">", "text"] {
+        b.write("drawn.svg", wrong);
+        let found = drawn(&b, &plan, &none).unwrap();
+        let why = "KiCad 10.0.5 drew something that is not a sheet";
+        assert_eq!(found[0], Err(why.to_string()), "{wrong}");
+    }
+}
+
+#[test]
+fn a_drawing_of_another_size_is_refused() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.sheet(
+        "main",
+        &["R1", "R2"],
+        r#"(paper "A3") (sheet (uuid "sub") (property "Sheetname" "psu")
+        (property "Sheetfile" "sheets/psu.kicad_sch"))"#,
+    );
+    b.write("drawn.svg", DRAWN);
+    let plan = format!("draw {}", b.path("drawn.svg").display());
+    let found = drawn(&b, &plan, &Cancel::default()).unwrap();
+    let why = "its drawing is 297 x 210 mm and the sheet 420 x 297 mm";
+    assert_eq!(found[0], Err(why.to_string()));
+}
+
+#[test]
+fn a_tool_that_can_not_draw_is_named() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let none = Cancel::default();
+    let error = drawn(&b, "complain no display\nexit 3", &none).unwrap_err();
+    assert_eq!(error, "KiCad 10.0.5 could not draw the sheets: no display");
+    let too_much = drawn(&b, "sparse big.svg 1100\nsleep 5", &none).unwrap_err();
+    assert!(too_much.contains("wrote over 1024 MiB"), "{too_much}");
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert!(drawn(&b, "sleep 60", &cancel).is_err());
+
+    // Another version could draw another thing than was compared.
+    let s = b.load().unwrap();
+    let tool = b.tool("9.0.0", "");
+    let error = draw_sheets(&s, &[], &tool, &[], &none)
+        .unwrap_err()
+        .to_string();
+    let why = "the design was read with KiCad 10.0.5 and can't be drawn with KiCad 9.0.0";
+    assert_eq!(error, why);
+    // Nor is a program run that is in a design folder.
+    let tool = b.tool("10.0.5", "");
+    let folder = [b.path("")];
+    let error = draw_sheets(&s, &[], &tool, &folder, &none)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("etchy will not run it"), "{error}");
+}
+
+/// KiCad makes file names of sheet names, so it gets harmless ones, and none of the names
+/// and texts that etchy had to change for the netlist.
+#[test]
+fn kicad_draws_a_copy_with_harmless_names() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    b.sheet(
+        "main",
+        &["R1", "R2"],
+        r#"(text "kept as it is" (at 1 2 0)) (sheet (uuid "sub")
+            (property "Sheetname" "../C:x" (at 10 20 0) (effects (justify left)))
+            (property "Sheetfile" "sheets/psu.kicad_sch" (at 1 1 0)))"#,
+    );
+    b.write(
+        "design/main.kicad_pro",
+        r#"{"schematic": {"top_level_sheets": [{"filename": "main.kicad_sch", "name": "../C:y"}]}}"#,
+    );
+    let plan = format!("save-folder {}", b.path("copy").display());
+    drawn(&b, &plan, &Cancel::default()).unwrap();
+    let root = fs::read_to_string(b.path("copy/sheet1.kicad_sch")).unwrap();
+    assert!(
+        root.contains(r#"(text "kept as it is" (at 1 2 0))"#),
+        "{root}"
+    );
+    let name = r#"(property "Sheetname" "___C_x" (at 10 20 0)(effects (justify left)))"#;
+    assert!(root.contains(name), "{root}");
+    assert!(
+        root.contains(r#"(property "Sheetfile" "sheet2.kicad_sch" "#),
+        "{root}"
+    );
+    assert!(!root.contains("psu") && !root.contains("../"), "{root}");
+    let project = fs::read_to_string(b.path("copy/sheet1.kicad_pro")).unwrap();
+    assert!(project.contains(r#""name":"top1""#), "{project}");
+    assert!(!project.contains("../"), "{project}");
+    let files = fs::read_dir(b.path("copy")).unwrap().count();
+    assert_eq!(files, 3);
 }

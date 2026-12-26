@@ -80,6 +80,10 @@ pub struct SheetTree {
 pub(crate) struct Written {
     /// Where each of them is.
     pub places: Vec<Range<usize>>,
+    /// The id of the sheet symbol.
+    pub uuid: String,
+    /// Where the place and the look of the drawn name are.
+    pub name_look: Vec<Range<usize>>,
     /// The name of the sheet, which nets and text use.
     pub name: String,
     /// The others, which text on the sheet can use. Neither is a file.
@@ -1025,6 +1029,17 @@ fn parse_file(path: &Path, bytes: &[u8]) -> Result<SheetFile, ConvertError> {
                 let written = Written {
                     places: lists(node, "property")
                         .map(|p| p.span.start.offset..p.span.end.offset)
+                        .collect(),
+                    uuid: uuid.into(),
+                    name_look: lists(node, "property")
+                        .filter(|p| {
+                            let name = property_at(p).and_then(|n| p.as_list()?.get(n)?.text());
+                            let is_name =
+                                |own: &&str| name.is_some_and(|n| n.eq_ignore_ascii_case(own));
+                            SHEET_NAMES.iter().any(is_name)
+                        })
+                        .flat_map(|p| lists(p, "at").chain(lists(p, "effects")))
+                        .map(|n| n.span.start.offset..n.span.end.offset)
                         .collect(),
                     name: name.into(),
                     others: properties(node)

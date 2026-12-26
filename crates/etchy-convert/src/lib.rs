@@ -20,6 +20,7 @@ mod board;
 mod board_copy;
 mod board_nets;
 mod board_plan;
+mod draw;
 mod error;
 mod kicad;
 mod kicad_places;
@@ -47,6 +48,7 @@ pub use board::{
 };
 pub use board_nets::{altium_board_nets, kicad_board_nets, BoardNets};
 pub use board_plan::{plan_board, BoardPlan, UnfilledZone};
+pub use draw::{draw_sheets, Drawing};
 pub use error::ConvertError;
 pub use kicad::{
     compare_schematics, design_files, design_folders, is_schematic, load_schematic,
