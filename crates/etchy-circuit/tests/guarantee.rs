@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use etchy_circuit::{
     check_for_tests, compare, Circuit, CircuitReport, Comparison, Net, NetKind, Part, PartChange,
-    Pin, SideInfo, FIELD_FOOTPRINT, FIELD_VALUE,
+    Pin, SideInfo, SideMarks, Sign, FIELD_FOOTPRINT, FIELD_VALUE,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -623,5 +623,58 @@ proptest! {
             prop_assert_eq!(nets(&old), nets(&new));
             prop_assert_eq!(old.variants(), new.variants());
         }
+    }
+
+    /// Every row marks something in each revision or says why not, and what it marks is
+    /// there: the pin is on that net and the part exists, under that side's own names.
+    #[test]
+    fn every_row_marks_what_is_there((old, new) in edited()) {
+        let (old, new) = (old.circuit(), new.circuit());
+        let c = compare(&old, &new).unwrap();
+        let side = || SideInfo {
+            label: String::new(),
+            parts: 0,
+            nets: 0,
+            variants: 0,
+            warnings: vec![],
+            boards: vec![],
+        };
+        let report = CircuitReport::new(c, side(), side(), "test".into());
+        let (mut lost, mut gained) = (BTreeSet::new(), BTreeSet::new());
+        for section in report.sections() {
+            for row in &section.rows {
+                let detail = row.detail;
+                prop_assert!(detail.is_some(), "{:?} has no detail", row);
+                let marks = report.marks(detail.unwrap());
+                for (marks, circuit, own) in [
+                    (&marks.old, &old, Sign::Lost),
+                    (&marks.new, &new, Sign::Gained),
+                ] {
+                    let SideMarks { pins, parts, nets, note, .. } = marks;
+                    prop_assert_eq!(marks.is_empty(), note.is_some(), "{:?} of {:?}", marks, row);
+                    for mark in pins {
+                        prop_assert_eq!(mark.sign, own);
+                        let on = circuit.nets().get(&mark.net);
+                        prop_assert!(
+                            on.is_some_and(|net| net.pins.contains(&mark.pin)),
+                            "{:?} of {:?}", mark, row
+                        );
+                        let seen = if own == Sign::Lost { &mut lost } else { &mut gained };
+                        let once = seen.insert((mark.pin.clone(), mark.net.clone()));
+                        prop_assert!(once, "{:?} twice", mark);
+                    }
+                    for net in nets {
+                        prop_assert!(circuit.nets().contains_key(net), "{} of {:?}", net, row);
+                    }
+                    for (part, _) in parts {
+                        prop_assert!(circuit.parts().contains_key(part), "{} of {:?}", part, row);
+                    }
+                }
+            }
+        }
+        // And nothing that the list calls lost or gained is left without a mark.
+        let changes = &report.nets.changes;
+        prop_assert_eq!(lost.len(), changes.iter().map(|c| c.lost.len()).sum::<usize>());
+        prop_assert_eq!(gained.len(), changes.iter().map(|c| c.gained.len()).sum::<usize>());
     }
 }

@@ -246,9 +246,11 @@ impl CircuitReport {
         let renumbered: Vec<Row> = self
             .parts
             .iter()
-            .filter_map(|p| match p {
+            .enumerate()
+            .filter_map(|(i, p)| match p {
                 PartChange::Renumbered { old, new } => {
-                    Some(Row::new('=', new, vec![format!("was {}", shown_name(old))]))
+                    let row = Row::new('=', new, vec![format!("was {}", shown_name(old))]);
+                    Some(row.with(RowDetail::Renumbered(i)))
                 }
                 _ => None,
             })
@@ -313,13 +315,22 @@ impl CircuitReport {
         let Some(sheet) = self.nets.sheet_renames.get(sheet) else {
             return vec![];
         };
+        self.nets_of_sheet(sheet)
+            .map(|(old, new)| (clean(&old), clean(&new)))
+            .collect()
+    }
+
+    /// The same names as the design has them.
+    pub(crate) fn nets_of_sheet<'a>(
+        &'a self,
+        sheet: &'a SheetRename,
+    ) -> impl Iterator<Item = (String, String)> + 'a {
         let renamed = self.nets.changes.iter();
         renamed
             .filter(|c| c.kind == NetKind::Renamed)
             .filter_map(|c| Some((c.old.as_ref()?, c.new.as_ref()?)))
             .filter(|(old, new)| is_part_of(sheet, old, new))
-            .map(|(old, new)| (clean(old), clean(new)))
-            .collect()
+            .map(|(old, new)| (old.clone(), new.clone()))
     }
 
     /// The lines after the lists: totals, what was read, and anything the reader
@@ -405,13 +416,14 @@ fn variant_rows(changes: &[VariantChange]) -> Vec<Row> {
     };
     let mut rows: Vec<Row> = Vec::new();
     let mut last: Option<(&str, &str)> = None;
-    for change in changes {
+    for (i, change) in changes.iter().enumerate() {
+        let detail = RowDetail::Variant(i);
         match change {
             VariantChange::Added { variant } => {
-                rows.push(Row::new('+', variant, vec!["new variant".into()]));
+                rows.push(Row::new('+', variant, vec!["new variant".into()]).with(detail));
             }
             VariantChange::Removed { variant } => {
-                rows.push(Row::new('-', variant, vec!["removed".into()]));
+                rows.push(Row::new('-', variant, vec!["removed".into()]).with(detail));
             }
             VariantChange::Field {
                 variant,
@@ -429,7 +441,7 @@ fn variant_rows(changes: &[VariantChange]) -> Vec<Row> {
                     Some(row) if last == Some((variant, designator)) => row.main.push(text),
                     _ => {
                         let text = format!("{}: {text}", clean(designator));
-                        rows.push(Row::new('~', variant, vec![text]));
+                        rows.push(Row::new('~', variant, vec![text]).with(detail));
                     }
                 }
                 last = Some((variant, designator));
@@ -479,6 +491,19 @@ pub enum RowDetail {
     Net(usize),
     /// A place in [`NetChanges::sheet_renames`].
     SheetRename(usize),
+    /// The first change of the part, as a place in [`CircuitReport::parts`].
+    Part(usize),
+    /// A place in [`CircuitReport::parts`].
+    Renumbered(usize),
+    /// The first change of the row, as a place in [`CircuitReport::variants`].
+    Variant(usize),
+}
+
+impl RowDetail {
+    /// Whether the row can show the nets behind it, with their pins or names.
+    pub fn has_nets(self) -> bool {
+        matches!(self, Self::Net(_) | Self::SheetRename(_))
+    }
 }
 
 /// One line of a list. Characters that could hide or forge text are spelled out,
@@ -621,11 +646,13 @@ impl<'a> Facts<'a> {
     /// Changed parts, then added, then removed.
     fn part_rows(&self, changes: &[PartChange]) -> Vec<Row> {
         let mut changed: BTreeMap<&str, Vec<(usize, String)>> = BTreeMap::new();
+        let mut first: BTreeMap<&str, usize> = BTreeMap::new();
         let (mut added, mut removed) = (Vec::new(), Vec::new());
-        for change in changes {
+        for (i, change) in changes.iter().enumerate() {
+            let detail = RowDetail::Part(i);
             match change {
-                PartChange::Added(part) => added.push(self.added_row(part)),
-                PartChange::Removed(part) => removed.push(self.removed_row(part)),
+                PartChange::Added(part) => added.push(self.added_row(part).with(detail)),
+                PartChange::Removed(part) => removed.push(self.removed_row(part).with(detail)),
                 PartChange::Field {
                     designator,
                     field,
@@ -647,6 +674,7 @@ impl<'a> Facts<'a> {
                     if *same_value {
                         text += " (same value, written differently)";
                     }
+                    first.entry(designator).or_insert(i);
                     changed.entry(designator).or_default().push((rank, text));
                 }
                 PartChange::Pin {
@@ -661,6 +689,7 @@ impl<'a> Facts<'a> {
                         (_, None) => format!("pin {number} removed ({})", shown(old)),
                         _ => format!("pin {number} name {} -> {}", shown(old), shown(new)),
                     };
+                    first.entry(designator).or_insert(i);
                     changed
                         .entry(designator)
                         .or_default()
@@ -676,7 +705,8 @@ impl<'a> Facts<'a> {
                 let (main, other): (Vec<_>, Vec<_>) =
                     items.into_iter().partition(|(r, _)| *r < MAIN_FIELDS.len());
                 let texts = |v: Vec<(usize, String)>| v.into_iter().map(|(_, t)| t).collect();
-                let mut row = Row::new('~', designator, texts(main));
+                let detail = RowDetail::Part(first[designator]);
+                let mut row = Row::new('~', designator, texts(main)).with(detail);
                 row.other = texts(other);
                 if row.main.is_empty() {
                     row.main = std::mem::take(&mut row.other);
