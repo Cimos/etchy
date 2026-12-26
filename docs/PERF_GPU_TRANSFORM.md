@@ -19,7 +19,7 @@ culled and the full triangle set is processed each frame.
 
 ### Root cause
 
-`transform_cache` (crates/etchy-gui/src/main.rs) runs **every frame**, on the CPU,
+`transform_cache` (crates/etchy-gui/src/tess.rs) runs **every frame**, on the CPU,
 over every visible cached item:
 
 1. world→screen transform of every triangle vertex (`world_to_screen` per vertex),
