@@ -471,14 +471,31 @@ fn trace_one(sheet: &Sheet, circuit: &Circuit) -> Result<Traced, String> {
 
 impl Traced {
     /// Nothing leads to a pin that joins by its name. Its place is right if the places of
-    /// all the pins beside it are. Those that nothing should lead to do not count.
+    /// all the pins beside it are, and they show which way round the symbol is. Pins on one
+    /// line do not: the symbol could be turned over that line. Pins that nothing should
+    /// lead to do not count.
     fn prove_hidden(&mut self) {
-        let mut beside: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut beside: BTreeMap<usize, BTreeMap<&Nets, BTreeSet<Point>>> = BTreeMap::new();
+        let mut unproven = BTreeSet::new();
         for seen in self.pins.values().flatten().filter(|seen| seen.connected) {
-            *beside.entry(seen.symbol).or_insert(true) &= !seen.proof.is_empty();
+            if seen.proof.is_empty() {
+                unproven.insert(seen.symbol);
+            }
+            let nets = beside.entry(seen.symbol).or_default();
+            nets.entry(&seen.proof).or_default().insert(seen.at);
         }
+        let right: BTreeSet<usize> = beside
+            .into_iter()
+            .filter(|(symbol, nets)| {
+                // Two pins on one net could be taken for each other.
+                let alone = nets.values().filter(|places| places.len() == 1);
+                let places: Vec<Point> = alone.flatten().copied().collect();
+                !unproven.contains(symbol) && !on_one_line(&places)
+            })
+            .map(|(symbol, _)| symbol)
+            .collect();
         for (symbol, pin, at, nets) in std::mem::take(&mut self.hidden) {
-            let right = beside.get(&symbol) == Some(&true);
+            let right = right.contains(&symbol);
             self.pins.entry(pin).or_default().push(Seen {
                 symbol,
                 at,
@@ -517,6 +534,15 @@ impl Traced {
         let only = wires.filter(|(_, nets)| nets.len() == 1 && nets.contains(net));
         only.map(|(n, _)| n).collect()
     }
+}
+
+fn on_one_line(places: &[Point]) -> bool {
+    let [a, rest @ ..] = places else { return true };
+    let from = |p: &Point| (i128::from(p.0 - a.0), i128::from(p.1 - a.1));
+    let Some(b) = rest.iter().map(from).find(|b| *b != (0, 0)) else {
+        return true;
+    };
+    rest.iter().map(from).all(|c| b.0 * c.1 == b.1 * c.0)
 }
 
 /// Whether something with this name can be on the net.
@@ -963,29 +989,50 @@ mod tests {
 
     #[test]
     fn a_hidden_power_pin_does_not_float() {
-        let nets = [("A", "R1.1 R2.1"), ("VCC", "R1.2 R2.2")];
-        let (mut sheet, c) = design(&[R1, R2], &nets);
-        sheet.wires = vec![vec![(0, 0), (50, 0)]];
-        for symbol in &mut sheet.symbols {
-            symbol.pins[1].hidden = true;
-            symbol.pins[1].joins_by_name = true;
-        }
+        // U1 has three pins with wires, and pin 4 that joins `VCC` by its name.
+        let parts = || vec![part("U1", "u", "", 4), part("J1", "j", "", 4)];
+        let nets = [
+            ("A", "U1.1 J1.1"),
+            ("B", "U1.2 J1.2"),
+            ("C", "U1.3 J1.3"),
+            ("VCC", "U1.4 J1.4"),
+        ];
+        let c = circuit(parts(), &nets);
+        let sheet = |third: Point| {
+            let mut sheet = Sheet {
+                symbols: vec![
+                    symbol("U1", &[(0, 0), (10, 0), third, (5, 20)]),
+                    symbol("J1", &[(0, 90), (10, 90), (third.0, 90), (40, 90)]),
+                ],
+                ..Sheet::default()
+            };
+            for n in 0..3 {
+                let [a, b] = [0, 1].map(|s| sheet.symbols[s].pins[n].at);
+                sheet.wires.push(vec![a, b]);
+            }
+            for symbol in &mut sheet.symbols {
+                symbol.pins[3].hidden = true;
+                symbol.pins[3].joins_by_name = true;
+            }
+            sheet
+        };
         let hidden = Place::Proven(vec![Spot {
-            at: (0, 10),
+            at: (5, 20),
             hidden: true,
         }]);
-        assert_eq!(place(&sheet, &c, "R1.2", "VCC"), hidden);
+        let unproven = Place::Unproven { symbol: 0 };
+        assert_eq!(place(&sheet((20, 5)), &c, "U1.4", "VCC"), hidden);
+        // Turned over the line that these pins are on, the symbol would look the same.
+        assert_eq!(place(&sheet((20, 0)), &c, "U1.4", "VCC"), unproven);
         // With a wire to it, it is a pin like any other.
-        sheet.wires.push(vec![(0, 10), (50, 10)]);
-        assert_eq!(place(&sheet, &c, "R1.2", "VCC"), hidden);
-        sheet.wires.pop();
-        // Without proof for the pin beside it there is none for this one.
-        let (_, c) = design(&[R1, R2], &[("A", "R1.1"), ("VCC", "R1.2 R2.2")]);
-        sheet.wires.clear();
-        assert_eq!(
-            place(&sheet, &c, "R1.2", "VCC"),
-            Place::Unproven { symbol: 0 }
-        );
+        let mut wired = sheet((20, 0));
+        wired.wires.push(vec![(5, 20), (40, 90)]);
+        assert_eq!(place(&wired, &c, "U1.4", "VCC"), hidden);
+        // Without proof for a pin beside it there is none for this one.
+        let mut short = sheet((20, 5));
+        short.wires[2] = vec![(20, 5), (20, 50)];
+        short.wires.push(vec![(20, 60), (20, 90)]);
+        assert_eq!(place(&short, &c, "U1.4", "VCC"), unproven);
     }
 
     #[test]

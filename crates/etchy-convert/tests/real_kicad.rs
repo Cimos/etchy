@@ -1055,7 +1055,8 @@ fn every_fixture_can_be_marked() {
             all += good;
         }
     }
-    assert!(all > 1500, "{all}");
+    // KiCad 9 can't read the designs with variants.
+    assert!(all > 1400, "{all}");
 }
 
 /// The same for KiCad's own demos, which have what a small design does not.
@@ -1147,6 +1148,12 @@ fn a_symbol_read_wrongly_is_never_proven_in_a_wrong_place() {
                                 continue;
                             };
                             for spot in spots.iter().filter(|spot| spot.at != pin.at) {
+                                // The other units of the part are read as they are.
+                                let units = sheet.symbols.iter().filter(|s| s.part == right.part);
+                                let mut units = units.flat_map(|s| &s.pins);
+                                if units.any(|p| p.number == pin.number && p.at == spot.at) {
+                                    continue;
+                                }
                                 let same_net = right.pins.iter().any(|other| {
                                     let other_name =
                                         etchy_circuit::Pin::new(&right.part, &other.number);
