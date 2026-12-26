@@ -1247,7 +1247,7 @@ fn every_sheet_is_drawn_whatever_its_name() {
     let before = contents(temp.path());
     let sheets = schematic.sheets().unwrap();
     assert_eq!(sheets.len(), names.len() + 1);
-    let drawings = draw_sheets(&schematic, &sheets, &tool, &[], &Cancel::default()).unwrap();
+    let drawings = draw_sheets(&schematic, &sheets, &[], &Cancel::default()).unwrap();
     assert!(contents(temp.path()) == before);
     for (sheet, drawing) in sheets.iter().zip(&drawings) {
         assert_eq!(sheet.id, drawing.sheet);
@@ -1290,7 +1290,7 @@ fn every_real_sheet_is_drawn() {
         };
         let sheets = schematic.sheets().unwrap();
         let start = std::time::Instant::now();
-        let drawings = draw_sheets(&schematic, &sheets, &tool, &[], &Cancel::default());
+        let drawings = draw_sheets(&schematic, &sheets, &[], &Cancel::default());
         let drawings = drawings.unwrap_or_else(|e| panic!("{}: {e}", root.display()));
         let name = root.file_stem().unwrap().to_string_lossy().into_owned();
         eprintln!("{name}: {} sheets in {:?}", sheets.len(), start.elapsed());

@@ -63,7 +63,8 @@ pub struct Schematic {
 pub enum Source {
     #[default]
     None,
-    Kicad(Arc<SheetTree>),
+    /// With the program that read them, which draws them too.
+    Kicad(Arc<SheetTree>, Tool),
 }
 
 impl Schematic {
@@ -72,7 +73,7 @@ impl Schematic {
     pub fn sheets(&self) -> Result<Vec<Sheet>, ConvertError> {
         match &self.source {
             Source::None => Ok(vec![]),
-            Source::Kicad(tree) => places(tree),
+            Source::Kicad(tree, _) => places(tree),
         }
     }
 }
@@ -233,7 +234,7 @@ pub(crate) fn load_kicad(
         files,
         folders,
         warnings,
-        source: Source::Kicad(Arc::new(tree)),
+        source: Source::Kicad(Arc::new(tree), tool.clone()),
     })
 }
 

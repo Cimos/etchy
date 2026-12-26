@@ -10,6 +10,7 @@ use etchy_circuit::{clean, BoardLines, CircuitReport, PartChange, Pin, Row, RowD
 use etchy_convert::Schematic;
 
 use super::*;
+use crate::sheetview::SheetView;
 
 /// The comparison on screen, with what the user is looking for in it.
 pub(crate) struct CircuitView {
@@ -24,7 +25,14 @@ pub(crate) struct CircuitView {
     /// The text of each row in lower case, for the search.
     texts: Vec<Vec<String>>,
     pub looks: Looks,
+    /// The sheet beside the list, and the row that it shows.
+    pub pane: SheetView,
+    shown: Option<Chosen>,
 }
+
+/// A row: its section, its name and what it is about. After the files are read again it is
+/// found by the first two.
+type Chosen = (usize, String, RowDetail);
 
 /// What the user chose to see. It is kept when the files are read again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +42,8 @@ pub(crate) struct Looks {
     pub show: [bool; 5],
     /// The name on the row that shows its pins.
     pub open_net: Option<String>,
+    /// The row that is shown on its sheet.
+    pub chosen: Option<Chosen>,
 }
 
 impl Default for Looks {
@@ -42,6 +52,7 @@ impl Default for Looks {
             search: String::new(),
             show: [true; 5],
             open_net: None,
+            chosen: None,
         }
     }
 }
@@ -102,7 +113,61 @@ impl CircuitView {
             new: new.clone(),
             texts,
             looks: Looks::default(),
+            pane: SheetView::default(),
+            shown: None,
         })
+    }
+
+    /// Whether the sheets of both revisions can be drawn.
+    fn can_draw(&self) -> bool {
+        let known = |s: &Schematic| !matches!(s.source, etchy_convert::Source::None);
+        known(&self.old) && known(&self.new)
+    }
+
+    /// Every row on screen that can be shown on a sheet, from top to bottom.
+    fn choices(&self) -> Vec<Chosen> {
+        let rows = self.rows().into_iter();
+        let rows = rows.flat_map(|part| part.rows.into_iter().map(move |row| (part.index, row)));
+        rows.filter_map(|(index, row)| Some((index, row.name.clone(), row.detail?)))
+            .collect()
+    }
+
+    /// Goes to the next or the previous row, and stays at the ends.
+    fn step(&mut self, by: isize) {
+        let rows = self.choices();
+        let at = rows
+            .iter()
+            .position(|row| Some(row) == self.looks.chosen.as_ref());
+        let next = match at {
+            Some(at) => at
+                .saturating_add_signed(by)
+                .min(rows.len().saturating_sub(1)),
+            None => 0,
+        };
+        if let Some(row) = rows.into_iter().nth(next) {
+            self.looks.chosen = Some(row);
+        }
+    }
+
+    /// Has the pane show the chosen row. After a reload the same row is looked for in the
+    /// new list.
+    fn follow(&mut self) {
+        if self.looks.chosen == self.shown {
+            return;
+        }
+        if let Some((index, name, detail)) = self.looks.chosen.take() {
+            let rows = self.sections.get(index).map_or(&[][..], |s| &s.rows);
+            let same: Vec<RowDetail> = (rows.iter().filter(|row| row.name == name))
+                .filter_map(|row| row.detail)
+                .collect();
+            let found = same.iter().find(|d| **d == detail).or(same.first());
+            self.looks.chosen = found.map(|detail| (index, name, *detail));
+        }
+        match &self.looks.chosen {
+            Some((_, _, detail)) => self.pane.show(self.report.marks(*detail)),
+            None => self.pane.open = false,
+        }
+        self.shown.clone_from(&self.looks.chosen);
     }
 
     /// The totals, for the title row.
@@ -257,6 +322,7 @@ impl ViewApp {
         };
         let find = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         ui.add_space(4.0);
+        let mut typing = false;
         ui.horizontal(|ui| {
             ui.label("Search");
             let hint = "a part, net or value";
@@ -267,18 +333,55 @@ impl ViewApp {
             if find {
                 field.request_focus();
             }
+            typing = field.has_focus();
             if !view.looks.search.is_empty() && ui.button("Clear").clicked() {
                 view.looks.search.clear();
             }
         });
         ui.add_space(4.0);
 
+        let can_draw = view.can_draw();
+        let mut moved = false;
+        if can_draw {
+            if view.sections.iter().any(|section| section.count > 0) {
+                view.pane.start(&view.old, &view.new, ui.ctx());
+            }
+            if view.pane.open && !typing {
+                let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+                for (key, by) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1)] {
+                    if pressed(key) {
+                        view.step(by);
+                        moved = true;
+                    }
+                }
+                if pressed(egui::Key::Escape) {
+                    view.looks.chosen = None;
+                }
+            }
+            view.follow();
+        }
+        if view.pane.open {
+            let width = ui.available_width();
+            egui::Panel::right("sheet")
+                .resizable(true)
+                .default_size(width * 0.62)
+                .size_range(240.0..=(width - 220.0).max(240.0))
+                .show_inside(ui, |ui| view.pane.ui(ui, (added, removed)));
+            if !view.pane.open {
+                view.looks.chosen = None;
+                view.shown = None;
+            }
+        }
+
         let mut toggled = None;
         let mut clicked: Option<Option<String>> = None;
+        let mut chosen = None;
         let shown = view.rows();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // Clear of the scroll bar.
+                ui.set_max_width(ui.available_width() - 10.0);
                 if view.boards.first {
                     board_lines(ui, &view.boards);
                 }
@@ -299,8 +402,21 @@ impl ViewApp {
                         let is_open = row.detail.is_some_and(RowDetail::has_nets)
                             && view.looks.open_net.as_deref() == Some(row.name.as_str());
                         let id = (part.index, i);
-                        if circuit_row(ui, id, row, is_open, (added, removed)) {
-                            clicked = Some((!is_open).then(|| row.name.clone()));
+                        let name = row.name.clone();
+                        let this = row.detail.map(|detail| (part.index, name, detail));
+                        let is_chosen = this.is_some() && this == view.looks.chosen;
+                        let state = RowState {
+                            is_open: is_open || is_chosen,
+                            can_draw,
+                            scroll_to: is_chosen && moved,
+                        };
+                        if circuit_row(ui, id, row, state, (added, removed)) {
+                            if row.detail.is_some_and(RowDetail::has_nets) {
+                                clicked = Some((!is_open).then(|| row.name.clone()));
+                            }
+                            if can_draw {
+                                chosen = this;
+                            }
                         }
                         if let (true, Some(detail)) = (is_open, row.detail) {
                             opened_row(ui, id, &view.opened(detail), (added, removed));
@@ -320,6 +436,11 @@ impl ViewApp {
         }
         if let Some(open) = clicked {
             view.looks.open_net = open;
+        }
+        if chosen.is_some() {
+            view.looks.chosen = chosen;
+            // The pane opens with the next picture.
+            ui.ctx().request_repaint();
         }
     }
 }
@@ -343,15 +464,25 @@ fn board_lines(ui: &mut egui::Ui, boards: &BoardLines) {
     ui.add_space(10.0);
 }
 
+/// How a row is drawn.
+#[derive(Clone, Copy)]
+struct RowState {
+    is_open: bool,
+    can_draw: bool,
+    /// It was reached with the keyboard and may be out of sight.
+    scroll_to: bool,
+}
+
 /// Draws one row and says whether it was clicked.
 fn circuit_row(
     ui: &mut egui::Ui,
     id: (usize, usize),
     row: &Row,
-    is_open: bool,
+    state: RowState,
     (added, removed): (Color32, Color32),
 ) -> bool {
-    const NAME_WIDTH: f32 = 190.0;
+    // Less beside a sheet, where the list is narrow.
+    let name_width = (ui.available_width() * 0.3).clamp(90.0, 190.0);
     let plain = ui.visuals().text_color();
     let mut clicked = false;
     ui.push_id(id, |ui| {
@@ -360,13 +491,27 @@ fn circuit_row(
             ui.label(mark.color(sign_color(row.mark, added, removed, plain)));
             let name = egui::RichText::new(&row.name).monospace().strong();
             ui.allocate_ui_with_layout(
-                egui::vec2(NAME_WIDTH, 18.0),
+                egui::vec2(name_width, 18.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.set_width(NAME_WIDTH);
-                    if row.detail.is_some_and(RowDetail::has_nets) {
-                        let button = egui::Button::selectable(is_open, name).wrap();
-                        clicked = ui.add(button).on_hover_text("Show every pin").clicked();
+                    ui.set_width(name_width);
+                    let has_nets = row.detail.is_some_and(RowDetail::has_nets);
+                    if has_nets || (state.can_draw && row.detail.is_some()) {
+                        let button = egui::Button::selectable(state.is_open, name).wrap();
+                        let tip = match (state.can_draw, has_nets) {
+                            (true, true) => "Show it on the sheet, with every pin",
+                            (true, false) => "Show it on the sheet",
+                            (false, _) => "Show every pin",
+                        };
+                        let button = ui.add(button).on_hover_text(tip);
+                        if state.scroll_to {
+                            button.scroll_to_me(None);
+                        }
+                        clicked = button.clicked();
+                        if clicked {
+                            // The arrow keys go to the next row, not to the next button.
+                            button.surrender_focus();
+                        }
                     } else {
                         // As far in as the text of a button above or below.
                         let indent = ui.spacing().button_padding.x;
@@ -689,5 +834,59 @@ mod tests {
         Arc::get_mut(&mut other).unwrap().read_with = "KiCad 9.0.9".into();
         assert!(CircuitView::new(&old, &other).is_err());
         assert!(CircuitView::new(&old, &new).is_ok());
+    }
+
+    #[test]
+    fn up_and_down_move_through_the_rows_on_screen() {
+        let mut v = view();
+        let name = |v: &CircuitView| v.looks.chosen.as_ref().map(|c| c.1.clone());
+        let all: Vec<String> = v.choices().into_iter().map(|c| c.1).collect();
+        let every: usize = v.sections.iter().map(|s| s.rows.len()).sum();
+        // Every row has something to show on a sheet, or a reason why not.
+        assert_eq!(all.len(), every);
+        v.step(1);
+        assert_eq!(name(&v), Some(all[0].clone()));
+        v.step(1);
+        assert_eq!(name(&v), Some(all[1].clone()));
+        v.step(-5);
+        assert_eq!(name(&v), Some(all[0].clone()));
+        v.step(500);
+        assert_eq!(name(&v), all.last().cloned());
+        // Rows that a search hides are passed over.
+        v.looks.search = "u4".into();
+        let found: Vec<String> = v.choices().into_iter().map(|c| c.1).collect();
+        assert!(found.len() < all.len() && !found.is_empty());
+        v.looks.chosen = None;
+        v.step(1);
+        assert_eq!(name(&v), Some(found[0].clone()));
+        v.looks.search = "nothing has this".into();
+        v.looks.chosen = None;
+        v.step(1);
+        assert_eq!(name(&v), None);
+    }
+
+    #[test]
+    fn the_chosen_row_is_found_again_after_a_reload() {
+        let mut v = view();
+        v.step(1);
+        v.follow();
+        assert!(v.pane.open);
+        let chosen = v.looks.chosen.clone();
+        // The same files read again, with the row at another place in the list.
+        let mut again = view();
+        again.looks = v.looks.clone();
+        if let Some((_, _, detail)) = &mut again.looks.chosen {
+            *detail = RowDetail::Net(99);
+        }
+        again.follow();
+        assert_eq!(again.looks.chosen, chosen);
+        assert!(again.pane.open);
+        // The change is gone, so there is nothing to show.
+        let (old, _) = pair();
+        let mut same = CircuitView::new(&old, &old).unwrap();
+        same.looks = v.looks.clone();
+        same.follow();
+        assert_eq!(same.looks.chosen, None);
+        assert!(!same.pane.open);
     }
 }

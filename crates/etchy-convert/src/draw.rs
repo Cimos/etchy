@@ -14,7 +14,7 @@ use crate::kicad::{is_in_design, quoted, read_up_to, without_paths, EXPORT_LIMIT
 use crate::names::{new_key, FOLDER};
 use crate::opening::Opener;
 use crate::sheets::{SheetTree, Written};
-use crate::tool::{first_words, is_inside, run_within, Bounds, Cancel, Environment, Tool};
+use crate::tool::{first_words, is_inside, run_within, Bounds, Cancel, Environment};
 use crate::{ConvertError, Schematic, Source};
 
 /// One drawing, and all of them together. A large sheet comes to a few MB.
@@ -32,26 +32,18 @@ pub struct Drawing {
     pub svg: Result<Vec<u8>, String>,
 }
 
-/// Has the design tool draw every sheet. `sheets` is what [`Schematic::sheets`] gave. The
+/// Has the program that read the design draw every sheet. `sheets` is what [`Schematic::sheets`] gave. The
 /// design folder is not touched. No program from it or from a `forbidden` folder is run.
 pub fn draw_sheets(
     schematic: &Schematic,
     sheets: &[Sheet],
-    tool: &Tool,
     forbidden: &[PathBuf],
     cancel: &Cancel,
 ) -> Result<Vec<Drawing>, ConvertError> {
-    let Source::Kicad(tree) = &schematic.source else {
+    let Source::Kicad(tree, tool) = &schematic.source else {
         return Err(ConvertError::Design("this design can't be drawn".into()));
     };
     let name = format!("{} {}", tool.name, tool.version);
-    if name != schematic.read_with {
-        let read_with = &schematic.read_with;
-        return Err(ConvertError::Tool(format!(
-            "the design was read with {read_with} and can't be drawn with {name}"
-        )));
-    }
-
     let kept_out = [schematic.folders.as_slice(), forbidden].concat();
     if is_inside(&tool.path, &kept_out) {
         return Err(ConvertError::Tool(format!(
