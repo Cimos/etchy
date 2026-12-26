@@ -75,7 +75,10 @@ impl Schematic {
     pub fn sheets(&self) -> Result<Vec<Sheet>, ConvertError> {
         match &self.source {
             Source::None => Ok(vec![]),
-            Source::Kicad(tree, _) => places(tree),
+            // Since version 10 KiCad leaves out spaces around the name of a sheet.
+            Source::Kicad(tree, tool) => {
+                places(tree, &self.circuit, !tool.version.starts_with("9."))
+            }
             Source::Altium(source, _) => altium_places(source),
         }
     }

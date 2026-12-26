@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use etchy_circuit::{NameKind, PlacedName, PlacedPin, PlacedSheet, PlacedSymbol, Point, Sheet};
+use etchy_circuit::{
+    Circuit, NameKind, PlacedName, PlacedPin, PlacedSheet, PlacedSymbol, Point, Sheet,
+};
 use etchy_kicad::{parse_tree, Limits, Node};
 
 use crate::sheets::{
@@ -38,7 +40,15 @@ pub(crate) struct Use {
 }
 
 /// Every use of every sheet with what is on it.
-pub(crate) fn places(tree: &SheetTree) -> Result<Vec<Sheet>, ConvertError> {
+pub(crate) fn places(
+    tree: &SheetTree,
+    circuit: &Circuit,
+    trims_names: bool,
+) -> Result<Vec<Sheet>, ConvertError> {
+    let mut numbers: Numbers = HashMap::new();
+    for pin in circuit.nets().values().flat_map(|net| &net.pins) {
+        numbers.entry(&pin.part).or_default().insert(&pin.number);
+    }
     let variables = Variables::new(&tree.variables);
     let mut files: HashMap<&PathBuf, Drawn> = HashMap::new();
     let mut left = MAX_ITEMS;
@@ -73,9 +83,86 @@ pub(crate) fn places(tree: &SheetTree) -> Result<Vec<Sheet>, ConvertError> {
                 "the sheets have over {MAX_ITEMS} pins and wires, more than etchy marks"
             ))
         })?;
-        out.push(drawn.at(used, &variables, &aliases, &mut bus_text)?);
+        let mut sheet = drawn.at(used, &variables, &aliases, &mut bus_text)?;
+        for symbol in &mut sheet.symbols {
+            if let Some(own) = numbers.get(symbol.part.as_str()) {
+                let pins = std::mem::take(&mut symbol.pins).into_iter();
+                symbol.pins = pins.flat_map(|pin| as_in_netlist(pin, own)).collect();
+            }
+        }
+        // As the names of nets have them. A slash in a name is spelled out until here.
+        let name = |name: &str| match trims_names {
+            true => plain(name.trim()),
+            false => plain(name),
+        };
+        let parts: Vec<String> = used.shown.split('/').map(name).collect();
+        sheet.prefix = parts.join("/");
+        if let Some(own) = parts.iter().rfind(|part| !part.is_empty()) {
+            sheet.name.clone_from(own);
+        }
+        for below in &mut sheet.sub_sheets {
+            below.name = name(&below.name);
+        }
+        out.push(sheet);
     }
     Ok(out)
+}
+
+/// The pins of each part that are on a net, by their numbers.
+type Numbers<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
+
+/// The pin under the numbers that the netlist has for it. KiCad 10 makes several pins of one
+/// with the number `[1-3,5]`, and older files have `~` for no number.
+fn as_in_netlist(pin: PlacedPin, own: &BTreeSet<&str>) -> Vec<PlacedPin> {
+    let number = pin.number.as_str();
+    if own.contains(number) {
+        return vec![pin];
+    }
+    let mut numbers = match number {
+        "~" => vec![String::new()],
+        _ => stacked(number),
+    };
+    numbers.retain(|number| own.contains(number.as_str()));
+    if numbers.is_empty() {
+        return vec![pin];
+    }
+    let with = |number| PlacedPin {
+        number,
+        ..pin.clone()
+    };
+    numbers.into_iter().map(with).collect()
+}
+
+/// `[1,A3-A5]` is 1, A3, A4 and A5. Anything else is one number and gives nothing.
+fn stacked(text: &str) -> Vec<String> {
+    /// More pins than any part has.
+    const MOST: u64 = 10_000;
+    let mut out = BTreeSet::new();
+    let inner = text.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+    let mut left = MOST;
+    for piece in inner.unwrap_or_default().split(',').map(str::trim) {
+        let split = |end: &str| {
+            let end = end.trim();
+            let letters = end.trim_end_matches(|c: char| c.is_ascii_digit());
+            let number: u64 = end[letters.len()..].parse().ok()?;
+            Some((letters.to_string(), number))
+        };
+        let range = piece.split_once('-');
+        match range.and_then(|(a, b)| Some((split(a)?, split(b)?))) {
+            Some(((letters, from), (same, to))) if letters == same && from <= to => {
+                let Some(rest) = left.checked_sub(to - from) else {
+                    return vec![];
+                };
+                left = rest;
+                out.extend((from..=to).map(|n| format!("{letters}{n}")));
+            }
+            _ if piece.is_empty() => {}
+            _ => {
+                out.insert(piece.to_string());
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Names for several bus lines, with what they stand for.
@@ -362,6 +449,7 @@ impl Drawn {
             units_per_mm: UNITS_PER_MM as f64,
             // KiCad puts a junction wherever a wire ends on another.
             ends_join_lines: false,
+            kinds_join: true,
             symbols,
             wires: self.wires.clone(),
             junctions: self.junctions.clone(),
@@ -604,6 +692,33 @@ mod tests {
     use super::*;
 
     /// KiCad's own netlist confirms these, in `tests/real_kicad.rs`.
+    #[test]
+    fn stacked_numbers_are_the_pins_of_the_netlist() {
+        assert_eq!(stacked("[1-3]"), ["1", "2", "3"]);
+        assert_eq!(stacked("[1, 15,A3-A5]"), ["1", "15", "A3", "A4", "A5"]);
+        for other in ["1-3", "[1", "[]", "[1-99999999999]", "[1-9000,1-9000]", ""] {
+            assert!(stacked(other).is_empty(), "{other}");
+        }
+        assert_eq!(stacked("[A1-B3]"), ["A1-B3"]);
+        let get = |number: &str, own: &[&str]| -> Vec<String> {
+            let pin = PlacedPin {
+                number: number.into(),
+                ..PlacedPin::default()
+            };
+            let own = own.iter().copied().collect();
+            as_in_netlist(pin, &own)
+                .into_iter()
+                .map(|p| p.number)
+                .collect()
+        };
+        assert_eq!(get("[1-3]", &["1", "2", "3", "4"]), ["1", "2", "3"]);
+        // KiCad 9 has it as one pin.
+        assert_eq!(get("[1-3]", &["[1-3]", "4"]), ["[1-3]"]);
+        assert_eq!(get("~", &["", "1"]), [""]);
+        assert_eq!(get("~", &["~"]), ["~"]);
+        assert_eq!(get("7", &["1"]), ["7"]);
+    }
+
     #[test]
     fn a_symbol_is_turned_and_then_mirrored() {
         let place = |turns, mirror: &str| {

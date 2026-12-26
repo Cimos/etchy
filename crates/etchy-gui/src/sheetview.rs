@@ -321,6 +321,8 @@ fn frame_of(points: &[Mm]) -> Option<(Mm, Mm)> {
 /// A part of a sheet to be drawn at a size.
 struct Want {
     key: (bool, usize),
+    /// All of the sheet, to be under the part on screen.
+    is_whole: bool,
     min: Mm,
     max: Mm,
     pixels: [u32; 2],
@@ -328,6 +330,7 @@ struct Want {
 
 struct Got {
     key: (bool, usize),
+    is_whole: bool,
     min: Mm,
     max: Mm,
     image: Result<egui::ColorImage, String>,
@@ -340,16 +343,22 @@ const PAPER: Color32 = Color32::from_rgb(245, 244, 239);
 /// Sheets kept ready to be drawn. One of the largest takes some 100 MB.
 const PAGES_KEPT: usize = 4;
 
-/// Draws parts of sheets until nobody asks any more. Only the last wish for each sheet
-/// counts, so that a quick zoom doesn't queue up.
+/// Pictures of sheets that are kept: those on screen, and the last few before them. Each is
+/// some 10 MB, and a design can have hundreds of sheets.
+const PICTURES_KEPT: usize = 8;
+
+/// Draws parts of sheets until nobody asks any more. Only the last part of each sheet that
+/// was asked for counts, so that a quick zoom doesn't queue up.
 fn draw_parts(drawn: &Drawn, wants: &Receiver<Want>, got: &Sender<Got>, ctx: &egui::Context) {
     let mut pages: Vec<((bool, usize), Result<Page, String>)> = Vec::new();
     while let Ok(first) = wants.recv() {
         let mut waiting = vec![first];
         while let Ok(next) = wants.try_recv() {
-            waiting.retain(|want| want.key != next.key);
+            waiting.retain(|want| (want.key, want.is_whole) != (next.key, next.is_whole));
             waiting.push(next);
         }
+        // First what is on screen.
+        waiting.sort_by_key(|want| want.is_whole);
         for want in waiting {
             let at = pages.iter().position(|(key, _)| *key == want.key);
             let page = match at {
@@ -373,10 +382,17 @@ fn draw_parts(drawn: &Drawn, wants: &Receiver<Want>, got: &Sender<Got>, ctx: &eg
             if pages.len() > PAGES_KEPT {
                 drop(pages.remove(0));
             }
-            let Want { key, min, max, .. } = want;
+            let Want {
+                key,
+                is_whole,
+                min,
+                max,
+                ..
+            } = want;
             if got
                 .send(Got {
                     key,
+                    is_whole,
                     min,
                     max,
                     image,
@@ -485,6 +501,10 @@ pub(crate) struct SheetView {
     view: Option<View>,
     moved: Option<Instant>,
     pictures: HashMap<(bool, usize), Pictures>,
+    /// The keys of `pictures`, with the one shown last at the end.
+    recent: Vec<(bool, usize)>,
+    /// Keys are typed somewhere else, so F is not for the sheet.
+    pub typing: bool,
 }
 
 impl Drop for SheetView {
@@ -509,6 +529,15 @@ impl SheetView {
             ctx.request_repaint();
         });
         self.loading = Some(receive);
+    }
+
+    /// Stops the drawing, and waits until its programs and their folders are gone. The
+    /// program ends after this, and would leave them behind.
+    pub fn stop(&mut self, limit: Duration) {
+        self.cancel.cancel();
+        if let Some(loading) = self.loading.take() {
+            let _ = loading.recv_timeout(limit);
+        }
     }
 
     /// Shows what a row marks.
@@ -539,23 +568,27 @@ impl SheetView {
         let Some(got) = &self.got else { return };
         while let Ok(Got {
             key,
+            is_whole,
             min,
             max,
             image,
         }) = got.try_recv()
         {
-            let pictures = self.pictures.entry(key).or_default();
+            // Its sheet can have been left long ago.
+            let Some(pictures) = self.pictures.get_mut(&key) else {
+                continue;
+            };
             match image {
                 Ok(image) => {
                     let name = format!("sheet {key:?}");
                     let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
                     let picture = Picture { texture, min, max };
-                    let is_part = pictures.asked.is_some_and(|(a, b, _)| (a, b) == (min, max));
-                    match is_part {
-                        true => pictures.part = Some(picture),
-                        false if min == (0.0, 0.0) => pictures.whole = Some(picture),
+                    let is_asked = pictures.asked.is_some_and(|(a, b, _)| (a, b) == (min, max));
+                    match (is_whole, is_asked) {
+                        (true, _) => pictures.whole = Some(picture),
+                        (false, true) => pictures.part = Some(picture),
                         // An older wish that has been overtaken.
-                        false => {}
+                        (false, false) => {}
                     }
                 }
                 Err(e) => pictures.error = Some(e),
@@ -656,6 +689,17 @@ impl SheetView {
         drawn.pairs.get(*self.sheets.get(self.at)?).copied()
     }
 
+    /// The larger width and height of the sheets on screen, since both halves have one view.
+    fn page_of_both(&self, drawn: &Drawn) -> Option<Mm> {
+        let pair = self.pair()?;
+        let old = pair.old.filter(|_| self.halves != Halves::New);
+        let new = pair.new.filter(|_| self.halves != Halves::Old);
+        let old = old.and_then(|n| drawn.old.sheets[n].page);
+        let new = new.and_then(|n| drawn.new.sheets[n].page);
+        let larger = |a: Mm, b: Mm| (a.0.max(b.0), a.1.max(b.1));
+        old.into_iter().chain(new).reduce(larger)
+    }
+
     /// The name of the sheet, and the old one too if it had another.
     fn title(&self, pair: Pair) -> String {
         let Some(drawn) = &self.drawn else {
@@ -694,7 +738,8 @@ impl SheetView {
         }
         lines.extend(sheet.and_then(|n| side.sheets[n].note.clone()));
         lines.extend(on.iter().flat_map(|on| on.lines.iter().cloned()));
-        if sheet.is_none() && self.pair().is_some() {
+        // Without any sheets the reason is there already.
+        if sheet.is_none() && side.error.is_none() && self.pair().is_some() {
             lines.push("This sheet is not in this revision".into());
         }
         // A row can stand for hundreds of pins.
@@ -722,6 +767,7 @@ impl SheetView {
         }
         let page = side.sheets[n].page.unwrap_or((297.0, 210.0));
         let all = ((0.0, 0.0), page);
+        let whole = ((0.0, 0.0), self.page_of_both(&drawn).unwrap_or(page));
         let mut view = match self.view {
             Some(view) => view,
             None => {
@@ -733,7 +779,7 @@ impl SheetView {
                 let old = of(&drawn.old, pair.and_then(|p| p.old), &self.marks.old);
                 let new = of(&drawn.new, pair.and_then(|p| p.new), &self.marks.new);
                 let points = points(&old, &new);
-                View::of(frame_of(&points).unwrap_or(all), rect.size())
+                View::of(frame_of(&points).unwrap_or(whole), rect.size())
             }
         };
         let before = view;
@@ -749,12 +795,9 @@ impl SheetView {
                 view.zoom(by, at, rect);
             }
         }
-        if response.double_clicked() {
-            view = View::of(all, rect.size());
-        }
-        let typing = ui.ctx().egui_wants_keyboard_input();
-        if !typing && ui.input(|i| i.key_pressed(egui::Key::F)) {
-            view = View::of(all, rect.size());
+        let fit = !self.typing && ui.input(|i| i.key_pressed(egui::Key::F));
+        if fit || response.double_clicked() {
+            view = View::of(whole, rect.size());
         }
         if self.view.is_none() || before != view {
             self.moved = Some(Instant::now());
@@ -789,6 +832,11 @@ impl SheetView {
         let (Some(view), Some(wants)) = (self.view, &self.wants) else {
             return;
         };
+        self.recent.retain(|other| *other != key);
+        self.recent.push(key);
+        if self.recent.len() > PICTURES_KEPT {
+            self.pictures.remove(&self.recent.remove(0));
+        }
         let pictures = self.pictures.entry(key).or_default();
         if !pictures.asked_whole {
             pictures.asked_whole = true;
@@ -797,6 +845,7 @@ impl SheetView {
             let (min, max) = ((0.0, 0.0), page);
             let _ = wants.send(Want {
                 key,
+                is_whole: true,
                 min,
                 max,
                 pixels,
@@ -827,6 +876,7 @@ impl SheetView {
                     pictures.asked = Some(wish);
                     let _ = wants.send(Want {
                         key,
+                        is_whole: false,
                         min,
                         max,
                         pixels,
@@ -1227,6 +1277,8 @@ mod tests {
         );
         view.take(drawn, &egui::Context::default());
         let words = paint(&mut view);
+        // That it is not in this revision is not known.
+        assert!(!words.iter().any(|w| w.contains("not in this revision")));
         for expected in ["Keys", "-", "KiCad could not draw the sheets"] {
             assert!(
                 words.iter().any(|w| w == expected),
@@ -1256,5 +1308,92 @@ mod tests {
             pairs: vec![],
         };
         assert!(send.send(nothing).is_err());
+    }
+
+    /// A drawn pair of sheets with these sizes in mm, on screen.
+    fn on_view(old: Mm, new: Mm) -> SheetView {
+        let make = |page: Mm| {
+            let mut sheet = sheet("1", "", &[("R1", "A", "B"), ("R2", "A", "B")]);
+            sheet.page = Some(page);
+            vec![sheet]
+        };
+        let mut drawn = drawn(make(old), make(new));
+        for (side, page) in [(&mut drawn.old, old), (&mut drawn.new, new)] {
+            let (w, h) = page;
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}mm\" height=\"{h}mm\" \
+                 viewBox=\"0 0 {w} {h}\"><rect width=\"9\" height=\"9\"/></svg>"
+            );
+            side.drawings = vec![Ok(Arc::new(svg.into_bytes()))];
+        }
+        let mut view = SheetView::default();
+        view.show(RowMarks {
+            old: pins(Sign::Lost, "B", &[("R1", "2")]),
+            new: SideMarks::default(),
+        });
+        view.take(drawn, &egui::Context::default());
+        view
+    }
+
+    #[test]
+    fn the_whole_sheet_and_the_part_on_screen_are_both_drawn() {
+        let mut view = on_view((297.0, 210.0), (297.0, 210.0));
+        let start = Instant::now();
+        let is_done = |view: &SheetView| {
+            let both = view.pictures.values();
+            both.filter(|p| p.whole.is_some() && p.part.is_some())
+                .count()
+                == 2
+        };
+        while !is_done(&view) && start.elapsed() < Duration::from_secs(20) {
+            paint(&mut view);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(is_done(&view));
+        let pictures = &view.pictures[&(true, 0)];
+        assert_eq!(pictures.whole.as_ref().unwrap().max, (297.0, 210.0));
+        assert_ne!(pictures.part.as_ref().unwrap().max, (297.0, 210.0));
+    }
+
+    #[test]
+    fn a_large_and_a_small_sheet_both_fit() {
+        let mut view = on_view((420.0, 297.0), (297.0, 210.0));
+        let drawn = view.drawn.clone().unwrap();
+        assert_eq!(view.page_of_both(&drawn), Some((420.0, 297.0)));
+        view.halves = Halves::New;
+        assert_eq!(view.page_of_both(&drawn), Some((297.0, 210.0)));
+    }
+
+    #[test]
+    fn only_the_last_pictures_are_kept() {
+        let mut view = on_view((297.0, 210.0), (297.0, 210.0));
+        for n in 100..200 {
+            view.recent.push((false, n));
+            view.pictures.insert((false, n), Pictures::default());
+        }
+        view.recent.drain(..100 - PICTURES_KEPT);
+        view.pictures.retain(|key, _| view.recent.contains(key));
+        paint(&mut view);
+        assert_eq!(view.pictures.len(), PICTURES_KEPT);
+        assert!(view.pictures.contains_key(&(true, 0)) && view.pictures.contains_key(&(false, 0)));
+    }
+
+    #[test]
+    fn the_end_of_the_program_waits_for_the_drawing_to_stop() {
+        let mut view = SheetView::default();
+        let (send, receive) = channel();
+        view.loading = Some(receive);
+        let cancel = view.cancel.clone();
+        let thread = std::thread::spawn(move || {
+            while !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            drop(send);
+            Instant::now()
+        });
+        view.stop(Duration::from_secs(10));
+        let stopped = Instant::now();
+        assert!(stopped >= thread.join().unwrap() - Duration::from_millis(5));
     }
 }

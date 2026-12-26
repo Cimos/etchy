@@ -27,6 +27,8 @@ pub struct Sheet {
     /// Whether a wire or a pin that ends on the middle of a wire is joined to it without
     /// a junction.
     pub ends_join_lines: bool,
+    /// Whether labels of different kinds with one text are joined on this sheet.
+    pub kinds_join: bool,
     pub symbols: Vec<PlacedSymbol>,
     pub wires: Vec<Vec<Point>>,
     pub junctions: Vec<Point>,
@@ -151,6 +153,8 @@ struct Seen {
     symbol: usize,
     at: Point,
     hidden: bool,
+    /// It should touch something here and does not.
+    is_loose: bool,
     /// Its net has other pins.
     connected: bool,
     /// What it is joined to, in [`Traced::joined`], if something ends where it is.
@@ -162,11 +166,33 @@ struct Seen {
 /// Follows the wires of every sheet of a design, and from sheet to sheet. An error says why
 /// nothing on that sheet may be marked.
 pub fn trace(sheets: &[Sheet], circuit: &Circuit) -> Vec<Result<Traced, String>> {
+    let nets = nets_by_pin(circuit);
     let mut all: Vec<_> = (sheets.iter())
-        .map(|sheet| trace_one(sheet, circuit))
+        .map(|sheet| trace_one(sheet, circuit, &nets))
         .collect();
+    refuse_loose(&mut all);
     follow_ports(sheets, &mut all);
     all
+}
+
+/// A pin on a net with others has to touch something. One that belongs to every unit, or that
+/// a symbol has twice, is drawn in several places, and any of them will do.
+fn refuse_loose(all: &mut [Result<Traced, String>]) {
+    let traced = all.iter().flatten().flat_map(|t| &t.pins);
+    let wired = traced.filter(|(_, seen)| seen.iter().any(|seen| !seen.is_loose));
+    let wired: BTreeSet<Pin> = wired.map(|(pin, _)| pin.clone()).collect();
+    for sheet in all {
+        let Ok(traced) = sheet else { continue };
+        let mut loose = traced
+            .pins
+            .iter()
+            .filter(|(pin, seen)| seen.iter().any(|seen| seen.is_loose) && !wired.contains(pin));
+        if let Some((pin, _)) = loose.next() {
+            *sheet = Err(format!(
+                "{pin} is on a net with other pins but touches nothing where etchy has it"
+            ));
+        }
+    }
 }
 
 /// A pin that leaves its sheet alone, under another name than its net has, is proven by
@@ -250,8 +276,11 @@ fn root(above: &mut [usize], mut n: usize) -> usize {
     n
 }
 
-fn trace_one(sheet: &Sheet, circuit: &Circuit) -> Result<Traced, String> {
-    let nets = nets_by_pin(circuit);
+fn trace_one(
+    sheet: &Sheet,
+    circuit: &Circuit,
+    nets: &BTreeMap<Pin, Nets>,
+) -> Result<Traced, String> {
     let mut groups = Groups::default();
     let lines = Lines::new(&sheet.wires);
     let mut steps = 0;
@@ -285,7 +314,11 @@ fn trace_one(sheet: &Sheet, circuit: &Circuit) -> Result<Traced, String> {
         if name.kind == NameKind::SheetPin {
             continue;
         }
-        let same = *named.entry((name.kind, &name.text)).or_insert(name.at);
+        let kind = match sheet.kinds_join {
+            true => NameKind::Local,
+            false => name.kind,
+        };
+        let same = *named.entry((kind, &name.text)).or_insert(name.at);
         groups.join(name.at, same);
     }
 
@@ -404,11 +437,8 @@ fn trace_one(sheet: &Sheet, circuit: &Circuit) -> Result<Traced, String> {
             let mut pins = circuit.nets()[net].pins.iter();
             pins.any(|pin| !here.contains(&(*symbol, pin)))
         };
-        if !connects && !touches && !at.hidden && !own.is_empty() && own.iter().all(has_others) {
-            return Err(format!(
-                "{pin} is on a net with other pins but touches nothing where etchy has it"
-            ));
-        }
+        let is_wanted = !at.hidden && !own.is_empty() && own.iter().all(has_others);
+        let is_loose = !connects && !touches && is_wanted;
         let fits = |net: &&String| {
             let named = |name: &&PlacedName| fits(sheet, name, net);
             others || names.is_some_and(|names| names.iter().any(named))
@@ -427,6 +457,7 @@ fn trace_one(sheet: &Sheet, circuit: &Circuit) -> Result<Traced, String> {
             symbol: *symbol,
             at: at.at,
             hidden: at.hidden,
+            is_loose,
             connected: own.iter().any(has_others),
             joined: connects.then(|| number[&group]),
             proof,
@@ -502,6 +533,7 @@ impl Traced {
                 symbol,
                 at,
                 hidden: true,
+                is_loose: false,
                 connected: true,
                 joined: None,
                 proof: if right { nets } else { Nets::new() },
@@ -1179,5 +1211,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_pin_drawn_twice_needs_a_wire_at_only_one_place() {
+        // R1 has its pin 1 at two places, and only the first is wired.
+        let (mut sheet, circuit) = design(
+            &[("R1", (0, 0), (100, 0)), ("R2", (0, 50), (100, 50))],
+            &[("A", "R1.1 R2.1")],
+        );
+        sheet.wires.push(vec![(0, 0), (0, 50)]);
+        let again = PlacedPin {
+            number: "1".into(),
+            at: (0, 900),
+            ..PlacedPin::default()
+        };
+        sheet.symbols[0].pins.push(again);
+        let place = |sheet: &Sheet| {
+            Some(
+                alone(sheet, &circuit)
+                    .ok()?
+                    .place(&Pin::new("R1", "1"), "A"),
+            )
+        };
+        let spot = Spot {
+            at: (0, 0),
+            hidden: false,
+        };
+        assert_eq!(place(&sheet), Some(Place::Proven(vec![spot])));
+        // With neither of them wired one was read wrongly.
+        sheet.symbols[0].pins[0].at = (0, 800);
+        assert_eq!(place(&sheet), None);
+        // The wired one can be on another sheet.
+        let mut other = sheet.clone();
+        other.symbols[0].pins[0].at = (0, 0);
+        sheet.symbols.truncate(1);
+        sheet.wires.clear();
+        assert!(trace(&[sheet, other], &circuit).iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn labels_of_two_kinds_join_only_where_the_tool_does_it() {
+        let (mut sheet, circuit) = design(
+            &[("R1", (0, 0), (100, 0)), ("R2", (0, 50), (100, 50))],
+            &[("/I2C", "R1.1 R2.1")],
+        );
+        sheet.names = vec![
+            name(NameKind::Local, "SDA", (0, 0)),
+            name(NameKind::Port, "SDA", (0, 50)),
+        ];
+        let is_proven = |sheet: &Sheet| {
+            let place = alone(sheet, &circuit)
+                .unwrap()
+                .place(&Pin::new("R1", "1"), "/I2C");
+            matches!(place, Place::Proven(_))
+        };
+        assert!(!is_proven(&sheet));
+        sheet.kinds_join = true;
+        assert!(is_proven(&sheet));
     }
 }

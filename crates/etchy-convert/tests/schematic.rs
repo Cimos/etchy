@@ -928,6 +928,9 @@ fn a_drawing_goes_with_its_sheet() {
     let found = drawn(&b, &plan, &none).unwrap();
     let other = "KiCad 10.0.5 drew another sheet in its place";
     assert_eq!(found[0], Err(other.to_string()));
+    // A word of its own, such as the number of a pin, says nothing when not all are there.
+    b.write("drawn.svg", &DRAWN.replace("R1", "R9"));
+    assert!(drawn(&b, &plan, &none).unwrap()[0].is_ok());
 
     for wrong in ["", "<svg>", "<svg width=\"5px\" height=\"5px\">", "text"] {
         b.write("drawn.svg", wrong);
