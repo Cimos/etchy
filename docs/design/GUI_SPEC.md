@@ -301,6 +301,22 @@ Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad, or tw
 - **A net's pins:** clicking a net opens all its pins, old beside new, with `-`
   for lost and `+` for gained as well as the colour. A sheet rename opens the nets
   it stands for.
+- **On the sheet (KiCad, 0.6.0):** clicking any row opens the sheet beside the list, drawn by
+  the user's own KiCad, and shows the place of the change. Up and Down go through the rows, Esc
+  or Close closes it, and the divider can be dragged.
+  - **Side by side** is the default, with one shared place and zoom. **Old** and **New** show one.
+    Sheets are paired by the id KiCad stores, then by name, then by the most parts in common.
+  - **Marks:** a ring with `-` on a lost pin (old sheet) and with `+` on a gained one (new sheet), a
+    frame with `-`, `+` or `~` around a removed, added or changed part, the net's wires in
+    copper, and a frame around a renamed sheet. The arrows go to the next sheet that has any.
+  - **Only what is certain:** a ring needs proof that the pin is there. Without it the part gets a
+    frame and a line says so. A sheet whose wires do not agree with the nets has no marks and says why.
+  - **Paper:** always light, as KiCad's colours are made for it, and a little paler than the marks.
+    **Full colour** turns that off. The wheel zooms at the pointer, a drag moves, and F or a
+    double click shows the whole sheet. It is drawn again in full detail when it stands still.
+  - **In the background:** the list never waits for it. While KiCad draws, the pane says so and can
+    cancel. If it fails, the list stays and the pane says why.
+  - The frame and title block of the sheet are not drawn. Its name is above it.
 - **Hidden:** the mode picker, Fit, Layers, Measure, Export, the canvas settings
   and every canvas hotkey.
 - **Opening:** Browse, drops, recent pairs and Swap work as for boards. Two

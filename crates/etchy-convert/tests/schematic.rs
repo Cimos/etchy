@@ -899,8 +899,8 @@ fn drawn(b: &Bench, plan: &str, cancel: &Cancel) -> Result<Vec<Result<usize, Str
     let s = b.load().unwrap();
     let sheets = s.sheets().unwrap();
     let before = b.contents();
-    let tool = b.tool("10.0.5", plan);
-    let drawings = draw_sheets(&s, &sheets, &tool, &[], cancel).map_err(|e| e.to_string());
+    b.tool("10.0.5", plan);
+    let drawings = draw_sheets(&s, &sheets, &[], cancel).map_err(|e| e.to_string());
     assert!(b.contents() == before, "the design folder has changed");
     let sizes = |svg: Result<Vec<u8>, String>| svg.map(|svg| svg.len());
     Ok(drawings?.into_iter().map(|d| sizes(d.svg)).collect())
@@ -967,18 +967,10 @@ fn a_tool_that_can_not_draw_is_named() {
     cancel.cancel();
     assert!(drawn(&b, "sleep 60", &cancel).is_err());
 
-    // Another version could draw another thing than was compared.
+    // No program is run that is in a design folder.
     let s = b.load().unwrap();
-    let tool = b.tool("9.0.0", "");
-    let error = draw_sheets(&s, &[], &tool, &[], &none)
-        .unwrap_err()
-        .to_string();
-    let why = "the design was read with KiCad 10.0.5 and can't be drawn with KiCad 9.0.0";
-    assert_eq!(error, why);
-    // Nor is a program run that is in a design folder.
-    let tool = b.tool("10.0.5", "");
     let folder = [b.path("")];
-    let error = draw_sheets(&s, &[], &tool, &folder, &none)
+    let error = draw_sheets(&s, &[], &folder, &none)
         .unwrap_err()
         .to_string();
     assert!(error.contains("etchy will not run it"), "{error}");
