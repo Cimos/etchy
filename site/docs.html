@@ -65,6 +65,17 @@
   footer{padding:34px 0 60px;border-top:1px solid var(--line);color:var(--muted);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:center}
   footer a{color:var(--muted)}
   @media(max-width:560px){ .navlinks a.collapse{display:none} .lead h1{font-size:32px} }
+  .toc{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;margin:22px 0 30px;padding:18px 20px;background:var(--board-2);border:1px solid var(--line);border-radius:12px;font-size:13.5px}
+  .toc strong{display:block;color:var(--copper-2);font-size:11px;letter-spacing:.1em;text-transform:uppercase;margin-bottom:4px}
+  .toc a{display:block;padding:3px 0}
+  h3[id],p[id]{scroll-margin-top:20px}
+  @media(max-width:840px){ .toc{grid-template-columns:repeat(2,minmax(0,1fr))} }
+  pre,code,.i-panel pre.code{font-family:"JetBrains Mono",ui-monospace,monospace;font-variant-ligatures:none}
+  @media(max-width:560px){
+    .wrap{padding:0 16px} pre.code{font-size:12px;padding:12px} code.inline{overflow-wrap:anywhere}
+    .toc{padding:14px;gap:14px}
+    th{display:none} td{display:block;padding:2px 0 10px} td:first-child{border-bottom:0;padding:10px 0 0}
+  }
   /* install method tabs */
   .insttabs{margin:14px 0 8px}
   .i-tabs{display:flex;gap:4px;flex-wrap:wrap}
@@ -72,7 +83,7 @@
   .i-tabs button:hover{color:var(--ink)}
   .i-panel{display:none}
   .i-panel.active{display:block}
-  .i-panel pre.code{border-radius:0 8px 8px 8px;margin:0}
+  .i-panel pre.code{border-radius:0 8px 8px 8px;margin:0;font-size:12.5px}
   .i-tabs button[aria-selected="true"]{background:rgba(232,163,61,.16);color:var(--copper-1)}
 </style>
 </head>
@@ -96,6 +107,13 @@
   </div>
 
   <main id="main-content">
+  <nav class="toc" aria-label="On this page">
+    <div><strong>Install</strong><a href="#install">Install etchy</a></div>
+    <div><strong>Compare</strong><a href="#cli">Fab packs</a><a href="#kicad-schematics">KiCad schematics</a><a href="#kicad-boards">KiCad boards</a><a href="#altium-projects">Altium projects</a><a href="#pdf">Schematic PDFs</a><a href="#git-refs">Two git commits</a><a href="#log">Commit history</a></div>
+    <div><strong>Reference</strong><a href="#flags">Every flag</a><a href="#exit-codes">Exit codes</a><a href="#waivers">Waivers</a><a href="#reports">Reports</a><a href="#json">JSON output</a><a href="#how">How it works</a></div>
+    <div><strong>Use it</strong><a href="#ci">In CI</a><a href="#viewer">The viewer</a><a href="#trust">Trust &amp; limits</a></div>
+  </nav>
+
   <section id="overview">
     <span class="eyebrow">Overview</span>
     <h2>What etchy is</h2>
@@ -139,7 +157,7 @@ docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.5.1 --format summary -- /
 
     <p>Download v0.5.1 from the <a href="https://github.com/Cimos/etchy/releases/tag/v0.5.1">release page</a>.</p>
     <p><strong>Check what you downloaded.</strong> Every release carries a <code class="inline">SHA256SUMS</code> file: download it next to the archive and run <code class="inline">sha256sum -c SHA256SUMS --ignore-missing</code> (<code class="inline">shasum -a 256 -c</code> on macOS). That only shows the download arrived intact, because the same release job wrote the checksums. From v0.3.0, releases also carry a signed build provenance attestation for every file and the container image, which shows it was built by etchy's release workflow from the tagged commit. Check it with the GitHub CLI: <code class="inline">gh attestation verify &lt;file&gt; --repo Cimos/etchy</code>, or <code class="inline">gh attestation verify oci://ghcr.io/cimos/etchy:&lt;tag&gt; --repo Cimos/etchy</code> for the image. They also have CycloneDX SBOMs, <code class="inline">etchy-cli-&lt;tag&gt;.cdx.json</code> and <code class="inline">etchy-viewer-&lt;tag&gt;.cdx.json</code>, listing the crates built into each binary.</p>
-    <p>The <strong>desktop viewer</strong> has its own installers on the <a href="https://github.com/Cimos/etchy/releases">Releases</a> page: <code class="inline">etchy-viewer-v0.5.1-windows-x86_64.msi</code>, <code class="inline">etchy-viewer-v0.5.1-macos-aarch64.dmg</code> (Apple Silicon), <code class="inline">etchy-viewer-v0.5.1-linux-x86_64.AppImage</code>, and <code class="inline">etchy-viewer-v0.5.1-linux-x86_64.deb</code>. The MSI and DEB add the <code class="inline">etchy</code> CLI to PATH; Homebrew links it on macOS with <code class="inline">brew install --cask cimos/etchy/etchy</code>. The AppImage and a DMG opened directly do not put the CLI on PATH. The installers are not code-signed yet: Windows shows a SmartScreen prompt (More info, then Run anyway) and macOS asks you to allow the app once in System Settings, Privacy &amp; Security. A browser build exists, but no hosted viewer is offered yet.</p>
+    <p>The <strong>desktop viewer</strong> has its own installers on the <a href="https://github.com/Cimos/etchy/releases">Releases</a> page: <code class="inline">etchy-viewer-v0.5.1-windows-x86_64.msi</code> (or <code class="inline">winget install Cimos.etchy</code>), <code class="inline">etchy-viewer-v0.5.1-macos-aarch64.dmg</code> (Apple Silicon), <code class="inline">etchy-viewer-v0.5.1-linux-x86_64.AppImage</code>, and <code class="inline">etchy-viewer-v0.5.1-linux-x86_64.deb</code>. The MSI and DEB add the <code class="inline">etchy</code> CLI to PATH; Homebrew links it on macOS with <code class="inline">brew install --cask cimos/etchy/etchy</code>. The AppImage and a DMG opened directly do not put the CLI on PATH. The installers are not code-signed yet: Windows shows a SmartScreen prompt (More info, then Run anyway) and macOS asks you to allow the app once in System Settings, Privacy &amp; Security. A browser build exists, but no hosted viewer is offered yet.</p>
   </section>
 
   <section id="cli">
@@ -173,7 +191,7 @@ drill 0.249 mm: 208 -&gt; 222 holes, 0 -&gt; 0 slots (changed)
 drill total: 218 -&gt; 232 holes, 27 -&gt; 27 slots
 result: differences found — hole counts changed on drill-npth, drill (drill table)</pre>
 
-    <h3 style="font-size:17px;margin:22px 0 4px">Every flag</h3>
+    <h3 id="flags" style="font-size:17px;margin:22px 0 4px">Every flag</h3>
     <table>
       <tr><th>Flag</th><th>What it does</th></tr>
       <tr><td><code>&lt;OLD&gt; &lt;NEW&gt;</code></td><td>The two revisions. Either two directories of Gerber / Excellon / centroid files, two <code>.pdf</code> files, two KiCad schematics or boards, two Altium projects, or two git refs.</td></tr>
@@ -211,22 +229,22 @@ reason = "date code bumped each revision"</pre>
       <li>An unknown layer name, an unknown key, a malformed box, a missing or empty reason, or a file with no <code class="inline">[[waiver]]</code> entries is an error (exit 2). Waivers do not apply to PDF inputs.</li>
     </ul>
 
-    <h3 style="font-size:17px;margin:22px 0 4px">Reports and exports</h3>
+    <h3 id="reports" style="font-size:17px;margin:22px 0 4px">Reports and exports</h3>
     <p>One run can write every output at once — they all come from the same diff computation, so the picture and the numbers can't disagree:</p>
     <pre class="code"><span class="k">etchy</span> old/ new/ --html diff.html --svg overlays/ --format json &gt; diff.json</pre>
 
-    <h3 style="font-size:17px;margin:22px 0 4px">Diff two commits, no checkout</h3>
+    <h3 id="git-refs" style="font-size:17px;margin:22px 0 4px">Diff two commits, no checkout</h3>
     <p>Give etchy two git refs and it reads the committed fab files straight out of the object store. A third argument scopes it to the subdirectory the Gerbers live in:</p>
     <pre class="code"><span class="k">etchy</span> v1.0 HEAD fab/          <span class="c"># &lt;refA&gt; &lt;refB&gt; [subdir]</span>
 <span class="k">etchy</span> --git v1.0 HEAD          <span class="c"># whole repo; prints a scoping note</span></pre>
 
-    <h3 style="font-size:17px;margin:22px 0 4px">Per-commit history: <code class="inline">etchy log</code></h3>
+    <h3 id="log" style="font-size:17px;margin:22px 0 4px">Per-commit history: <code class="inline">etchy log</code></h3>
     <p>Give <code class="inline">etchy log</code> a git range and it walks the first-parent commits that touch the fab pack, newest first, and diffs each one against its first parent through the same loader and diff as the two-ref form — no checkout. Each commit lists the layers it changed with added / removed mm² and region counts. A merge is reported against its first parent, so it shows everything it brought into the branch. A commit that adds or deletes the whole pack is reported as <em>pack added</em> / <em>pack removed</em>, never skipped.</p>
     <pre class="code"><span class="k">etchy</span> log v1.0..HEAD fab/                 <span class="c"># &lt;range&gt; [subdir]</span>
 <span class="k">etchy</span> log main..feature fab/ --format md   <span class="c"># or --format json</span></pre>
     <p>Exit 0 when no commit changed a layer, 1 when one did, 2 on any error — including a commit whose files don't parse, which is named rather than skipped. <code class="inline">--max-commits &lt;N&gt;</code> (default 200) caps the walk; a range with more commits is an error, never a silently truncated history. To diff a directory that is literally named <code class="inline">log</code>, write <code class="inline">./log</code>.</p>
 
-    <h3 style="font-size:17px;margin:22px 0 4px">Schematic PDFs</h3>
+    <h3 id="pdf" style="font-size:17px;margin:22px 0 4px">Schematic PDFs</h3>
     <p>Hand etchy two <code class="inline">.pdf</code> files instead of two directories and it does a page-by-page pixel diff, reporting added / removed / changed pixels and a changed-region count per page. Pages pair by <em>content</em>, not index, so inserting one sheet shows up as a single extra row rather than making every later page look rewritten.</p>
     <pre class="code"><span class="k">$</span> etchy old.pdf new.pdf --out overlays/
 etchy: wrote overlays/page-1.png
@@ -239,15 +257,21 @@ result: differences found</pre>
 
     <h3 id="kicad-schematics" style="font-size:17px;margin:22px 0 4px">KiCad schematics</h3>
     <p>Hand etchy two <code class="inline">.kicad_sch</code> or <code class="inline">.kicad_pro</code> files and it compares the circuits, not the drawings: which parts, values and nets changed. Moving a symbol is not a change; a pin on another net always is. It needs KiCad 9 or 10 installed and runs your own <code class="inline">kicad-cli</code> on a copy, so the design folder is not touched. Set <code class="inline">ETCHY_KICAD_CLI</code> to its full path if it isn't found.</p>
-    <pre class="code"><span class="k">$</span> etchy old/main.kicad_sch new/main.kicad_sch
-NETS (2)
-! 3V3_IMU    lost U4.8, gained U7.3, gained C41.1 (new part)
-! GND        gained C41.2 (new part)
-RENAMED NETS (1)
-= SPI1_CK    now SPI1_SCK
-PARTS (2)
-~ R12        value 10k -&gt; 100k
-+ C41        100nF, 0402: 1 on 3V3_IMU, 2 on GND</pre>
+    <pre class="code"><span class="k">$</span> etchy v0.0.0/Mad_RP2040.kicad_sch v0.0.1/Mad_RP2040.kicad_sch
+NETS (7)
+! /Col0      lost D17.1, lost D18.1, lost D19.1, lost D20.1
+! /Row0      gained D17.1, gained D31.1, gained D45.1
+<span class="c">… five more nets</span>
+PARTS (7)
+~ H10        footprint MountingHole:MountingHole_2.2mm_M2_DIN965 -&gt; MountingHole:MountingHole_3.2mm_M3
+             Config (none) -&gt; (empty)
+<span class="c">… six more parts</span>
+RENUMBERED PARTS (1)
+= U0         was U1
+CHECKED AGAINST THE BOARD
+  both: 349 pins agree with Mad_RP2040.kicad_pcb.
+
+7 net changes, 0 renames, 7 part changes, 1 part renumbered.</pre>
     <p>If the design has its board beside it, etchy also checks that schematic and board join the same pins, and names those that they don't. That is a warning and no change. <code class="inline">--format json|md</code> and <code class="inline">--html</code> work here too.</p>
 
     <h3 id="altium-projects" style="font-size:17px;margin:22px 0 4px">Altium projects</h3>
@@ -263,7 +287,7 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
     <pre class="code"><span class="k">etchy</span> old/main.kicad_pcb new/main.kicad_pcb</pre>
     <p>KiCad plots the board, and etchy checks that every track, via, pad, filled area and hole is in the plots. KiCad 10 also fills the zones of a copy again. If that changes the copper, etchy says the fill is out of date, on which layers and by how much, since a change can be hidden under an old fill. Keep the <code class="inline">.kicad_pro</code> beside the board: this check needs its design rules. KiCad 9 can't do it, and etchy says so.</p>
 
-    <p><strong>Exit codes</strong> — designed for CI. These three are the whole contract:</p>
+    <p id="exit-codes"><strong>Exit codes</strong> — designed for CI. These three are the whole contract:</p>
     <table>
       <tr><th>Code</th><th>Meaning</th></tr>
       <tr><td><code>0</code></td><td>Nothing to block on — either the two revisions are identical, or a gate is configured and the change came in under it</td></tr>
@@ -277,7 +301,7 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
     <h2>One computation, real geometry</h2>
     <ul>
       <li><strong>Same-board only.</strong> etchy uses each file's absolute coordinates and does <em>not</em> auto-align. If the two revisions' extents differ beyond a small tolerance, it errors (“not the same board”) instead of producing a misleading diff.</li>
-      <li><strong>Layer pairing.</strong> Layers are matched by filename and classified by kind (top/inner/bottom copper, mask, silk, paste, drill, outline).</li>
+      <li><strong>Layer pairing.</strong> Layers pair by kind (top, inner or bottom copper, mask, silk, paste, drill, outline), so filenames may differ. When several files have the same kind, matching filenames pair first.</li>
       <li><strong>Polygon boolean.</strong> Each layer is turned into polygons; the diff is a per-layer boolean: <code class="inline">added = new − old</code>, <code class="inline">removed = old − new</code>.</li>
       <li><strong>Magnitudes.</strong> From that one computation it reports changed <strong>area</strong> (mm²) and the <strong>number of regions</strong> added/removed per layer — the numbers you can threshold on in CI.</li>
       <li><strong>Dense boards.</strong> Layers are diffed in parallel, and each layer carries a hard ceiling on how much geometry it will take in, so a malformed or hostile file fails with an error instead of eating the machine.</li>
@@ -358,7 +382,7 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
   <section id="viewer">
     <span class="eyebrow">The viewer</span>
     <h2>See the diff</h2>
-    <p><code class="inline">etchy-gui &lt;old&gt; &lt;new&gt;</code> opens the same diff on screen. It is a separate binary from the CLI, built from a clone (<code class="inline">cargo build --release -p etchy-gui</code>), and the identical code also compiles to WebAssembly and runs in a browser — same layout, same behaviour, no install.</p>
+    <p><code class="inline">etchy-gui &lt;old&gt; &lt;new&gt;</code> opens the same diff on screen. Get it from the <a href="#install">installers</a> for Windows, macOS (Apple Silicon) and Linux, or build it from a clone with <code class="inline">cargo build --release -p etchy-gui</code>. The same code also builds for the browser.</p>
 
     <h3 style="font-size:17px;margin:18px 0 4px">Modes</h3>
     <p>The top bar carries the board labels and a mode segment:</p>
@@ -379,7 +403,8 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
     </ul>
 
     <h3 style="font-size:17px;margin:18px 0 4px">Getting boards in, and around them</h3>
-    <p>Open old / Open new take a folder, a <code class="inline">.zip</code>, or a drag-and-drop. The wheel zooms at the cursor, left-drag pans in every preset, and <code class="inline">F</code> fits the whole board — the only thing that ever reframes the camera. A grid-snapped crosshair reads out live coordinates.</p>
+    <p>Started with no files, the viewer opens a small window with an <strong>Old</strong> and a <strong>New</strong> slot. Browse, or drop a folder, a <code class="inline">.zip</code>, a PDF, a KiCad board or schematic, or an Altium project. The outlined slot takes the next drop, and two things dropped together fill both. Swap them if they are the wrong way round, then press Compare. The pairs you compared last are listed under Recent. One Gerber set can also be viewed on its own.</p>
+    <p>In the viewer, the Open menu has the same choices. The wheel zooms at the cursor, left-drag pans in every preset, and <code class="inline">F</code> fits the whole board — the only thing that ever reframes the camera. A grid-snapped crosshair reads out live coordinates.</p>
     <p><strong>Schematic PDFs open here too</strong>: pass two PDFs and you get the page list with the same modes and per-page overlays. The rasterization resolution is a setting (150 / 200 / 300 DPI), and changing it re-renders the loaded pair.</p>
     <p><strong>KiCad and Altium designs</strong> open in the desktop viewer: KiCad boards on the canvas with every tool, and schematics as a list of changed nets and parts with search. The browser build can't run KiCad or altium_monkey, so it opens fab files and PDFs only.</p>
     <p>Status chips sit bottom-left and only appear when they have something to say — the coordinate readout, how many regions the noise filter is hiding and below what size, and a note when only one of several layers is on screen. That stack is the trust rule made visible: nothing the viewer suppresses goes unaccounted for.</p>
