@@ -2,7 +2,7 @@
 
 # etchy
 
-> **Status: v0.5.2.** Compares Gerber and Excellon fab packs, KiCad and Altium
+> **Status: v0.6.0.** Compares Gerber and Excellon fab packs, KiCad and Altium
 > designs and schematic PDFs, in the command line and a desktop viewer, with
 > prebuilt binaries and a container. The Python predecessor is frozen at
 > [Cimos/Gerber-Diff-Tool](https://github.com/Cimos/Gerber-Diff-Tool) (v0.11).
@@ -70,7 +70,7 @@ add the Action to a repo (full recipe in
 [`docs/ci-recipes/etchy-pr-diff.yml`](docs/ci-recipes/etchy-pr-diff.yml)):
 
 ```yaml
-      - uses: Cimos/etchy@v0.5.2
+      - uses: Cimos/etchy@v0.6.0
         with:
           old: fab/rev-a
           new: fab/rev-b
@@ -153,6 +153,10 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
 If the design has its board beside it, etchy also checks that schematic and board join the
 same pins, and names those that they don't. That is a warning and no change.
 
+**On the sheet** — in the desktop viewer, click a change in a schematic to see it on the
+sheet, old beside new. Your own KiCad or altium_monkey draws the sheet, and etchy rings the
+pins that a net lost or gained.
+
 What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST.md#schematics).
 
 ## Install
@@ -161,8 +165,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.5.2
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.5.2 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.6.0
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.6.0 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.

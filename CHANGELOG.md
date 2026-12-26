@@ -9,10 +9,14 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
 ### Added
 - Viewer: click a change in a KiCad or Altium schematic to see it on the sheet, old beside new.
   Your own KiCad or altium_monkey draws the sheet, and etchy rings the pins that a net lost or
   gained and frames changed parts. A pin is only ringed if its place is proven, and otherwise the viewer says so.
+  On public designs that is about 99 % of the connected pins with KiCad and 99.6 % with Altium.
+  [`docs/TRUST.md`](docs/TRUST.md#marks-on-the-sheet) has the figures and what the marks can't tell.
 
 ## [0.5.2] - 2026-12-27
 
@@ -565,7 +569,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Cimos/etchy/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Cimos/etchy/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Cimos/etchy/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Cimos/etchy/compare/v0.4.0...v0.5.0

@@ -43,8 +43,8 @@ altium_monkey the user has installed. Design in
 A schematic is also checked against its board. All of it works in the command line and
 the viewer.
 **Later:** a built-in KiCad board reader that needs no other program (#122,
-[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), changes
-shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.
+[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), and
+Altium `.PcbDoc` boards.
 
 ---
 
@@ -53,7 +53,7 @@ shown on the schematic sheet (0.6.0), and Altium `.PcbDoc` boards.
 Time estimates are deliberately omitted (solo, open-source cadence); milestones
 are ordered by dependency and each is independently shippable.
 
-### Where we are — 2026-12-25
+### Where we are — 2026-12-27
 
 Phase 0, M1, M2, and **M3 are all done**, and the **GUI shell redesign has
 merged** (requirements in [`REQUIREMENTS.md`](REQUIREMENTS.md) §6–§9, spec in
@@ -89,7 +89,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.5.0 — KiCad and Altium designs | ✅ done | Schematics compared by parts, values and nets; KiCad boards opened directly, with a check for out-of-date copper fills; a schematic checked against its board; released 2026-12-25 |
 | 0.5.1 — fix | ✅ done | The viewer opens on Windows without a graphics driver, as in a virtual machine; released 2026-12-25 |
 | 0.5.2 — fix | ✅ done | The icon on the Windows taskbar stays after an upgrade; released 2026-12-27 |
-| 0.6.0 — changes on the sheet | 🔜 next | Changed parts and nets shown on the drawn schematic sheet, beside the list |
+| 0.6.0 — changes on the sheet | ✅ done | Changed parts and nets shown on the drawn schematic sheet, beside the list, for KiCad and Altium; released 2026-12-27 |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the

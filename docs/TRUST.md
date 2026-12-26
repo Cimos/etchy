@@ -559,8 +559,8 @@ How well this works, measured on public designs for 0.6.0:
 
 | | Pins on a net with others that are ringed | Symbols read wrongly on purpose | Rings on a wrong net |
 |---|---|---|---|
-| KiCad 10, its own demos | 16,925 of 17,165 | 4,569 | 0 |
-| KiCad 9, its own demos | 12,100 of 12,233 | 3,693 | 0 |
+| KiCad 10, its own demos | 16,958 of 17,165 | 4,569 | 0 |
+| KiCad 9, its own demos | 12,133 of 12,233 | 3,693 | 0 |
 | altium_monkey, its examples | 2,669 of 2,680 | 1,044 | 0 |
 
 What it can't tell:
