@@ -932,7 +932,7 @@ pub(crate) fn test_sized_sheet(w: f64, h: f64, x: i32, y: i32) -> TestSheet {
     }
 }
 
-/// Test-support (shared with main.rs's export regression test): a minimal
+/// Test-support (shared with tests.rs's export regression test): a minimal
 /// well-formed single-page PDF (100x100 pt MediaBox) with one filled black
 /// square at (`x`,`y`), size 20 — same synthesis as etchy-pdf's tests.
 #[cfg(all(test, feature = "pdf"))]
