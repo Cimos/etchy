@@ -5,6 +5,7 @@
 
 mod board_check;
 mod board_report;
+mod marks;
 mod model;
 mod nets;
 mod parts;
@@ -18,6 +19,7 @@ mod warnings;
 
 pub use board_check::{check_board, BoardCheck, BoardNet, BoardPins, Mismatch, PinGroup};
 pub use board_report::{BoardLines, BoardResult};
+pub use marks::{PinMark, RowMarks, SideMarks, Sign};
 pub use model::{
     Circuit, CircuitError, Net, Part, Pin, Variant, FIELD_FITTED, FIELD_FOOTPRINT, FIELD_ON_BOARD,
     FIELD_SYMBOL, FIELD_VALUE,

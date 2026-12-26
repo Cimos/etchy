@@ -154,6 +154,9 @@ impl CircuitView {
     pub fn opened(&self, detail: RowDetail) -> Opened {
         let index = match detail {
             RowDetail::Net(index) => index,
+            RowDetail::Part(_) | RowDetail::Renumbered(_) | RowDetail::Variant(_) => {
+                return Opened::default();
+            }
             RowDetail::SheetRename(index) => {
                 let names = self.report.renamed_by_sheet(index);
                 let line = |text| Line { sign: ' ', text };
@@ -293,7 +296,7 @@ impl ViewApp {
                         toggled = Some(part.index);
                     }
                     for (i, row) in part.rows.iter().enumerate() {
-                        let is_open = row.detail.is_some()
+                        let is_open = row.detail.is_some_and(RowDetail::has_nets)
                             && view.looks.open_net.as_deref() == Some(row.name.as_str());
                         let id = (part.index, i);
                         if circuit_row(ui, id, row, is_open, (added, removed)) {
@@ -361,7 +364,7 @@ fn circuit_row(
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(NAME_WIDTH);
-                    if row.detail.is_some() {
+                    if row.detail.is_some_and(RowDetail::has_nets) {
                         let button = egui::Button::selectable(is_open, name).wrap();
                         clicked = ui.add(button).on_hover_text("Show every pin").clicked();
                     } else {
