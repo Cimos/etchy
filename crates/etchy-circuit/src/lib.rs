@@ -10,6 +10,7 @@ mod nets;
 mod parts;
 mod rebuild;
 mod report;
+mod sheet;
 #[cfg(test)]
 mod testing;
 mod variants;
@@ -27,5 +28,8 @@ pub use parts::PartChange;
 pub use rebuild::check_for_tests;
 pub use rebuild::{compare, CompareError, Comparison};
 pub use report::{clean, CircuitReport, Row, RowDetail, Section, SectionKind, SideInfo};
+pub use sheet::{
+    trace, NameKind, Place, PlacedName, PlacedPin, PlacedSheet, PlacedSymbol, Point, Sheet, Traced,
+};
 pub use variants::VariantChange;
 pub use warnings::{grouped, Warning, WarningKind};
