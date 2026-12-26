@@ -25,6 +25,12 @@ const MAX_REACH: f32 = 100.0;
 const MAX_SIDE: f64 = 5_000.0;
 /// The pixels of all pictures on one sheet together.
 const MAX_PICTURE: u64 = 100_000_000;
+/// The bytes of all pictures, counted again wherever one is repeated.
+const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
+/// Groups that need a canvas of their own, such as those that are cut off, and how many of
+/// them may be inside each other. Real drawings have a few, and none inside another.
+const MAX_LAYERS: usize = 1_000;
+const MAX_LAYERS_DEEP: usize = 4;
 /// The most that is drawn at once, for each side.
 pub(crate) const MAX_PIXELS: u32 = 4096;
 
@@ -87,9 +93,8 @@ impl Page {
         let tree = usvg::Tree::from_xmltree(&document, &options_with_no_files())
             .context("the drawing can't be read")?;
         let reach = MAX_REACH * tree.size().width().max(tree.size().height());
-        if !stays_within(tree.root(), reach) {
-            bail!("the drawing has something far outside the sheet");
-        }
+        let mut layers = MAX_LAYERS;
+        check_places(tree.root(), reach, MAX_LAYERS_DEEP, &mut layers)?;
         Ok(Self { size_mm, tree })
     }
 
@@ -139,13 +144,14 @@ fn guarded<T>(work: impl FnOnce() -> T) -> anyhow::Result<T> {
 
 /// Never opens a file. `usvg` would follow a link to one by itself.
 fn options_with_no_files() -> Options<'static> {
-    let left = std::sync::Mutex::new(MAX_PICTURE);
+    let left = std::sync::Mutex::new((MAX_PICTURE, MAX_PICTURE_BYTES));
     Options {
         image_href_resolver: ImageHrefResolver {
             resolve_data: Box::new(move |_, data: Arc<Vec<u8>>, _| {
                 let pixels = png_pixels(&data)?;
                 let mut left = left.lock().ok()?;
-                *left = left.checked_sub(pixels)?;
+                let bytes = left.1.checked_sub(data.len() as u64)?;
+                *left = (left.0.checked_sub(pixels)?, bytes);
                 Some(ImageKind::PNG(data))
             }),
             resolve_string: Box::new(|_, _| None),
@@ -164,22 +170,76 @@ fn png_pixels(data: &[u8]) -> Option<u64> {
     Some(u64::from(number(8)?) * u64::from(number(12)?))
 }
 
-/// Whether everything in a group is less than `reach` away, with what cuts it off.
-fn stays_within(group: &usvg::Group, reach: f32) -> bool {
+/// Refuses a place that is `reach` or more away, and too many layers. `deep` is how many
+/// may still be inside this group and `left` how many in the rest of the drawing.
+fn check_places(
+    group: &usvg::Group,
+    reach: f32,
+    deep: usize,
+    left: &mut usize,
+) -> anyhow::Result<()> {
     let near = |area: usvg::Rect| {
         let sides = [area.left(), area.top(), area.right(), area.bottom()];
         sides.iter().all(|side| side.abs() <= reach)
     };
-    let clip = group.clip_path();
-    clip.is_none_or(|clip| stays_within(clip.root(), reach))
-        && group.children().iter().all(|node| {
-            let area = node.abs_layer_bounding_box().map(|area| area.to_rect());
-            let inside = match node {
-                usvg::Node::Group(group) => stays_within(group, reach),
-                _ => true,
+    const FAR: &str = "the drawing has something far outside the sheet";
+    let mut deep = deep;
+    // KiCad has an empty one for each text.
+    if group.should_isolate() && group.has_children() {
+        let one_less = deep.checked_sub(1).zip(left.checked_sub(1));
+        (deep, *left) = one_less.context("the drawing has too many layers")?;
+    }
+    if let Some(clip) = group.clip_path() {
+        // It is one rectangle, in the units of this group.
+        for node in clip.root().children() {
+            let area = match node {
+                usvg::Node::Path(path) => path.stroke_bounding_box(),
+                node => node.bounding_box(),
             };
-            inside && area.is_none_or(near)
-        })
+            let area = area.and_then(|area| area.transform(group.abs_transform()));
+            if !area.is_some_and(near) {
+                bail!(FAR);
+            }
+        }
+    }
+    for node in group.children() {
+        let area = match node {
+            usvg::Node::Group(group) => {
+                check_places(group, reach, deep, left)?;
+                continue;
+            }
+            // Also for a line, which has no area.
+            usvg::Node::Path(path) => path.abs_stroke_bounding_box(),
+            node => node.abs_bounding_box(),
+        };
+        if !area.is_some_and(near) {
+            bail!(FAR);
+        }
+    }
+    Ok(())
+}
+
+/// Both tools cut things off with one rectangle and nothing else. Clips of clips, or moved
+/// ones, could hide places from [`check_places`] or grow without end.
+fn check_clip(clip: &roxmltree::Node) -> anyhow::Result<()> {
+    let has_only = |node: &roxmltree::Node, names: &[&str]| {
+        let mut attributes = node.attributes();
+        attributes.all(|a| names.contains(&a.name()))
+    };
+    let inside: Vec<_> = clip.children().filter(|n| n.is_element()).collect();
+    let plain = match inside[..] {
+        [] => true,
+        [rect] => {
+            rect.tag_name().name() == "rect"
+                && has_only(&rect, &["x", "y", "width", "height"])
+                && !rect.children().any(|n| n.is_element())
+        }
+        _ => false,
+    };
+    if !plain || !has_only(clip, &["id"]) {
+        bail!("the drawing has a clip that neither tool writes");
+    }
+    Ok(())
 }
 
 /// Whether any number in an attribute is over [`MAX_NUMBER`]. A colour is no number.
@@ -241,6 +301,15 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
         let mut numbers = node.attributes().filter(|a| !is_name(a.name()));
         if numbers.any(|a| has_huge_number(a.value())) {
             bail!("the drawing has a number that no sheet has");
+        }
+        if name == "clipPath" {
+            check_clip(node)?;
+        }
+        let styled = node
+            .attribute("style")
+            .is_some_and(|style| style.contains("clip"));
+        if styled || (node.has_attribute("clip-path") && name != "g") {
+            bail!("the drawing has a clip that neither tool writes");
         }
         let inside = node.children().filter(|n| n.is_element());
         let count = 1 + inside.map(|n| own[&n.id()]).sum::<u64>();
@@ -390,6 +459,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_clip_is_accepted() {
+        let clip = |start: &str, inside: &str| {
+            let rest = r##"<g clip-path="url(#c)"><rect width="9" height="9"/></g>"##;
+            error(&format!(
+                r#"<clipPath id="c"{start}>{inside}</clipPath>{rest}"#
+            ))
+        };
+        let rect = r#"<rect x="1" y="1" width="5" height="5"/>"#;
+        assert_eq!(clip("", rect), "");
+        assert_eq!(clip("", ""), "");
+        for (start, inside) in [
+            (" transform=\"scale(9)\"", rect),
+            (" clipPathUnits=\"objectBoundingBox\"", rect),
+            (" clip-path=\"url(#d)\"", rect),
+            ("", r#"<rect width="5" height="5" transform="scale(9)"/>"#),
+            ("", r##"<rect width="5" height="5" clip-path="url(#d)"/>"##),
+            ("", r##"<use xlink:href="#d"/>"##),
+            ("", "<g/>"),
+            ("", &rect.repeat(2)),
+        ] {
+            assert!(clip(start, inside).contains("clip"), "{start} {inside}");
+        }
+        for other in [
+            r##"<rect width="5" height="5" clip-path="url(#c)"/>"##,
+            r##"<g style="clip-path:url(#c)"/>"##,
+        ] {
+            assert!(error(other).contains("clip"), "{other}");
+        }
+        // The clip has the units of the group that it is for.
+        let moved = r##"<clipPath id="c"><rect width="900000" height="5"/></clipPath>
+            <g transform="scale(0.00001)"><g clip-path="url(#c)"><rect width="9" height="9"/></g></g>"##;
+        assert_eq!(error(moved), "");
+        let far = moved.replace("0.00001", "1");
+        assert!(error(&far).contains("far outside"));
+    }
+
+    #[test]
+    fn layers_have_a_limit() {
+        let start = r#"<g opacity="0.5"><rect width="9" height="9"/><rect width="3" height="3"/>"#;
+        let nested = |deep: usize| start.repeat(deep) + &"</g>".repeat(deep);
+        assert_eq!(error(&nested(4)), "");
+        assert!(error(&nested(5)).contains("too many layers"));
+        assert_eq!(error(&nested(1).repeat(1000)), "");
+        assert!(error(&nested(1).repeat(1001)).contains("too many layers"));
+    }
+
+    #[test]
     fn what_no_tool_writes_is_refused() {
         for name in [
             "filter",
@@ -441,6 +557,9 @@ mod tests {
             r#"<path d="M0 0 A1e38 2 0 0 1 9 9"/>"#,
             r#"<g transform="scale(1000000)"><path d="M0 0 L900000 9"/></g>"#,
             r#"<path d="M0 0 L9 9" stroke="red" stroke-width="900000"/>"#,
+            // A level line has no height.
+            r#"<path d="M0 5 L900000 5" stroke="red" stroke-width="0.1"/>"#,
+            r#"<path d="M0 5 L900000 5" fill="red"/>"#,
             r##"<clipPath id="c"><rect x="900000" width="9" height="9"/></clipPath>
                 <g clip-path="url(#c)"><rect width="9" height="9"/></g>"##,
         ] {
@@ -501,7 +620,7 @@ mod tests {
             <circle cx="1" cy="1" r="1"/></symbol></defs><g transform="rotate(-90.0 5 5) scale(1 1)"
             style="fill:none; stroke:#840000; stroke-width:0.15; stroke-linecap:round;">
             <path d="M1 1 L5 5 Q6 6 7 1 C1 2 3 4 5 6 A3 2 0 0 1 9 9 Z" stroke-dasharray="1 2"/></g>
-            <rect x="1" y="1" width="5" height="5" rx="1" fill="url(#b)" clip-path="url(#c)"/>
+            <g clip-path="url(#c)"><rect x="1" y="1" width="5" height="5" rx="1" fill="url(#b)"/></g>
             <use xlink:href="#a" x="3" y="3" width="4" height="4"/><polygon points="1,2 3,4 5,1"/>
             <image width="4" height="4" xlink:href="data:image/png;base64,{RED}"/>"##
         );
