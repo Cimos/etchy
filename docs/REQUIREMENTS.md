@@ -112,6 +112,7 @@ below is owner-locked; the shell merged to `main` 2026-07-07 (PR chain
 | GUI-13 | **No side is filled by surprise**: the slot the next drop goes to is always marked, and a single pack dropped on a full comparison asks which side it is for. | #389 | ✅ |
 | GUI-14 | **Two KiCad schematics or Altium projects show as a list** instead of a canvas (native only): net changes, renamed nets, parts, variants, renumbered parts, each with a count that folds it, and a search box. A search or a fold never hides a count. Clicking a net shows its pins on both sides, marked by sign as well as colour. Every sheet is watched for changes, Cancel stops the design tool, and controls that need a canvas are hidden. | owner 2026-12-23 | ✅ |
 | GUI-15 | **Two KiCad boards open on the canvas** (native only), with KiCad's version and the layers left out in the warnings chip. A zone with no saved copper stops the load, with "Open anyway" for that load only. A board with Gerbers beside it offers those. The board, its project and its design rules are watched for changes. | owner 2026-12-23 | ✅ |
+| GUI-16 | **A change is shown on its sheet** (native only): clicking a row of a KiCad or Altium schematic opens the sheet beside the list, old beside new, drawn by the user's own KiCad or altium_monkey. Pins that a net lost or gained get a ring, but only where wires and names prove their place; otherwise the part gets a frame and a line says so. A sheet that does not agree with the nets has no marks. | owner 2026-12-26 | ✅ |
 
 ## 7. GUI — viewer behaviour
 
