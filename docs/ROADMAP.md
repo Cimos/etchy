@@ -88,6 +88,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.4.0 — opening and speed | ✅ done | Small opening window with Old and New slots, swap and recent pairs (#389); background loading; fab pack files parsed in parallel; released 2026-12-24 |
 | 0.5.0 — KiCad and Altium designs | ✅ done | Schematics compared by parts, values and nets; KiCad boards opened directly, with a check for out-of-date copper fills; a schematic checked against its board; released 2026-12-25 |
 | 0.5.1 — fix | ✅ done | The viewer opens on Windows without a graphics driver, as in a virtual machine; released 2026-12-25 |
+| 0.5.2 — fix | ✅ done | The icon on the Windows taskbar stays after an upgrade; released 2026-12-27 |
 | 0.6.0 — changes on the sheet | 🔜 next | Changed parts and nets shown on the drawn schematic sheet, beside the list |
 
 ### Phase 0 — Foundations & de-risking ✅

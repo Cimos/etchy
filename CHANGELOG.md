@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-27
+
 ### Fixed
 - The viewer started with two designs opens in the middle of the screen. On a small one
   part of it could be off the edge.
@@ -558,7 +560,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/Cimos/etchy/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Cimos/etchy/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Cimos/etchy/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Cimos/etchy/compare/v0.3.1...v0.4.0
