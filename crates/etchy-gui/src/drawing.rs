@@ -31,6 +31,9 @@ const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
 /// them may be inside each other. Real drawings have a few, and none inside another.
 const MAX_LAYERS: usize = 1_000;
 const MAX_LAYERS_DEEP: usize = 4;
+/// Elements inside each other. Real drawings have under 20, and `usvg` runs out of stack at
+/// some 1,000, which would end the whole program.
+const MAX_DEEP: u32 = 100;
 /// The most that is drawn at once, for each side.
 pub(crate) const MAX_PIXELS: u32 = 4096;
 
@@ -375,6 +378,15 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
     let mut own: HashMap<roxmltree::NodeId, (u64, u64)> = HashMap::new();
     let mut uses = Vec::new();
     let nodes: Vec<roxmltree::Node> = document.descendants().filter(|n| n.is_element()).collect();
+    let mut depth: HashMap<roxmltree::NodeId, u32> = HashMap::new();
+    for node in &nodes {
+        let above = node.parent().and_then(|above| depth.get(&above.id()));
+        let own = above.map_or(0, |above| above + 1);
+        if own > MAX_DEEP {
+            bail!("the drawing has over {MAX_DEEP} elements inside each other");
+        }
+        depth.insert(node.id(), own);
+    }
     for node in nodes.iter().rev() {
         let name = node.tag_name().name();
         if !KNOWN.contains(&name) {
@@ -601,6 +613,14 @@ mod tests {
         }
         let twice = r##"<g id="s"/><g id="s"/><use xlink:href="#s"/>"##;
         assert!(super::tests::error(twice).contains("not the only one"));
+    }
+
+    #[test]
+    fn elements_deep_inside_each_other_are_refused() {
+        let nested = |n: usize| "<g>".repeat(n) + &"</g>".repeat(n);
+        assert_eq!(error(&nested(50)), "");
+        let error = error(&nested(500));
+        assert_eq!(error, "the drawing has over 100 elements inside each other");
     }
 
     #[test]

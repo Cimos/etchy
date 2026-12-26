@@ -1059,6 +1059,102 @@ fn every_fixture_can_be_marked() {
     assert!(all > 1400, "{all}");
 }
 
+/// Things that once took all marks from a sheet: a pin that stands for several, one without a
+/// number, one drawn twice and wired once, and labels of two kinds with one text. The name of
+/// the sheet has a space at its start and a slash.
+#[test]
+fn odd_pins_and_names_do_not_take_the_marks_away() {
+    let Some(tool) = kicad() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let id = |n: usize| format!("55555555-5555-4555-8555-{n:012}");
+    let pin = |number: &str, x: f64, y: f64| {
+        format!(r#"(pin passive line (at {x} {y} 0) (length 1.27) (name "~") (number "{number}"))"#)
+    };
+    let library = format!(
+        r#"(lib_symbols (symbol "T:U" (in_bom yes) (on_board yes) (property "Reference" "U" (at 0 0 0))
+  (property "Value" "U" (at 0 0 0)) (symbol "U_1_1" {} {} {} {}))
+  (symbol "T:R" (in_bom yes) (on_board yes) (property "Reference" "R" (at 0 0 0))
+  (property "Value" "R" (at 0 0 0)) (symbol "R_1_1" {} {})))"#,
+        pin("[1-3]", -5.08, 0.0),
+        pin("~", -5.08, 5.08),
+        pin("5", 5.08, 0.0),
+        pin("5", 5.08, 5.08),
+        pin("1", -2.54, 0.0),
+        pin("2", 2.54, 0.0)
+    );
+    let mut symbols = String::new();
+    let parts = [
+        ("U", "U1", 50.8, 50.8),
+        ("R", "R1", 25.4, 50.8),
+        ("R", "R2", 25.4, 45.72),
+        ("R", "R3", 76.2, 50.8),
+    ];
+    for (n, (kind, name, x, y)) in parts.into_iter().enumerate() {
+        symbols += &format!(
+            r#"(symbol (lib_id "T:{kind}") (at {x} {y} 0) (unit 1) (in_bom yes) (on_board yes) (dnp no) (uuid "{}")
+  (property "Reference" "{name}" (at 0 0 0)) (property "Value" "{kind}" (at 0 0 0))
+  (instances (project "main" (path "/{}/{}" (reference "{name}") (unit 1)))))
+"#,
+            id(10 + n),
+            id(1),
+            id(2)
+        );
+    }
+    let wires = [
+        (27.94, 50.8, 45.72, 50.8),
+        (27.94, 45.72, 45.72, 45.72),
+        (55.88, 50.8, 73.66, 50.8),
+    ];
+    let wire = |n: usize, (a, b, c, d): (f64, f64, f64, f64)| {
+        format!(
+            r#"(wire (pts (xy {a} {b}) (xy {c} {d})) (uuid "{}"))"#,
+            id(20 + n)
+        )
+    };
+    let wires: String = (wires.into_iter().enumerate())
+        .map(|(n, w)| wire(n, w))
+        .collect();
+    let head = r#"(kicad_sch (version 20230121) (generator eeschema)"#;
+    let sub = format!(
+        r#"{head} (uuid "{}") (paper "A4") {library}
+(label "SDA" (at 22.86 50.8 0) (uuid "{}")) (label "NET" (at 73.66 50.8 0) (uuid "{}"))
+(hierarchical_label "SDA" (shape input) (at 22.86 45.72 180) (uuid "{}")) {wires} {symbols})"#,
+        id(3),
+        id(30),
+        id(31),
+        id(32)
+    );
+    let main = format!(
+        r#"{head} (uuid "{}") (paper "A4") (lib_symbols)
+(label "I2C" (at 101.6 50.8 0) (uuid "{}"))
+(sheet (at 50.8 40.64) (size 50.8 20.32) (uuid "{}")
+  (property "Sheetname" " A{{slash}}B" (at 0 0 0)) (property "Sheetfile" "sub.kicad_sch" (at 0 0 0))
+  (pin "SDA" input (at 101.6 50.8 0) (uuid "{}"))
+  (instances (project "main" (path "/{}" (page "2")))))
+(sheet_instances (path "/" (page "1"))))"#,
+        id(1),
+        id(33),
+        id(2),
+        id(34),
+        id(1)
+    );
+    let file = temp.path().join("main.kicad_sch");
+    fs::write(&file, main).unwrap();
+    fs::write(temp.path().join("sub.kicad_sch"), sub).unwrap();
+    let schematic = load_schematic(&file, &tool, &Cancel::default()).unwrap();
+    let nets = schematic.circuit.nets();
+    let sheets = schematic.sheets().unwrap();
+    assert!(sheets[1].name.ends_with("A/B"), "{}", sheets[1].name);
+    let net = format!("{}NET", sheets[1].prefix);
+    assert!(nets.contains_key(&net), "{net} in {:?}", nets.keys());
+    let (good, missing, unmarked) = proven(&schematic);
+    assert!(
+        unmarked.is_empty() && missing.is_empty(),
+        "{unmarked:?} {missing:?}\n{nets:?}"
+    );
+    assert!(good >= 8, "{nets:?}");
+}
+
 /// The same for KiCad's own demos, which have what a small design does not.
 #[test]
 fn most_pins_of_every_demo_can_be_marked() {
@@ -1266,6 +1362,73 @@ fn every_sheet_is_drawn_whatever_its_name() {
         }
         // Nothing of etchy's own names is seen.
         assert!(!svg.contains("<desc>sheet") && !svg.contains("<desc>File"));
+    }
+}
+
+/// `USB` with `PD` in it beside `USB-PD`, which KiCad would write to one file, and names that
+/// are too long for a file name when they are joined.
+#[test]
+fn sheets_with_alike_and_with_long_names_are_drawn() {
+    let Some(tool) = kicad() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let long: Vec<String> = (1..=8)
+        .map(|n| format!("{n} 電源 {}", "long name ".repeat(4)))
+        .collect();
+    let id = |n: usize| format!("44444444-4444-4444-8444-{n:012}");
+    let write = |file: &str, n: usize, below: &[(&str, &str, usize)]| {
+        // KiCad gives no netlist without a part.
+        let part = match file {
+            "main" => format!(
+                r#"(symbol (lib_id "T:Odd") (at 50.8 101.6 0) (unit 1) (in_bom yes) (on_board yes)
+  (dnp no) (uuid "{}") (property "Reference" "X1" (at 60 100 0)) (property "Value" "Odd" (at 60 105 0))
+  (instances (project "main" (path "/{}" (reference "X1") (unit 1)))))"#,
+                id(99),
+                id(1)
+            ),
+            _ => String::new(),
+        };
+        let mut sheets = String::new();
+        for (name, file, id_of) in below {
+            sheets += &format!(
+                r#"(sheet (at {} 20) (size 20 10) (uuid "{}")
+  (property "Sheetname" "{name}" (at 0 0 0)) (property "Sheetfile" "{file}.kicad_sch" (at 0 0 0)))"#,
+                20 + id_of,
+                id(*id_of)
+            );
+        }
+        let text = format!(
+            r#"(kicad_sch (version 20230121) (generator eeschema) (uuid "{}") (paper "A4") (lib_symbols {ODD}) {sheets} {part})"#,
+            id(n)
+        );
+        fs::write(temp.path().join(format!("{file}.kicad_sch")), text).unwrap();
+    };
+    write(
+        "main",
+        1,
+        &[
+            ("USB", "usb", 101),
+            ("USB-PD", "other", 102),
+            (&long[0], "l1", 103),
+        ],
+    );
+    write("usb", 2, &[("PD", "pd", 104)]);
+    write("pd", 3, &[]);
+    write("other", 4, &[]);
+    for (n, name) in long.iter().enumerate().skip(1) {
+        write(
+            &format!("l{n}"),
+            10 + n,
+            &[(name, &format!("l{}", n + 1), 110 + n)],
+        );
+    }
+    write("l8", 18, &[]);
+    let file = temp.path().join("main.kicad_sch");
+    let schematic = load_schematic(&file, &tool, &Cancel::default()).unwrap();
+    let sheets = schematic.sheets().unwrap();
+    assert_eq!(sheets.len(), 12);
+    let drawings = draw_sheets(&schematic, &sheets, &[], &Cancel::default()).unwrap();
+    for (sheet, drawing) in sheets.iter().zip(&drawings) {
+        assert!(drawing.svg.is_ok(), "{}: {:?}", sheet.name, drawing.svg);
     }
 }
 

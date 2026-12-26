@@ -86,6 +86,16 @@ fn places_within(source: &AltiumSource, work: &Work) -> Result<Vec<Sheet>, Conve
         let place = |(x, y): Point| (x, height - y);
         let mut names = Vec::new();
         for thing in &own.things {
+            // A pin right on one of these is joined to it, so it does touch something. What
+            // it leads to is not followed.
+            if matches!(thing.what, What::HarnessEntry(_) | What::BusEntry) {
+                names.extend(thing.at.iter().map(|p| PlacedName {
+                    at: place(*p),
+                    kind: NameKind::SheetPin,
+                    ..PlacedName::default()
+                }));
+                continue;
+            }
             // Several nets in one are followed by altium_monkey only.
             let is_many = !thing.harness.is_empty() || thing.name.contains("..");
             if is_many || thing.unusual.is_some() || thing.at.iter().any(|p| own.is_masked(*p)) {
@@ -193,6 +203,7 @@ fn places_within(source: &AltiumSource, work: &Work) -> Result<Vec<Sheet>, Conve
                 .map(|(w, h)| (w as f64 * MM_PER_UNIT, h as f64 * MM_PER_UNIT)),
             units_per_mm: PER_UNIT as f64 / MM_PER_UNIT,
             ends_join_lines: true,
+            kinds_join: false,
             symbols,
             wires: wires
                 .map(|w| w.iter().map(|p| place(*p)).collect())
@@ -238,5 +249,28 @@ mod tests {
         assert_eq!(sheets.len(), 21);
         let error = places_within(&source, &Work::with(&cancel, 1000, 15_000)).unwrap_err();
         assert!(error.to_string().contains("too much text"), "{error}");
+    }
+
+    /// A pin can be right on the end of a bus entry, and then it does touch something.
+    #[test]
+    fn a_bus_entry_is_something_to_touch() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("p.PrjPcb");
+        let mut d = Drawing::new();
+        d.0[0] += "|SheetStyle=6";
+        d.add("RECORD=37|Location.X=10|Location.Y=20|Corner.X=20|Corner.Y=30");
+        write_project(&path, &[("main.SchDoc", &d)], "");
+        let cancel = Cancel::default();
+        let (tree, _) = read_tree(&path, &Work::new(&cancel)).unwrap();
+        let ids = NewIds::new(&tree.sheets);
+        let parts = HashMap::new();
+        let sheets = altium_places(&AltiumSource { tree, ids, parts }).unwrap();
+        let names = sheets[0].names.iter();
+        let at: Vec<Point> = names.map(|name| name.at).collect();
+        assert_eq!(at, [(1_000_000, 93_000_000), (2_000_000, 92_000_000)]);
+        assert!(sheets[0]
+            .names
+            .iter()
+            .all(|n| n.kind == NameKind::SheetPin && n.text.is_empty()));
     }
 }

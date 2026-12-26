@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs};
 
-use etchy_circuit::Sheet;
+use etchy_circuit::{PlacedSymbol, Sheet};
 
 use crate::altium_places::AltiumSource;
 use crate::altium_sheet::CopyNames;
@@ -87,7 +87,7 @@ fn draw_kicad(
         fs::create_dir(folder).map_err(failed)?;
     }
     let names = Names::new(tree);
-    let root = copy(tree, &names, &design)?;
+    let root = copy(tree, &names, &design, cancel)?;
 
     let args = [
         "sch",
@@ -107,7 +107,9 @@ fn draw_kicad(
         output: Some((&output, MAX_ALL)),
     };
     let out = run_within(tool, &args, EXPORT_LIMIT, cancel, &bounds)?;
-    if !out.ok {
+    // With one sheet that it can't write, KiCad can still have written others.
+    let is_empty = fs::read_dir(&output).map_err(failed)?.next().is_none();
+    if !out.ok && is_empty {
         let said = first_words(&out).replace(&*temp.path().to_string_lossy(), "...");
         return Err(ConvertError::Tool(format!(
             "{name} could not draw the sheets: {said}"
@@ -150,6 +152,9 @@ fn draw_altium(
     let folder = temp.path().join(FOLDER);
     fs::create_dir(&folder).map_err(failed)?;
     for (n, sheet) in tree.sheets.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(ConvertError::Cancelled);
+        }
         let file = |sub: usize| {
             // Only drawn, as the text below the symbol of a sheet.
             let file = sheet.subs[sub].file.replace('\\', "/");
@@ -261,25 +266,28 @@ fn read_drawing(
         }
     }
     // Each use of a sheet has part numbers of its own, so this shows a drawing of another.
-    // A part of several units is written with a letter, as in `U1B`.
-    let drawn: BTreeSet<&str> = descriptions(&bytes)
-        .flat_map(|text| {
-            [
-                text,
-                text.trim_end_matches(|c: char| c.is_ascii_uppercase()),
-            ]
-        })
-        .collect();
-    let has = |sheet: &Sheet| {
-        sheet
-            .symbols
-            .iter()
-            .any(|s| drawn.contains(s.part.as_str()))
-    };
-    if !sheet.symbols.is_empty() && !has(sheet) && all.iter().any(has) {
+    let drawn: BTreeSet<&str> = descriptions(&bytes).flat_map(parts_of).collect();
+    let is_there = |s: &PlacedSymbol| drawn.contains(s.part.as_str());
+    // One word can be the number of a pin, such as D1, so all parts of the other have to be.
+    let is_all_there = |s: &Sheet| !s.symbols.is_empty() && s.symbols.iter().all(is_there);
+    let own = sheet.symbols.iter().any(is_there);
+    if !sheet.symbols.is_empty() && !own && all.iter().any(is_all_there) {
         return Err(format!("{tool} drew another sheet in its place"));
     }
     Ok(bytes)
+}
+
+/// The parts that a word can stand for. A unit of a part is written with a letter or a
+/// number, in one of the ways that KiCad's settings offer: `U1B`, `U1.B`, `U1-B`, `U1_2`.
+fn parts_of(text: &str) -> [&str; 3] {
+    let before_unit = |is_unit: fn(char) -> bool| {
+        let rest = text.trim_end_matches(is_unit);
+        let without = rest.strip_suffix(['.', '-', '_']);
+        (rest, without.filter(|_| rest != text))
+    };
+    let (plain, letter) = before_unit(|c| c.is_ascii_uppercase());
+    let (_, number) = before_unit(|c| c.is_ascii_digit());
+    [text, letter.unwrap_or(plain), number.unwrap_or(text)]
 }
 
 /// `width="297.0022mm"` in the first tag.
@@ -314,7 +322,24 @@ struct Names {
 }
 
 impl Names {
+    /// The names are kept as they are if they can be. KiCad joins those of all sheets on the
+    /// way with a `-`, so `USB` with `PD` in it and `USB-PD` would be one file, and many long
+    /// ones are more than a file name can have. Then they are changed further.
     fn new(tree: &SheetTree) -> Self {
+        let ways = [160, 40, 20, 10, 5].map(|most| [(most, true), (most, false)]);
+        let mut ways = ways.into_iter().flatten().peekable();
+        loop {
+            let (most, dashes) = ways.next().unwrap_or((5, false));
+            let (names, longest) = Self::with(tree, most, dashes);
+            let is_good = longest <= LONGEST_FILE && names.drawings.values().all(Option::is_some);
+            if is_good || ways.peek().is_none() {
+                return names;
+            }
+        }
+    }
+
+    /// With at most this many bytes of each name. Also gives the bytes of the longest file name.
+    fn with(tree: &SheetTree, most: usize, dashes: bool) -> (Self, usize) {
         let stems: BTreeMap<PathBuf, String> = (tree.files.iter().zip(1..))
             .map(|(file, n)| (file.clone(), format!("sheet{n}")))
             .collect();
@@ -322,7 +347,11 @@ impl Names {
         for (file, links) in &tree.links {
             let mut used = BTreeSet::new();
             for (written, _) in links {
-                let plain = harmless(&written.name);
+                let plain = harmless(&written.name, most);
+                let plain = match dashes {
+                    true => plain,
+                    false => plain.replace('-', "_"),
+                };
                 let mut name = plain.clone();
                 let mut n = 2;
                 while !used.insert(name.to_lowercase()) {
@@ -361,16 +390,18 @@ impl Names {
             // Windows takes names that differ in capitals for the same.
             *count.entry(stem.to_lowercase()).or_default() += 1;
         }
+        let longest = stem_of.values().map(String::len).max().unwrap_or(0);
         let drawings = stem_of.iter().map(|(path, stem)| {
             let alone = count[&stem.to_lowercase()] == 1;
             (path.to_string(), alone.then(|| format!("{stem}.svg")))
         });
         let drawings = drawings.collect();
-        Self {
+        let names = Self {
             stems,
             sheets,
             drawings,
-        }
+        };
+        (names, longest)
     }
 
     fn drawing(&self, id_path: &str) -> Option<&str> {
@@ -378,16 +409,24 @@ impl Names {
     }
 }
 
-/// The name without what a file name can't have or a text variable needs. The viewer shows
-/// the real one above the drawing.
-fn harmless(name: &str) -> String {
+/// Bytes of a file name without its end. Linux takes 255, and Windows 260 with all folders.
+const LONGEST_FILE: usize = 150;
+
+/// The name without what a file name can't have or a text variable needs, and not longer than
+/// this many bytes. The viewer shows the real one above the drawing.
+fn harmless(name: &str, most: usize) -> String {
     const LONGEST: usize = 40;
-    let plain = name.chars().take(LONGEST);
-    let plain = plain.map(|c| match c {
-        c if c.is_alphanumeric() || " -_+=,()".contains(c) => c,
-        _ => '_',
-    });
-    let plain: String = plain.collect();
+    let mut plain = String::new();
+    for c in name.chars().take(LONGEST) {
+        let c = match c {
+            c if c.is_alphanumeric() || " -_+=,()".contains(c) => c,
+            _ => '_',
+        };
+        if plain.len() + c.len_utf8() > most {
+            break;
+        }
+        plain.push(c);
+    }
     match plain.trim() {
         "" => "_".into(),
         name => name.into(),
@@ -395,7 +434,12 @@ fn harmless(name: &str) -> String {
 }
 
 /// Writes the copy and gives the way to its root.
-fn copy(tree: &SheetTree, names: &Names, to: &Path) -> Result<PathBuf, ConvertError> {
+fn copy(
+    tree: &SheetTree,
+    names: &Names,
+    to: &Path,
+    cancel: &Cancel,
+) -> Result<PathBuf, ConvertError> {
     let failed = |e| ConvertError::file(&env::temp_dir(), e);
     let stem = |file: &Path| {
         names.stems.get(file).ok_or_else(|| {
@@ -404,6 +448,9 @@ fn copy(tree: &SheetTree, names: &Names, to: &Path) -> Result<PathBuf, ConvertEr
         })
     };
     for (file, bytes) in &tree.contents {
+        if cancel.is_cancelled() {
+            return Err(ConvertError::Cancelled);
+        }
         let mut sheets = Vec::new();
         for (written, sheet) in tree.links.get(file).into_iter().flatten() {
             let name = names.sheets.get(&(file.clone(), written.uuid.clone()));
@@ -489,9 +536,22 @@ mod tests {
             ("", "_"),
             ("  ", "_"),
         ] {
-            assert_eq!(harmless(name), expected, "{name:?}");
+            assert_eq!(harmless(name, 160), expected, "{name:?}");
         }
-        assert_eq!(harmless(&"x".repeat(500)).len(), 40);
+        assert_eq!(harmless(&"x".repeat(500), 160).len(), 40);
+        assert_eq!(harmless("電源回路", 10), "電源回");
+    }
+
+    #[test]
+    fn a_unit_is_known_in_every_way_kicad_writes_it() {
+        for text in [
+            "U1", "U1B", "U1.B", "U1-B", "U1_B", "U1.2", "U1-12", "U1_2", "U1AB",
+        ] {
+            assert!(parts_of(text).contains(&"U1"), "{text}");
+        }
+        for text in ["U12", "U2", "U1b", "XU1", "U1..B"] {
+            assert!(!parts_of(text).contains(&"U1"), "{text}");
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ use etchy_circuit::{clean, BoardLines, CircuitReport, PartChange, Pin, Row, RowD
 use etchy_convert::Schematic;
 
 use super::*;
-use crate::sheetview::SheetView;
+use crate::sheetview::{Halves, SheetView};
 
 /// The comparison on screen, with what the user is looking for in it.
 pub(crate) struct CircuitView {
@@ -44,6 +44,9 @@ pub(crate) struct Looks {
     pub open_net: Option<String>,
     /// The row that is shown on its sheet.
     pub chosen: Option<Chosen>,
+    /// Which revisions the sheet shows, and whether in full colour.
+    pub halves: Halves,
+    pub full_colour: bool,
 }
 
 impl Default for Looks {
@@ -53,6 +56,8 @@ impl Default for Looks {
             show: [true; 5],
             open_net: None,
             chosen: None,
+            halves: Halves::default(),
+            full_colour: false,
         }
     }
 }
@@ -317,12 +322,12 @@ impl ViewApp {
     /// The list of changes, with its search box and a toggle for each kind.
     pub(crate) fn circuit_ui(&mut self, ui: &mut egui::Ui) {
         let (added, removed) = (self.col_added, self.col_removed);
+        let taking_key = self.capture_action.is_some();
         let Some(view) = &mut self.circuit else {
             return;
         };
         let find = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         ui.add_space(4.0);
-        let mut typing = false;
         ui.horizontal(|ui| {
             ui.label("Search");
             let hint = "a part, net or value";
@@ -333,7 +338,6 @@ impl ViewApp {
             if find {
                 field.request_focus();
             }
-            typing = field.has_focus();
             if !view.looks.search.is_empty() && ui.button("Clear").clicked() {
                 view.looks.search.clear();
             }
@@ -342,6 +346,9 @@ impl ViewApp {
 
         let can_draw = view.can_draw();
         let mut moved = false;
+        // Also in the settings, which are beside the list.
+        let typing = taking_key || ui.ctx().egui_wants_keyboard_input();
+        view.pane.typing = typing;
         if can_draw {
             if view.sections.iter().any(|section| section.count > 0) {
                 view.pane.start(&view.old, &view.new, ui.ctx());
@@ -361,12 +368,14 @@ impl ViewApp {
             view.follow();
         }
         if view.pane.open {
+            (view.pane.halves, view.pane.plain) = (view.looks.halves, view.looks.full_colour);
             let width = ui.available_width();
             egui::Panel::right("sheet")
                 .resizable(true)
                 .default_size(width * 0.62)
                 .size_range(240.0..=(width - 220.0).max(240.0))
                 .show_inside(ui, |ui| view.pane.ui(ui, (added, removed)));
+            (view.looks.halves, view.looks.full_colour) = (view.pane.halves, view.pane.plain);
             if !view.pane.open {
                 view.looks.chosen = None;
                 view.shown = None;

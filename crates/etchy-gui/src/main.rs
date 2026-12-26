@@ -2935,6 +2935,9 @@ impl eframe::App for ViewApp {
             // The loading threads look for this at least every 50 ms.
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
+        if let Some(view) = &mut self.circuit {
+            view.pane.stop(std::time::Duration::from_secs(3));
+        }
     }
 }
 
