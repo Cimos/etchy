@@ -26,6 +26,8 @@
 //! - `print-filled TEXT`, `complain-filled TEXT`: with the folder after `--output` in
 //!   place of OUTPUT, and that of the input in place of FOLDER
 //! - `print-drill TEXT`: written to output if drill files are asked for
+//! - `draw FILE`: writes FILE's content to the drawing of the root sheet, in the folder after
+//!   `--output`
 //! - `log FILE`: adds the arguments to FILE, on one line
 
 use std::io::Write;
@@ -151,6 +153,12 @@ fn main() {
                 file.expect("the log")
                     .write_all(line.as_bytes())
                     .expect("log");
+            }
+            "draw" => {
+                let input = Path::new(args.last().expect("an input"));
+                let name = input.with_extension("svg");
+                let to = output(&args).join(name.file_name().expect("a name"));
+                fs::copy(value, to).expect("copy the drawing");
             }
             "litter" => {
                 let input = Path::new(args.last().expect("an input"));

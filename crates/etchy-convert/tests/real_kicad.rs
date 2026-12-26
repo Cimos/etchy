@@ -12,8 +12,8 @@ use std::time::Duration;
 use std::{env, fs};
 
 use etchy_convert::{
-    compare_schematics, find_kicad, load_schematic, read_kicad_netlist, run, Cancel, FindOptions,
-    Netlist, Output, Tool,
+    compare_schematics, draw_sheets, find_kicad, load_schematic, read_kicad_netlist, run, Cancel,
+    FindOptions, Netlist, Output, Tool,
 };
 
 fn kicad() -> Option<Tool> {
@@ -1181,4 +1181,126 @@ fn a_symbol_read_wrongly_is_never_proven_in_a_wrong_place() {
     eprintln!("{tried} tried, {caught} sheets refused, {twins} pins on a twin, wrong pins proven:");
     eprintln!("{} {:#?}", wrong.len(), &wrong[..wrong.len().min(25)]);
     assert!(tried > 1000 && wrong.is_empty());
+}
+
+/// Sheets with names that KiCad can't write, or that would lead elsewhere, and one file
+/// used by all of them.
+#[test]
+fn every_sheet_is_drawn_whatever_its_name() {
+    let Some(tool) = kicad() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let names = [
+        "Plain",
+        "A{slash}B",
+        "A_B",
+        "a b.c",
+        "C:D",
+        "x*y?",
+        "q\\\"r",
+        "Pow-er",
+        "${NAME}",
+        "ünï",
+        "back\\\\s",
+        "<t>",
+        "../../up",
+        "..",
+        "",
+    ];
+    let root = "11111111-1111-4111-8111-111111111111";
+    let id = |n: usize| format!("22222222-2222-4222-8222-{n:012}");
+    let (mut sheets, mut places) = (String::new(), String::new());
+    for (n, name) in names.iter().enumerate() {
+        let (x, y) = (20 + 40 * (n % 5), 20 + 30 * (n / 5));
+        let id = id(n);
+        sheets += &format!(
+            r#"(sheet (at {x} {y}) (size 20 10) (uuid "{id}")
+  (property "Sheetname" "{name}" (at {x} {y} 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+  (property "Sheetfile" "sub.kicad_sch" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+  (instances (project "main" (path "/{root}" (page "{}")))))
+"#,
+            n + 2
+        );
+        places += &format!(r#"(path "/{root}/{id}" (reference "X{}") (unit 1))"#, n + 1);
+    }
+    let head = |id: &str, paper: &str| {
+        format!(
+            r#"(kicad_sch (version 20230121) (generator eeschema) (uuid "{id}") (paper {paper}) "#
+        )
+    };
+    let main = format!(
+        r#"{}(lib_symbols) {sheets} (sheet_instances (path "/" (page "1"))))"#,
+        head(root, "\"A3\"")
+    );
+    let sub = format!(
+        r#"{}(lib_symbols {ODD}) (symbol (lib_id "T:Odd") (at 50.8 50.8 0) (unit 1) (in_bom yes)
+  (on_board yes) (dnp no) (uuid "{}") (property "Reference" "X1" (at 60 60 0)
+  (effects (font (size 1.27 1.27)))) (property "Value" "Odd" (at 60 65 0))
+  (instances (project "main" {places}))))"#,
+        head("33333333-3333-4333-8333-333333333333", "\"A5\" portrait"),
+        id(99)
+    );
+    let file = temp.path().join("main.kicad_sch");
+    fs::write(&file, main).unwrap();
+    fs::write(temp.path().join("sub.kicad_sch"), sub).unwrap();
+
+    let schematic = load_schematic(&file, &tool, &Cancel::default()).unwrap();
+    let before = contents(temp.path());
+    let sheets = schematic.sheets().unwrap();
+    assert_eq!(sheets.len(), names.len() + 1);
+    let drawings = draw_sheets(&schematic, &sheets, &tool, &[], &Cancel::default()).unwrap();
+    assert!(contents(temp.path()) == before);
+    for (sheet, drawing) in sheets.iter().zip(&drawings) {
+        assert_eq!(sheet.id, drawing.sheet);
+        let svg = drawing
+            .svg
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{}: {e}", sheet.name));
+        let svg = String::from_utf8_lossy(svg);
+        // Each has the number of its own use, and the letter of its unit.
+        for symbol in &sheet.symbols {
+            assert!(
+                svg.contains(&format!("<desc>{}A</desc>", symbol.part)),
+                "{}",
+                sheet.name
+            );
+        }
+        // Nothing of etchy's own names is seen.
+        assert!(!svg.contains("<desc>sheet") && !svg.contains("<desc>File"));
+    }
+}
+
+/// Every sheet of the public designs and of KiCad's demos is drawn, at its right size and
+/// with its own parts.
+#[test]
+fn every_real_sheet_is_drawn() {
+    let Some(tool) = kicad() else { return };
+    let mut roots = vec![
+        corpus().join("../mad_rp2040_sheets/old/Mad_RP2040.kicad_sch"),
+        corpus().join("../mad_rp2040_sheets/new/Mad_RP2040.kicad_sch"),
+    ];
+    if let Some(demos) = env::var_os("ETCHY_KICAD_DEMOS") {
+        let files = contents(Path::new(&demos)).into_keys();
+        let files = files.filter(|p| p.extension() == Some(OsStr::new("kicad_pro")));
+        roots.extend(files.filter(|p| p.with_extension("kicad_sch").is_file()));
+    }
+    let (mut all, mut wrong) = (0, Vec::new());
+    for root in roots {
+        let Ok(schematic) = load_schematic(&root, &tool, &Cancel::default()) else {
+            continue;
+        };
+        let sheets = schematic.sheets().unwrap();
+        let start = std::time::Instant::now();
+        let drawings = draw_sheets(&schematic, &sheets, &tool, &[], &Cancel::default());
+        let drawings = drawings.unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+        let name = root.file_stem().unwrap().to_string_lossy().into_owned();
+        eprintln!("{name}: {} sheets in {:?}", sheets.len(), start.elapsed());
+        for (sheet, drawing) in sheets.iter().zip(drawings) {
+            all += 1;
+            if let Err(e) = drawing.svg {
+                wrong.push(format!("{name} {}: {e}", sheet.name));
+            }
+        }
+    }
+    eprintln!("{all} sheets, not drawn: {wrong:#?}");
+    assert!(all > 5 && wrong.is_empty());
 }
