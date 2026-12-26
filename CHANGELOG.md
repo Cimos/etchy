@@ -12,6 +12,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ### Fixed
 - The viewer started with two designs opens in the middle of the screen. On a small one
   part of it could be off the edge.
+- Windows: the icon of etchy on the taskbar no longer goes blank after an upgrade. A pin made
+  with an older version has to be unpinned and pinned once more.
 
 ### Changed
 - Newer versions of the geometry libraries, one of which had a security advisory for a part

@@ -140,10 +140,11 @@ binaries = [{ path = "etchy-gui", main = true }, { path = "etchy" }]
 depends = ["libxkbcommon0", "libgl1", "libegl1"]
 
 [package.metadata.packager.wix]
-# Our copy of cargo-packager 0.11.8's template. Its one change: the desktop
-# shortcut carries the MSI's own icon, like the Start menu one already did.
-# Without it, Windows draws the desktop icon from a cache keyed on the exe path,
-# so an upgrade over an old build keeps showing the old (blank) icon.
+# Our copy of cargo-packager 0.11.8's template. Its one change: no shortcut has an
+# `Icon`, so Windows takes the one inside etchy-gui.exe. An `Icon` is kept in
+# C:\Windows\Installer\{product id}, and each upgrade has a new id and deletes the
+# old folder. A shortcut pinned to the taskbar is a copy that no installer updates,
+# so its icon went blank after every upgrade.
 template = "wix/main.wxs"
 component-refs = ["EtchyPath"]
 fragments = ["""<?xml version="1.0" encoding="utf-8"?>
