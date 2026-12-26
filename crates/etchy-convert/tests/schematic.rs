@@ -247,6 +247,8 @@ fn a_dropped_part_is_an_error() {
         &netlist(&[("R1", "/"), ("R3", "/sub/")], &["/", "/sub/"]),
     );
     let e = b.load().unwrap_err().to_string();
+    // The folder has a random name, which can have R1 in it.
+    let e = e.replace(&b.path("").display().to_string(), "");
     assert!(e.contains("R2") && e.contains("main.kicad_sch"), "{e}");
     assert!(!e.contains("R1") && !e.contains("R3"), "{e}");
     // So is one that is not in the files, or is on the wrong sheet.
