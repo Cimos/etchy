@@ -2,9 +2,9 @@
 
 # etchy
 
-> **Status: v0.1 — usable.** Diffs real Gerber + Excellon fab packs across the CLI,
-> a native desktop viewer, and a web viewer, with prebuilt binaries and a
-> distroless container. The Python predecessor is frozen at
+> **Status: v0.5.1.** Compares Gerber and Excellon fab packs, KiCad and Altium
+> designs and schematic PDFs, in the command line and a desktop viewer, with
+> prebuilt binaries and a container. The Python predecessor is frozen at
 > [Cimos/Gerber-Diff-Tool](https://github.com/Cimos/Gerber-Diff-Tool) (v0.11).
 
 **etchy** is a fast, trustworthy, open-source **PCB visual + geometric diff** tool.
@@ -186,7 +186,8 @@ an old revision onto it turns it into a normal diff. A **web viewer** build also
 **Install the viewer** from the [Releases](../../releases) page: `etchy-viewer-…`
 as a Windows `.msi`, a macOS `.dmg` (Apple Silicon), or a Linux `.AppImage` /
 `.deb`. The installers also put the `etchy` command-line tool on your PATH
-(not the AppImage). On macOS, `brew install --cask cimos/etchy/etchy` also works. The
+(not the AppImage). On Windows, `winget install Cimos.etchy` also works, and
+on macOS `brew install --cask cimos/etchy/etchy`. The
 installers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper
 ask once before the first run.
 
