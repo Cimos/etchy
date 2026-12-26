@@ -997,6 +997,10 @@ fn kicad_draws_a_copy_with_harmless_names() {
             (property "Sheetname" "../C:x" (at 10 20 0) (effects (justify left)))
             (property "Sheetfile" "sheets/psu.kicad_sch" (at 1 1 0)))"#,
     );
+    b.write(
+        "design/main.kicad_pro",
+        r#"{"schematic": {"top_level_sheets": [{"filename": "main.kicad_sch", "name": "../C:y"}]}}"#,
+    );
     let plan = format!("save-folder {}", b.path("copy").display());
     drawn(&b, &plan, &Cancel::default()).unwrap();
     let root = fs::read_to_string(b.path("copy/sheet1.kicad_sch")).unwrap();
@@ -1011,6 +1015,9 @@ fn kicad_draws_a_copy_with_harmless_names() {
         "{root}"
     );
     assert!(!root.contains("psu") && !root.contains("../"), "{root}");
+    let project = fs::read_to_string(b.path("copy/sheet1.kicad_pro")).unwrap();
+    assert!(project.contains(r#""name":"top1""#), "{project}");
+    assert!(!project.contains("../"), "{project}");
     let files = fs::read_dir(b.path("copy")).unwrap().count();
     assert_eq!(files, 3);
 }

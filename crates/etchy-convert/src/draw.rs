@@ -298,7 +298,15 @@ fn copy(tree: &SheetTree, names: &Names, to: &Path) -> Result<PathBuf, ConvertEr
     if let Some(project) = &tree.project {
         let opener = Opener::new(root);
         let name = |name: &str| Ok(format!("{}.kicad_sch", stem(&opener.named(root, name)?)?));
-        let project = without_paths(project, name)?;
+        // Top-level sheets have their names here.
+        let mut project = project.clone();
+        let tops = project.pointer_mut("/schematic/top_level_sheets");
+        for (n, top) in (1..).zip(tops.and_then(|t| t.as_array_mut()).into_iter().flatten()) {
+            if let Some(top) = top.as_object_mut() {
+                top.insert("name".into(), format!("top{n}").into());
+            }
+        }
+        let project = without_paths(&project, name)?;
         fs::write(to.join(format!("{root_stem}.kicad_pro")), project).map_err(failed)?;
     }
     Ok(to.join(format!("{root_stem}.kicad_sch")))
