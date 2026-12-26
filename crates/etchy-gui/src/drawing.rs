@@ -4,7 +4,7 @@
 //! be anyone's. So only what the two really write is accepted, nothing outside the file is
 //! ever read, and size and work have limits.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use anyhow::{bail, Context as _};
@@ -375,8 +375,13 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
         if !KNOWN.contains(&name) {
             bail!("the drawing has \"{name}\", which etchy does not draw");
         }
+        // `href` and `xlink:href` on one element could each be the one that counts.
+        let mut names = BTreeSet::new();
         for attribute in node.attributes() {
             let name = attribute.name();
+            if !names.insert(name) {
+                bail!("the drawing has an element with two of \"{name}\"");
+            }
             if !KNOWN_ATTRIBUTES.contains(&name) {
                 bail!("the drawing has \"{name}\", which etchy does not draw");
             }
@@ -420,7 +425,7 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
     for node in &uses {
         let link = node.attributes().find(|a| a.name() == "href");
         let Some(name) = link.and_then(|a| a.value().strip_prefix('#')) else {
-            continue;
+            bail!("the drawing repeats something without saying what");
         };
         let Some((target, 1)) = by_id.get(name) else {
             bail!("the drawing repeats a part that is not there or not the only one");
@@ -554,6 +559,15 @@ mod tests {
         let error = error(&(symbol + &one.repeat(300)));
         assert_eq!(error, "the pictures on the sheet are too large");
         // Which of two is meant can be read in two ways.
+        for link in [
+            r##"href="#s" xlink:href="#t""##,
+            r##"xlink:href=" #s""##,
+            r##"xlink:href="other.svg#s""##,
+            "",
+        ] {
+            let both = format!(r#"<g id="s"/><g id="t"/><use {link}/>"#);
+            assert!(!super::tests::error(&both).is_empty(), "{link}");
+        }
         let twice = r##"<g id="s"/><g id="s"/><use xlink:href="#s"/>"##;
         assert!(super::tests::error(twice).contains("not the only one"));
     }
