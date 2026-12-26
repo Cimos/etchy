@@ -301,8 +301,8 @@ Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad, or tw
 - **A net's pins:** clicking a net opens all its pins, old beside new, with `-`
   for lost and `+` for gained as well as the colour. A sheet rename opens the nets
   it stands for.
-- **On the sheet (KiCad, 0.6.0):** clicking any row opens the sheet beside the list, drawn by
-  the user's own KiCad, and shows the place of the change. Up and Down go through the rows, Esc
+- **On the sheet (0.6.0):** clicking any row opens the sheet beside the list, drawn by
+  the user's own KiCad or altium_monkey, and shows the place of the change. Up and Down go through the rows, Esc
   or Close closes it, and the divider can be dragged.
   - **Side by side** is the default, with one shared place and zoom. **Old** and **New** show one.
     Sheets are paired by the id KiCad stores, then by name, then by the most parts in common.
@@ -316,7 +316,9 @@ Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad, or tw
     double click shows the whole sheet. It is drawn again in full detail when it stands still.
   - **In the background:** the list never waits for it. While KiCad draws, the pane says so and can
     cancel. If it fails, the list stays and the pane says why.
-  - The frame and title block of the sheet are not drawn. Its name is above it.
+  - KiCad's frame and title block are not drawn, nor an Altium template. The name of the sheet is above it.
+  - **Altium channels:** a sheet that is used several times has one drawing. The marks are those of each
+    use, and a line says that the part numbers on the drawing may differ.
 - **Hidden:** the mode picker, Fit, Layers, Measure, Export, the canvas settings
   and every canvas hotkey.
 - **Opening:** Browse, drops, recent pairs and Swap work as for boards. Two

@@ -3,6 +3,8 @@ etchy's script uses. Nets are found in the simplest way: pins at one point, a la
 such a point, and pins with the same label. TWEAK is replaced by each test."""
 
 import re
+import sys
+import types
 
 
 class Row:
@@ -156,6 +158,28 @@ class AltiumPcbDoc:
         board.pads = [Row(component_index=number(c), designator=d, net_index=number(n)) for c, d, n in pads]
         board.texts = []
         return board
+
+
+class AltiumSchDoc:
+    """Draws no lines, only every text of the sheet, in its order."""
+
+    def __init__(self, path):
+        self.records = records(path)
+
+    def to_svg(self, include_border, options):
+        assert options.text_mode == "paths" and not include_border
+        size = self.size()
+        texts = [r["TEXT"] for r in self.records if "TEXT" in r]
+        return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size}"><desc>{texts}</desc></svg>'
+
+    def size(self):
+        return "15000 9500"
+
+
+# `altium_monkey.sch_paint_ir`, of which only this is used.
+_paint = types.ModuleType("altium_monkey.sch_paint_ir")
+_paint.SchPaintSvgOptions = Row
+sys.modules[_paint.__name__] = _paint
 
 
 # TWEAK

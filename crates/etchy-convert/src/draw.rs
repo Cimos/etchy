@@ -6,20 +6,28 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 use std::{env, fs};
 
 use etchy_circuit::Sheet;
 
+use crate::altium_places::AltiumSource;
+use crate::altium_sheet::CopyNames;
 use crate::kicad::{is_in_design, quoted, read_up_to, without_paths, EXPORT_LIMIT};
 use crate::names::{new_key, FOLDER};
 use crate::opening::Opener;
+use crate::python::draw_with_python;
 use crate::sheets::{SheetTree, Written};
-use crate::tool::{first_words, is_inside, run_within, Bounds, Cancel, Environment};
+use crate::tool::{first_words, is_inside, run_within, Bounds, Cancel, Environment, Tool};
 use crate::{ConvertError, Schematic, Source};
 
 /// One drawing, and all of them together. A large sheet comes to a few MB.
 const MAX_SVG: u64 = 64 * 1024 * 1024;
 const MAX_ALL: u64 = 1024 * 1024 * 1024;
+
+/// All drawings of altium_monkey in one file.
+const MAX_JSON: u64 = 512 * 1024 * 1024;
 
 /// How far the size of a drawing may be from that of the sheet, in mm. KiCad rounds it.
 const NEAR: f64 = 0.05;
@@ -29,7 +37,7 @@ const NEAR: f64 = 0.05;
 pub struct Drawing {
     /// [`Sheet::id`]
     pub sheet: String,
-    pub svg: Result<Vec<u8>, String>,
+    pub svg: Result<Arc<Vec<u8>>, String>,
 }
 
 /// Has the program that read the design draw every sheet. `sheets` is what [`Schematic::sheets`] gave. The
@@ -40,10 +48,10 @@ pub fn draw_sheets(
     forbidden: &[PathBuf],
     cancel: &Cancel,
 ) -> Result<Vec<Drawing>, ConvertError> {
-    let Source::Kicad(tree, tool) = &schematic.source else {
-        return Err(ConvertError::Design("this design can't be drawn".into()));
+    let tool = match &schematic.source {
+        Source::Kicad(_, tool) | Source::Altium(_, tool) => tool,
+        Source::None => return Err(ConvertError::Design("this design can't be drawn".into())),
     };
-    let name = format!("{} {}", tool.name, tool.version);
     let kept_out = [schematic.folders.as_slice(), forbidden].concat();
     if is_inside(&tool.path, &kept_out) {
         return Err(ConvertError::Tool(format!(
@@ -52,6 +60,21 @@ pub fn draw_sheets(
         )));
     }
 
+    match &schematic.source {
+        Source::Altium(source, _) => draw_altium(source, sheets, tool, &kept_out, cancel),
+        Source::Kicad(tree, _) => draw_kicad(tree, sheets, tool, &kept_out, cancel),
+        Source::None => Ok(vec![]),
+    }
+}
+
+fn draw_kicad(
+    tree: &SheetTree,
+    sheets: &[Sheet],
+    tool: &Tool,
+    kept_out: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Vec<Drawing>, ConvertError> {
+    let name = format!("{} {}", tool.name, tool.version);
     let key = new_key(|key| is_in_design(key, tree));
     let failed = |e| ConvertError::file(&env::temp_dir(), e);
     let temp = tempfile::Builder::new()
@@ -77,7 +100,7 @@ pub fn draw_sheets(
     args.extend([output.as_os_str(), root.as_os_str()]);
     let bounds = Bounds {
         environment: Environment::Most,
-        forbidden: &kept_out,
+        forbidden: kept_out,
         // The user's own colours could be light lines for a dark background.
         folders: &[("KICAD_CONFIG_HOME", &settings)],
         output: Some((&output, MAX_ALL)),
@@ -102,10 +125,114 @@ pub fn draw_sheets(
         };
         drawings.push(Drawing {
             sheet: sheet.id.clone(),
-            svg,
+            svg: svg.map(Arc::new),
         });
     }
     Ok(drawings)
+}
+
+/// altium_monkey draws each sheet file once, also if several channels use it.
+fn draw_altium(
+    source: &AltiumSource,
+    sheets: &[Sheet],
+    tool: &Tool,
+    kept_out: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Vec<Drawing>, ConvertError> {
+    let (tree, ids) = (&source.tree, &source.ids);
+    let name = format!("{} {}", tool.name, tool.version);
+    let failed = |e| ConvertError::file(&env::temp_dir(), e);
+    let temp = tempfile::Builder::new()
+        .prefix("etchy-")
+        .tempdir()
+        .map_err(failed)?;
+    let folder = temp.path().join(FOLDER);
+    fs::create_dir(&folder).map_err(failed)?;
+    for (n, sheet) in tree.sheets.iter().enumerate() {
+        let file = |sub: usize| {
+            // Only drawn, as the text below the symbol of a sheet.
+            let file = sheet.subs[sub].file.replace('\\', "/");
+            file.rsplit('/').next().unwrap_or_default().to_string()
+        };
+        let copy = sheet.copy(&CopyNames {
+            drawing: true,
+            symbol: &|s| ids.symbol(n, s).into(),
+            pin: &|s, p| ids.pin(n, s, p).into(),
+            sub: &|s| ids.sub(n, s).into(),
+            thing: &|t| ids.thing(n, t).into(),
+            file: &file,
+        });
+        let copy = copy.map_err(|why| {
+            ConvertError::Design(format!("{} can't be drawn: {why}", tree.file(n).display()))
+        })?;
+        // The script takes them in the order of their names.
+        fs::write(folder.join(format!("sheet{n:05}.SchDoc")), copy).map_err(failed)?;
+    }
+    let output = temp.path().join("drawings.json");
+    let limit = EXPORT_LIMIT + Duration::from_secs(5 * tree.sheets.len() as u64);
+    let out = draw_with_python(tool, &folder, &output, kept_out, limit, cancel)?;
+    if !out.ok {
+        let said = out
+            .stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty());
+        let said: String = said
+            .unwrap_or("it said nothing")
+            .chars()
+            .take(300)
+            .collect();
+        return Err(ConvertError::Tool(format!(
+            "{name} could not draw the sheets: {said}"
+        )));
+    }
+    let json = read_up_to(&output, MAX_JSON + 1).map_err(failed)?;
+    if json.len() as u64 > MAX_JSON {
+        return Err(ConvertError::Tool(
+            "the drawings are larger than etchy shows".into(),
+        ));
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        svg: Option<String>,
+        problem: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answers {
+        sheets: Vec<Answer>,
+    }
+    let answers: Option<Answers> = serde_json::from_slice(&json).ok();
+    let answers = answers.filter(|a| a.sheets.len() == tree.sheets.len());
+    let Some(answers) = answers else {
+        return Err(ConvertError::Tool(format!("{name} gave no drawings")));
+    };
+    let files: Vec<Result<Arc<Vec<u8>>, String>> = answers
+        .sheets
+        .into_iter()
+        .zip(&tree.sheets)
+        .map(|(answer, sheet)| match (answer.svg, answer.problem) {
+            (Some(svg), _) => {
+                // The drawing is in mil, ten to Altium's unit.
+                let page = sheet
+                    .page
+                    .map(|(w, h)| format!("viewBox=\"0 0 {}0 {}0\"", w, h));
+                match page {
+                    Some(page) if svg.lines().take(3).any(|line| line.contains(&page)) => {
+                        Ok(Arc::new(svg.into_bytes()))
+                    }
+                    Some(_) => Err("its drawing has another size than the sheet".into()),
+                    None => Err("the size of the sheet is not known".into()),
+                }
+            }
+            (None, Some(problem)) => Err(format!("{name}: {problem}")),
+            (None, None) => Err(format!("{name} did not draw it")),
+        })
+        .collect();
+    let drawings = sheets.iter().zip(&tree.uses).map(|(sheet, used)| Drawing {
+        sheet: sheet.id.clone(),
+        svg: files[used.sheet].clone(),
+    });
+    Ok(drawings.collect())
 }
 
 fn read_drawing(

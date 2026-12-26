@@ -174,6 +174,18 @@ pub(crate) fn read_boards_with_python(
     ask_about("boards", tool, folder, output, forbidden, limit, cancel)
 }
 
+/// Runs the script on a folder of sheets that etchy wrote.
+pub(crate) fn draw_with_python(
+    tool: &Tool,
+    folder: &Path,
+    output: &Path,
+    forbidden: &[PathBuf],
+    limit: Duration,
+    cancel: &Cancel,
+) -> Result<Output, ConvertError> {
+    ask_about("draw", tool, folder, output, forbidden, limit, cancel)
+}
+
 fn ask_about(
     command: &str,
     tool: &Tool,

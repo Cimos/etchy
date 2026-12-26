@@ -902,7 +902,7 @@ fn drawn(b: &Bench, plan: &str, cancel: &Cancel) -> Result<Vec<Result<usize, Str
     b.tool("10.0.5", plan);
     let drawings = draw_sheets(&s, &sheets, &[], cancel).map_err(|e| e.to_string());
     assert!(b.contents() == before, "the design folder has changed");
-    let sizes = |svg: Result<Vec<u8>, String>| svg.map(|svg| svg.len());
+    let sizes = |svg: Result<std::sync::Arc<Vec<u8>>, String>| svg.map(|svg| svg.len());
     Ok(drawings?.into_iter().map(|d| sizes(d.svg)).collect())
 }
 

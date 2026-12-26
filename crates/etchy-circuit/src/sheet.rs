@@ -32,6 +32,8 @@ pub struct Sheet {
     pub junctions: Vec<Point>,
     pub names: Vec<PlacedName>,
     pub sub_sheets: Vec<PlacedSheet>,
+    /// What the reader should know about the drawing.
+    pub note: Option<String>,
 }
 
 /// One symbol of a part, with the box around it.

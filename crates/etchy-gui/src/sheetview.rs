@@ -58,7 +58,7 @@ impl Side {
         };
         let traced = trace(&sheets, &schematic.circuit);
         let drawings = match draw_sheets(schematic, &sheets, forbidden, cancel) {
-            Ok(drawings) => drawings.into_iter().map(|d| d.svg.map(Arc::new)).collect(),
+            Ok(drawings) => drawings.into_iter().map(|d| d.svg).collect(),
             Err(e) => vec![Err(e.to_string()); sheets.len()],
         };
         Self {
@@ -692,6 +692,7 @@ impl SheetView {
         if side.error.is_none() {
             lines.extend(missing(side, marks));
         }
+        lines.extend(sheet.and_then(|n| side.sheets[n].note.clone()));
         lines.extend(on.iter().flat_map(|on| on.lines.iter().cloned()));
         if sheet.is_none() && self.pair().is_some() {
             lines.push("This sheet is not in this revision".into());

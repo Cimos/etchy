@@ -11,6 +11,7 @@ mod altium_fields;
 #[doc(hidden)]
 pub mod altium_joins;
 mod altium_load;
+mod altium_places;
 mod altium_project;
 mod altium_rule;
 mod altium_sheet;
@@ -41,6 +42,7 @@ mod work;
 
 pub use altium::{read_altium_json, AltiumNetlist, SheetUse, UnitUse};
 pub use altium_load::load_altium;
+pub use altium_places::AltiumSource;
 pub use altium_project::{read_project, AltiumProject};
 pub use board::{
     board_and_settings, board_files, board_folders, compare_designs, how_read, is_board,

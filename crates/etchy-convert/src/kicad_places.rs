@@ -372,6 +372,7 @@ impl Drawn {
                     ..sheet.clone()
                 })
                 .collect(),
+            note: None,
         })
     }
 }
