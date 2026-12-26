@@ -16,6 +16,10 @@ mod circuitview;
 // Web-only at runtime (#453); the pure batching logic stays unit-tested on native.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod dropbatch;
+// Sheets of a schematic: native only, as the web viewer can't run KiCad.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)] // The sheet view is next.
+mod drawing;
 mod exportio;
 #[cfg(feature = "gpu-transform")]
 mod gpu;

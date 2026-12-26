@@ -67,6 +67,9 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 etchy-circuit = { path = "../etchy-circuit" }
 etchy-convert = { path = "../etchy-convert" }
+# Draws the sheets that KiCad or altium_monkey give as SVG (0.6.0). Both write text as lines,
+# so it needs no fonts, and the only pictures in them are PNG. MIT/Apache-2.0.
+resvg = { version = "0.50.0", default-features = false, features = ["raster-images"] }
 
 # Windows without a graphics driver, as in a virtual machine or some remote sessions, has
 # only OpenGL 1.1. Direct3D 12 always has a software renderer there, so the viewer falls
@@ -85,6 +88,7 @@ winresource = "0.1.31"
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tempfile = "3"
 # Small Altium designs for the tests.
 etchy-convert = { path = "../etchy-convert", features = ["test-tools"] }
 
