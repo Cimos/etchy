@@ -2,7 +2,7 @@
 
 # etchy
 
-> **Status: v0.5.1.** Compares Gerber and Excellon fab packs, KiCad and Altium
+> **Status: v0.5.2.** Compares Gerber and Excellon fab packs, KiCad and Altium
 > designs and schematic PDFs, in the command line and a desktop viewer, with
 > prebuilt binaries and a container. The Python predecessor is frozen at
 > [Cimos/Gerber-Diff-Tool](https://github.com/Cimos/Gerber-Diff-Tool) (v0.11).
@@ -70,7 +70,7 @@ add the Action to a repo (full recipe in
 [`docs/ci-recipes/etchy-pr-diff.yml`](docs/ci-recipes/etchy-pr-diff.yml)):
 
 ```yaml
-      - uses: Cimos/etchy@v0.5.1
+      - uses: Cimos/etchy@v0.5.2
         with:
           old: fab/rev-a
           new: fab/rev-b
@@ -161,8 +161,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.5.1
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.5.1 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.5.2
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.5.2 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.
