@@ -59,6 +59,74 @@ const KNOWN: [&str; 20] = [
     "text",
 ];
 
+/// Every attribute that they write. Without filters, masks, markers and the like, what is
+/// drawn is what [`check_places`] looks at.
+const KNOWN_ATTRIBUTES: [&str; 49] = [
+    "class",
+    "clip-path",
+    "color-interpolation",
+    "cx",
+    "cy",
+    "d",
+    "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "font-size",
+    "gradientUnits",
+    "height",
+    "href",
+    "id",
+    "lengthAdjust",
+    "offset",
+    "opacity",
+    "overflow",
+    "points",
+    "preserveAspectRatio",
+    "r",
+    "rx",
+    "ry",
+    "space",
+    "spreadMethod",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "style",
+    "text-anchor",
+    "textLength",
+    "transform",
+    "version",
+    "viewBox",
+    "width",
+    "x",
+    "x1",
+    "x2",
+    "y",
+    "y1",
+    "y2",
+];
+
+/// The same inside `style`.
+const KNOWN_STYLES: [&str; 10] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-opacity",
+    "stroke-width",
+    "white-space",
+];
+
 /// A drawn sheet, ready to be shown at any size.
 pub(crate) struct Page {
     /// Width and height.
@@ -94,7 +162,8 @@ impl Page {
             .context("the drawing can't be read")?;
         let reach = MAX_REACH * tree.size().width().max(tree.size().height());
         let mut layers = MAX_LAYERS;
-        check_places(tree.root(), reach, MAX_LAYERS_DEEP, &mut layers)?;
+        let start = Transform::identity();
+        check_places(tree.root(), start, reach, MAX_LAYERS_DEEP, &mut layers)?;
         Ok(Self { size_mm, tree })
     }
 
@@ -170,10 +239,12 @@ fn png_pixels(data: &[u8]) -> Option<u64> {
     Some(u64::from(number(8)?) * u64::from(number(12)?))
 }
 
-/// Refuses a place that is `reach` or more away, and too many layers. `deep` is how many
+/// Refuses a place that is `reach` or more away, and too many layers. `above` is how
+/// everything around the group is moved, put together as `resvg` does it. `deep` is how many
 /// may still be inside this group and `left` how many in the rest of the drawing.
 fn check_places(
     group: &usvg::Group,
+    above: Transform,
     reach: f32,
     deep: usize,
     left: &mut usize,
@@ -184,6 +255,10 @@ fn check_places(
     };
     const FAR: &str = "the drawing has something far outside the sheet";
     let mut deep = deep;
+    let moved = above.pre_concat(group.transform());
+    if !group.filters().is_empty() || group.mask().is_some() {
+        bail!("the drawing has a filter or a mask");
+    }
     // KiCad has an empty one for each text.
     if group.should_isolate() && group.has_children() {
         let one_less = deep.checked_sub(1).zip(left.checked_sub(1));
@@ -196,7 +271,7 @@ fn check_places(
                 usvg::Node::Path(path) => path.stroke_bounding_box(),
                 node => node.bounding_box(),
             };
-            let area = area.and_then(|area| area.transform(group.abs_transform()));
+            let area = area.and_then(|area| area.transform(moved));
             if !area.is_some_and(near) {
                 bail!(FAR);
             }
@@ -205,7 +280,7 @@ fn check_places(
     for node in group.children() {
         let area = match node {
             usvg::Node::Group(group) => {
-                check_places(group, reach, deep, left)?;
+                check_places(group, moved, reach, deep, left)?;
                 continue;
             }
             // Also for a line, which has no area.
@@ -282,12 +357,17 @@ fn has_huge_number(value: &str) -> bool {
 
 /// Refuses elements that neither tool writes, and more of them than etchy draws.
 fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
-    let by_id: HashMap<&str, roxmltree::NodeId> = (document.descendants())
-        .filter_map(|node| Some((node.attribute("id")?, node.id())))
-        .collect();
+    // The element of each id, and how many have it.
+    let mut by_id: HashMap<&str, (roxmltree::Node, u32)> = HashMap::new();
+    for node in document.descendants() {
+        if let Some(id) = node.attribute("id") {
+            by_id.entry(id).or_insert((node, 0)).1 += 1;
+        }
+    }
     // From the last to the first, so that what is inside an element is counted before it.
     // What a `<use>` repeats may come later or be around it, so these go by hand.
-    let mut own: HashMap<roxmltree::NodeId, u64> = HashMap::new();
+    // The elements and the bytes of pictures in each, itself included.
+    let mut own: HashMap<roxmltree::NodeId, (u64, u64)> = HashMap::new();
     let mut uses = Vec::new();
     let nodes: Vec<roxmltree::Node> = document.descendants().filter(|n| n.is_element()).collect();
     for node in nodes.iter().rev() {
@@ -295,9 +375,21 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
         if !KNOWN.contains(&name) {
             bail!("the drawing has \"{name}\", which etchy does not draw");
         }
+        for attribute in node.attributes() {
+            let name = attribute.name();
+            if !KNOWN_ATTRIBUTES.contains(&name) {
+                bail!("the drawing has \"{name}\", which etchy does not draw");
+            }
+        }
+        let style = node.attribute("style").unwrap_or_default();
+        for part in style.split(';').filter(|part| !part.trim().is_empty()) {
+            let name = part.split(':').next().unwrap_or_default().trim();
+            if !KNOWN_STYLES.contains(&name) {
+                bail!("the drawing has the style \"{name}\", which etchy does not draw");
+            }
+        }
         // Names and the bytes of a picture have digits too, and are no numbers.
-        let is_name =
-            |name: &str| matches!(name, "id" | "class" | "href") || name.starts_with("data-");
+        let is_name = |name: &str| matches!(name, "id" | "class" | "href");
         let mut numbers = node.attributes().filter(|a| !is_name(a.name()));
         if numbers.any(|a| has_huge_number(a.value())) {
             bail!("the drawing has a number that no sheet has");
@@ -305,38 +397,50 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
         if name == "clipPath" {
             check_clip(node)?;
         }
-        let styled = node
-            .attribute("style")
-            .is_some_and(|style| style.contains("clip"));
-        if styled || (node.has_attribute("clip-path") && name != "g") {
+        if node.has_attribute("clip-path") && name != "g" {
             bail!("the drawing has a clip that neither tool writes");
         }
         let inside = node.children().filter(|n| n.is_element());
-        let count = 1 + inside.map(|n| own[&n.id()]).sum::<u64>();
+        let link = node.attributes().find(|a| a.name() == "href");
+        let picture = match name {
+            "image" => link.map_or(0, |link| link.value().len() as u64),
+            _ => 0,
+        };
+        let count = inside.map(|n| own[&n.id()]);
+        let count = count.fold((1, picture), |sum, n| (sum.0 + n.0, sum.1 + n.1));
         own.insert(node.id(), count);
         if name == "use" {
             uses.push(*node);
         }
     }
-    let mut all = nodes.len() as u64;
+    let mut all = own
+        .get(&document.root_element().id())
+        .copied()
+        .unwrap_or_default();
     for node in &uses {
         let link = node.attributes().find(|a| a.name() == "href");
-        let target = link.and_then(|a| a.value().strip_prefix('#'));
-        let Some(target) = target.and_then(|id| by_id.get(id)) else {
+        let Some(name) = link.and_then(|a| a.value().strip_prefix('#')) else {
             continue;
         };
-        let target = document.get_node(*target).context("no such element")?;
+        let Some((target, 1)) = by_id.get(name) else {
+            bail!("the drawing repeats a part that is not there or not the only one");
+        };
         // Repeats of repeats grow without end, and neither tool writes them.
         if target.descendants().any(|n| n.tag_name().name() == "use") {
             bail!("the drawing repeats a part that repeats another");
         }
-        all = all.saturating_add(own.get(&target.id()).copied().unwrap_or(0));
-        if all > MAX_ELEMENTS {
+        let more = own[&target.id()];
+        all = (all.0.saturating_add(more.0), all.1.saturating_add(more.1));
+        if all.0 > MAX_ELEMENTS || all.1 > MAX_PICTURE_BYTES {
             break;
         }
     }
-    if all > MAX_ELEMENTS {
+    if all.0 > MAX_ELEMENTS {
         bail!("the drawing has over {MAX_ELEMENTS} elements");
+    }
+    // This is before any picture is decoded.
+    if all.1 > MAX_PICTURE_BYTES {
+        bail!("the pictures on the sheet are too large");
     }
     Ok(())
 }
@@ -440,6 +544,21 @@ mod tests {
     }
 
     #[test]
+    fn repeated_pictures_are_counted_before_they_are_read() {
+        let picture = format!("data:image/png;base64,{RED}{}", "A".repeat(1_000_000));
+        let symbol = format!(
+            r#"<symbol id="s"><image width="4" height="4" xlink:href="{picture}"/></symbol>"#
+        );
+        let one = r##"<use xlink:href="#s"/>"##;
+        assert_eq!(error(&(symbol.clone() + &one.repeat(3))), "");
+        let error = error(&(symbol + &one.repeat(300)));
+        assert_eq!(error, "the pictures on the sheet are too large");
+        // Which of two is meant can be read in two ways.
+        let twice = r##"<g id="s"/><g id="s"/><use xlink:href="#s"/>"##;
+        assert!(super::tests::error(twice).contains("not the only one"));
+    }
+
+    #[test]
     fn repeats_do_not_grow_without_end() {
         let mut inside = r#"<defs><g id="a0"><rect width="1" height="1"/></g>"#.to_string();
         for n in 1..30 {
@@ -485,7 +604,16 @@ mod tests {
             r##"<rect width="5" height="5" clip-path="url(#c)"/>"##,
             r##"<g style="clip-path:url(#c)"/>"##,
         ] {
-            assert!(error(other).contains("clip"), "{other}");
+            assert!(!error(other).is_empty(), "{other}");
+        }
+        // A symbol that is moved has another idea of where it is than what is drawn.
+        for place in ["", r#" transform="scale(100000)""#] {
+            let symbol = format!(
+                r##"<clipPath id="c"><rect x="900" width="9" height="9"/></clipPath>
+                <symbol id="s" viewBox="0 0 9 9"><g clip-path="url(#c)"><rect width="9" height="9"/></g>
+                </symbol><use xlink:href="#s" width="9" height="9"{place}/>"##
+            );
+            assert_eq!(error(&symbol).contains("far outside"), !place.is_empty());
         }
         // The clip has the units of the group that it is for.
         let moved = r##"<clipPath id="c"><rect width="900000" height="5"/></clipPath>
@@ -517,6 +645,19 @@ mod tests {
         ] {
             let error = error(&format!("<{name}/>"));
             assert!(error.contains(&format!("\"{name}\"")), "{error}");
+        }
+        for attribute in [
+            r#"filter="blur(9999)""#,
+            r##"mask="url(#m)""##,
+            r##"marker-end="url(#m)""##,
+            r#"style="filter:blur(9)""#,
+            r#"style="fill:red; mix-blend-mode:multiply""#,
+            r##"style="clip-path:url(#c)""##,
+        ] {
+            let error = error(&format!(
+                "<g {attribute}><rect width=\"9\" height=\"9\"/></g>"
+            ));
+            assert!(error.contains("does not draw"), "{attribute}: {error}");
         }
         for broken in ["<g>", "</g>", "<", "&x;"] {
             assert!(!error(broken).is_empty(), "{broken}");
