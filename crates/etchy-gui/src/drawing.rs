@@ -355,6 +355,11 @@ fn has_huge_number(value: &str) -> bool {
     false
 }
 
+fn is_plain_name(name: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.:".contains(&b);
+    !name.is_empty() && name.bytes().all(plain)
+}
+
 /// Refuses elements that neither tool writes, and more of them than etchy draws.
 fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
     // The element of each id, and how many have it.
@@ -385,6 +390,19 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
             if !KNOWN_ATTRIBUTES.contains(&name) {
                 bail!("the drawing has \"{name}\", which etchy does not draw");
             }
+        }
+        // A name with a space could be cut short by one reader and not by another.
+        let clip = node.attribute("clip-path").map(|clip| {
+            let name = clip.strip_prefix("url(#").and_then(|c| c.strip_suffix(')'));
+            name.unwrap_or_default()
+        });
+        if node
+            .attribute("id")
+            .into_iter()
+            .chain(clip)
+            .any(|name| !is_plain_name(name))
+        {
+            bail!("the drawing has a name that neither tool writes");
         }
         let style = node.attribute("style").unwrap_or_default();
         for part in style.split(';').filter(|part| !part.trim().is_empty()) {
@@ -427,6 +445,9 @@ fn check(document: &roxmltree::Document) -> anyhow::Result<()> {
         let Some(name) = link.and_then(|a| a.value().strip_prefix('#')) else {
             bail!("the drawing repeats something without saying what");
         };
+        if !is_plain_name(name) {
+            bail!("the drawing has a name that neither tool writes");
+        }
         let Some((target, 1)) = by_id.get(name) else {
             bail!("the drawing repeats a part that is not there or not the only one");
         };
@@ -558,6 +579,16 @@ mod tests {
         assert_eq!(error(&(symbol.clone() + &one.repeat(3))), "");
         let error = error(&(symbol + &one.repeat(300)));
         assert_eq!(error, "the pictures on the sheet are too large");
+        for ids in [
+            "<g id=\"s\"/><g id=\"s \"/>",
+            "<g id=\"s\"/>",
+            "<g id=\"\"/>",
+        ] {
+            for link in ["#s ", "# s", "#", "#s\u{a0}"] {
+                let both = format!(r#"{ids}<use xlink:href="{link}"/>"#);
+                assert!(!super::tests::error(&both).is_empty(), "{both}");
+            }
+        }
         // Which of two is meant can be read in two ways.
         for link in [
             r##"href="#s" xlink:href="#t""##,
