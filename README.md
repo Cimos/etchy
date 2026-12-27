@@ -215,6 +215,12 @@ ask once before the first run.
 
 **Planned:** a built-in KiCad board reader ([#122](../../issues/122)).
 
+## Using etchy?
+
+etchy sends no usage data, so the only way to know who uses it is to be told. Say hello or ask a question in
+[Discussions](https://github.com/Cimos/etchy/discussions), and report bugs in
+[Issues](https://github.com/Cimos/etchy/issues). Please don't attach confidential boards.
+
 ## Documentation
 
 - [`docs/TRUST.md`](docs/TRUST.md) — the trust model + limitations: what etchy guarantees, and what it deliberately doesn't do.
