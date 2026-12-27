@@ -12,7 +12,7 @@ use super::*;
 
 /// The window size when there is only the picker to show.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const COMPACT_SIZE: [f32; 2] = [600.0, 460.0];
+pub(crate) const COMPACT_SIZE: [f32; 2] = [720.0, 400.0];
 /// The viewer's size until the user has picked their own.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const VIEWER_SIZE: [f32; 2] = [1100.0, 760.0];
@@ -407,6 +407,8 @@ impl ViewApp {
                         n => format!("{n} layers"),
                     },
                     LoadedSource::Pdf(_) => "schematic PDF".to_string(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    LoadedSource::Release(r) => releaseview::slot_text(&r.zip),
                     #[cfg(not(target_arch = "wasm32"))]
                     LoadedSource::Schematic(s) => {
                         let circuit = &s.schematic.circuit;

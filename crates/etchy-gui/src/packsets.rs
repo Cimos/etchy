@@ -78,6 +78,17 @@ impl PackSet {
         names
     }
 
+    /// What its layers and drills say, to know another set with the same ones.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn layers(&self, entries: &[Entry]) -> Vec<(String, u64)> {
+        let is_layer = |e: &&Entry| matches!(e.sort, Sort::Gerber | Sort::Drill);
+        let own = entries.iter().filter(is_layer);
+        let own = own.filter(|e| self.files.contains(&e.index));
+        let mut layers: Vec<_> = own.map(|e| (name(&e.path).to_string(), e.print)).collect();
+        layers.sort_unstable();
+        layers
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn is_in(&self, folder: &str) -> bool {
         self.folder == folder || self.also.iter().any(|own| own == folder)
@@ -90,6 +101,11 @@ pub(crate) fn print_of(bytes: &[u8], sort: Sort) -> u64 {
     use std::hash::{Hash, Hasher};
     let says_nothing = |line: &[u8]| match sort {
         Sort::Gerber => {
+            // One line can have more commands after the comment.
+            let alone = line.strip_suffix(b"%").unwrap_or(line).strip_suffix(b"*");
+            if alone.is_none_or(|command| command.contains(&b'*')) {
+                return false;
+            }
             // KiCad can have the attributes in comments.
             let line = line.strip_prefix(b"G04 #@! ").unwrap_or(line);
             let line = line.strip_prefix(b"%").unwrap_or(line);
@@ -237,15 +253,15 @@ pub(crate) fn sets_of(entries: &[Entry]) -> Vec<PackSet> {
             .collect();
         parts.sort_unstable();
         let folder = if folder.is_empty() { TOP } else { folder }.to_string();
-        // A set without placement files says nothing else than one that has them.
+        // A set with fewer placement files says nothing else than one that has those and more.
+        let within = |a: &[u64], b: &[u64]| a.iter().all(|print| b.contains(print));
         let same = sets.iter_mut().find(|(_, [own, own_parts])| {
-            let agree = *own_parts == parts || own_parts.is_empty() || parts.is_empty();
-            *own == layers && agree
+            *own == layers && (within(&parts, own_parts) || within(own_parts, &parts))
         });
         let count = |sort| files.iter().filter(|e| e.sort == sort).count();
         let mut also = Vec::new();
         if let Some((set, [_, own_parts])) = same {
-            if !own_parts.is_empty() || parts.is_empty() {
+            if parts.len() <= own_parts.len() {
                 set.also.push(folder);
                 continue;
             }
@@ -274,11 +290,11 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
     BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(value)
 }
 
-/// Drill files that are in none of the sets. They are left out, and that has to
+/// Drill and placement files that are in none of the sets. They are left out, and that has to
 /// be said.
 pub(crate) fn left_out<'a>(entries: &'a [Entry], sets: &[PackSet]) -> Vec<&'a str> {
     let used: BTreeSet<usize> = sets.iter().flat_map(|s| &s.files).copied().collect();
-    let fab = |e: &&Entry| e.sort == Sort::Drill;
+    let fab = |e: &&Entry| matches!(e.sort, Sort::Drill | Sort::Placement);
     let left = entries
         .iter()
         .filter(fab)
@@ -350,7 +366,7 @@ mod tests {
         assert_eq!(sets[0].files, [4, 5, 6]);
         assert_eq!(sets[1].files, [0, 1, 2, 3]);
         assert_eq!((sets[1].gerbers, sets[1].drills), (2, 1));
-        assert!(left_out(&entries, &sets).is_empty());
+        assert_eq!(left_out(&entries, &sets), ["Sources/b.csv"]);
     }
 
     #[test]
@@ -389,6 +405,13 @@ mod tests {
             gerber("%TF.CreationDate,2*%\r\n%FSLAX46Y46*%\r\nX1Y1D01*\r\n")
         );
         assert_ne!(one, gerber("%FSLAX46Y46*%\nX1Y2D01*\n"));
+        // What comes after a comment on its line counts, and so does an open one.
+        assert_ne!(gerber("G04 a*X1Y1D03*"), gerber("G04 a*X2Y1D03*"));
+        assert_ne!(
+            gerber("%TF.CreationDate,1*%X1Y1D03*"),
+            gerber("%TF.CreationDate,1*%X2Y1D03*")
+        );
+        assert_ne!(gerber("G04 a\n*X1Y1D03*"), gerber("G04 b\n*X1Y1D03*"));
         let kicad = |s: &str| gerber(&format!("G04 #@! {s}*\nX1Y1D01*\n"));
         assert_eq!(kicad("TF.CreationDate,1"), kicad("TF.CreationDate,2"));
         assert_eq!(

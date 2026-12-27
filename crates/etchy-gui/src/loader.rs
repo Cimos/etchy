@@ -13,6 +13,7 @@ use crate::packsets::{left_out, print_of, sets_of, Entry, PackSet, Sort};
 use crate::release::Inventory;
 
 /// A board as it was read, with its format and what to warn of.
+#[cfg(not(target_arch = "wasm32"))]
 type Read3 = (Board, Option<GerberFormat>, Vec<String>);
 
 /// Reject any single layer file larger than this before reading it into RAM. The
@@ -259,6 +260,7 @@ fn scan(zip: &mut Zip, limit: u64, total_limit: u64) -> Result<(Vec<Entry>, Vec<
     /// Enough to see what a file is.
     const START: u64 = 64 * 1024;
     let mut entries = Vec::new();
+    let mut total = 0;
     for index in 0..zip.len() {
         let mut entry = zip
             .by_index(index)
@@ -275,6 +277,19 @@ fn scan(zip: &mut Zip, limit: u64, total_limit: u64) -> Result<(Vec<Entry>, Vec<
             .take(START)
             .read_to_end(&mut start)
             .with_context(|| format!("extracting {path}"))?;
+        // A long header can come before what tells a layer, so all of a text file is looked at,
+        // as when it is read. Large models and drawings are passed over.
+        let is_text = !start.contains(&0)
+            && !start.starts_with(b"%PDF")
+            && !start.starts_with(b"ISO-10303-21");
+        if start.len() as u64 == START && is_text {
+            let declared = entry.size();
+            let left = limit.min(total_limit - total).saturating_sub(START);
+            let rest = read_entry(&mut entry, &path, declared, limit - START.min(limit), left)?;
+            total += rest.len() as u64;
+            check_total(total, total_limit, &format!("zip entry {path}"))?;
+            start.extend(rest);
+        }
         let sort = if etchy_core::looks_like_gerber(&start) {
             Sort::Gerber
         } else if etchy_core::looks_like_excellon(&start) {
@@ -321,7 +336,7 @@ fn left_note(entries: &[Entry], sets: &[PackSet]) -> Option<String> {
         n => format!(" and {} more", n - 1),
     };
     Some(format!(
-        "{}{more}: a drill file in the zip that is beside none of its Gerbers, not read",
+        "{}{more}: a drill or placement file in the zip that is beside none of its Gerbers, not read",
         left[0]
     ))
 }
@@ -368,9 +383,36 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
         found.push(PackSet::whole(&entries, zip.len()));
     }
     let mut sets = Vec::new();
+    // All sets together, since a drill file can be in several of them.
+    let mut left = MAX_TOTAL_BYTES;
+    // Variants often differ in their placement files only, and a panel takes seconds to read.
+    let mut known: Vec<(Vec<(String, u64)>, Read3)> = Vec::new();
     for set in found {
-        let files = read_files(&mut zip, &set.files, MAX_LAYER_FILE_BYTES, MAX_TOTAL_BYTES);
-        let board = files.and_then(board_from_bytes);
+        let layers = set.layers(&entries);
+        let same = known.iter().find(|(own, _)| !is_one && *own == layers);
+        let is_new = |index: &usize| {
+            let sort = entries.iter().find(|e| e.index == *index).map(|e| e.sort);
+            same.is_none() || !matches!(sort, Some(Sort::Gerber | Sort::Drill))
+        };
+        let wanted: Vec<usize> = set.files.iter().copied().filter(is_new).collect();
+        let files = read_files(&mut zip, &wanted, MAX_LAYER_FILE_BYTES, left);
+        if let Ok(files) = &files {
+            left -= files.iter().map(|f| f.1.len() as u64).sum::<u64>();
+        }
+        let mut board = files.and_then(board_from_bytes);
+        if let (Ok(board), Some((_, read))) = (&mut board, same) {
+            // The geometry is shared, not copied.
+            let mut layers = read.0.layers.clone();
+            layers.append(&mut board.0.layers);
+            board.0.layers = layers;
+            board.1.clone_from(&read.1);
+            board.2.splice(0..0, read.2.iter().cloned());
+        } else if let (Ok(board), false) = (&board, is_one) {
+            let is_layer = |l: &etchy_core::Layer| l.kind != etchy_core::LayerKind::Placement;
+            let mut own = board.clone();
+            own.0.layers.retain(is_layer);
+            known.push((layers, own));
+        }
         let board = match board {
             // There is nothing else to show.
             Err(e) if is_one => return Err(e),
@@ -404,6 +446,8 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
             |(others, area): &(Vec<String>, i128)| others == names && *area > 0 && area * 2 < *own;
         set.is_panel |= files.iter().any(is_smaller);
     }
+    // Boards first, and the smaller before the larger.
+    sets.sort_by_key(|s| (s.is_panel, area(s)));
     let inventory = Inventory::new(
         &entries,
         &sets
@@ -711,5 +755,35 @@ mod tests {
             err.contains("a.gtl") && err.contains("total limit"),
             "got: {err}"
         );
+    }
+
+    /// `ETCHY_ZIPS` has zips of your own, one after another with `:`. Every set of each has to
+    /// load.
+    #[test]
+    #[ignore = "needs zips of your own"]
+    fn every_set_of_real_zips_loads() {
+        let zips = std::env::var("ETCHY_ZIPS").unwrap();
+        let mut failed = 0;
+        for path in zips.split(':').map(Path::new) {
+            let start = std::time::Instant::now();
+            let zip = read_release(path).unwrap();
+            println!(
+                "{:?} {}",
+                start.elapsed(),
+                path.file_stem().unwrap().to_string_lossy()
+            );
+            for own in &zip.sets {
+                let size = own.size.map(|(w, h)| (w / 1_000_000, h / 1_000_000));
+                let read = own.board.as_ref().map(|b| b.0.layers.len());
+                println!(
+                    "    {} +{} {size:?} panel {}: {read:?}",
+                    own.set.folder,
+                    own.set.also.len(),
+                    own.is_panel
+                );
+                failed += usize::from(own.board.is_err());
+            }
+        }
+        assert_eq!(failed, 0);
     }
 }

@@ -91,6 +91,14 @@ etchy deliberately does **not** do.
   is drawn, deliberately skipped and counted, or an error; see
   [`design/native-cad-ingestion/spec.md`](design/native-cad-ingestion/spec.md).
 
+## Release zips
+
+- Sets of Gerbers that differ in anything but the date, the program, comments and Altium's export ID are kept apart.
+- Two boards in one folder are not told apart. They load together, as a folder does.
+- The list of what is missing counts files by their kind, which it takes from their names. It does not say that a BOM or a drawing is right,
+  and a file with an unusual name is listed by its ending.
+- Panels are compared as a whole. If the boards on them are laid out differently, etchy refuses the pair.
+
 ## Schematics
 
 From 0.5.0, two KiCad schematics are compared as circuits: parts, fields, nets and

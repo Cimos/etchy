@@ -285,7 +285,7 @@ fn compute_diff_refuses_a_mixed_pair() {
         label: "b.pdf".into(),
         bytes: b"%PDF-1.7".to_vec(),
     });
-    let err = match compute_diff(&gerber, &pdf, super::PDF_DPI_DEFAULT) {
+    let err = match compute_diff(&gerber, &pdf, super::PDF_DPI_DEFAULT, None) {
         Err(e) => e.to_string(),
         Ok(_) => panic!("a mixed PDF/Gerber pair must fail loud"),
     };
@@ -1125,7 +1125,9 @@ fn bench_real_pair() {
     };
     let o = best("load old", || load(&old));
     let n = best("load new", || load(&new));
-    let diff = match best("compare", || super::compute_diff(&o, &n, 200.0).unwrap()) {
+    let diff = match best("compare", || {
+        super::compute_diff(&o, &n, 200.0, None).unwrap()
+    }) {
         super::ComputedDiff::Board(d) => d,
         _ => panic!("needs a Gerber pair"),
     };

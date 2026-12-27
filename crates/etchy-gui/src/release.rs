@@ -176,7 +176,15 @@ fn group_of(path: &str, sort: Sort) -> Group {
 
 /// Everything in a release, by what it is for.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Inventory(BTreeMap<Group, Vec<String>>);
+pub(crate) struct Inventory {
+    found: BTreeMap<Group, Vec<String>>,
+    /// Every folder with Gerbers.
+    folders: Vec<String>,
+    /// The folders at the top.
+    tops: BTreeSet<String>,
+    /// Nothing is beside the one folder at the top.
+    is_wrapped: bool,
+}
 
 impl Inventory {
     /// `is_panel` is for each of the sets.
@@ -203,33 +211,31 @@ impl Inventory {
                 found.entry(drills).or_default().extend(folders.cloned());
             }
         }
-        // A release is often in one folder with its own name, which says nothing.
-        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
-        let first = |path: &str| path.split_once('/').map(|(top, _)| format!("{top}/"));
-        let top = paths.first().and_then(|p| first(p)).unwrap_or_default();
-        let shared = if paths.iter().all(|p| p.starts_with(&top)) {
-            top.len()
-        } else {
-            0
-        };
-        for (set, _) in sets {
-            for folder in std::iter::once(&set.folder).chain(&set.also) {
-                let own = folder.get(shared..).unwrap_or_default();
-                // `Gerber` itself is no variant.
-                if let Some((name, _)) = own.split_once('/') {
-                    let list = found.entry(Group::Variant(name.to_string())).or_default();
-                    if list.is_empty() {
-                        list.push(name.to_string());
-                    }
-                }
-            }
+        let own = sets
+            .iter()
+            .flat_map(|(s, _)| std::iter::once(&s.folder).chain(&s.also));
+        let top = |e: &Entry| e.path.split_once('/').map(|(top, _)| top.to_string());
+        let tops: BTreeSet<String> = entries.iter().filter_map(top).collect();
+        Self {
+            found,
+            folders: own.cloned().collect(),
+            is_wrapped: tops.len() == 1 && entries.iter().all(|e| top(e).is_some()),
+            tops,
         }
-        Self(found)
     }
 
-    #[cfg(test)]
-    fn count(&self, group: &Group) -> usize {
-        self.0.get(group).map_or(0, Vec::len)
+    /// The folders at the top that hold Gerbers, such as one for each variant. A release is
+    /// often in one folder with its own name, which says nothing. If the other release has
+    /// that folder beside others it does.
+    fn variants(&self, other: &Self) -> BTreeSet<String> {
+        let is_name = self.tops.iter().all(|top| !other.tops.contains(top));
+        let skip = usize::from(self.is_wrapped && (other.is_wrapped || is_name));
+        let named = self.folders.iter().filter_map(|folder| {
+            let mut parts = folder.split('/').skip(skip);
+            // The last is `Gerber` or the like.
+            parts.next().filter(|_| parts.next().is_some())
+        });
+        named.map(str::to_string).collect()
     }
 }
 
@@ -252,12 +258,22 @@ impl Difference {
 }
 
 pub(crate) fn differences(old: &Inventory, new: &Inventory) -> Vec<Difference> {
-    let groups: BTreeSet<&Group> = old.0.keys().chain(new.0.keys()).collect();
-    let of = |side: &Inventory, group: &Group| side.0.get(group).cloned().unwrap_or_default();
+    let with_variants = |side: &Inventory, other: &Inventory| {
+        let mut found = side.found.clone();
+        for name in side.variants(other) {
+            found.insert(Group::Variant(name.clone()), vec![name]);
+        }
+        found
+    };
+    let (old, new) = (with_variants(old, new), with_variants(new, old));
+    let groups: BTreeSet<&Group> = old.keys().chain(new.keys()).collect();
+    let of = |side: &BTreeMap<Group, Vec<String>>, group: &Group| {
+        side.get(group).cloned().unwrap_or_default()
+    };
     let all = groups.into_iter().map(|group| Difference {
         group: group.clone(),
-        old: of(old, group),
-        new: of(new, group),
+        old: of(&old, group),
+        new: of(&new, group),
     });
     all.filter(|d| d.old.len() != d.new.len()).collect()
 }
@@ -265,6 +281,7 @@ pub(crate) fn differences(old: &Inventory, new: &Inventory) -> Vec<Difference> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::slice::from_ref;
 
     fn set(folders: &[&str], (w, h): (i64, i64), is_panel: bool) -> SetFacts {
         SetFacts {
@@ -291,7 +308,7 @@ mod tests {
         let panel = set(&["p"], (366, 191), true);
         let other = set(&["q"], (366, 275), true);
         assert_eq!(
-            matched(&[board.clone()], &[board.clone()]),
+            matched(from_ref(&board), from_ref(&board)),
             Match::Pair(0, 0)
         );
         assert_eq!(
@@ -303,7 +320,7 @@ mod tests {
         );
         // Only panels, on both sides.
         assert_eq!(
-            matched(&[panel.clone()], &[panel.clone()]),
+            matched(from_ref(&panel), from_ref(&panel)),
             Match::Pair(0, 0)
         );
         // One release has the board alone, and the panels differ.
@@ -342,7 +359,7 @@ mod tests {
             ..SetFacts::default()
         };
         let panel = set(&["p"], (366, 191), true);
-        assert_eq!(matched(&[bad.clone()], &[bad.clone()]), Match::Nothing);
+        assert_eq!(matched(from_ref(&bad), from_ref(&bad)), Match::Nothing);
         assert_eq!(matched(&[bad, panel.clone()], &[panel]), Match::Pair(1, 0));
     }
 
@@ -422,15 +439,21 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_around_everything_is_no_variant() {
-        let own = inventory(
-            &["Rev A/Red/x.step", "Rev A/Blue/x.step"],
-            &[("Rev A/Red/Gerber", &["Rev A/Blue/Gerber"], false)],
+    fn a_folder_around_everything_is_a_variant_only_beside_others() {
+        let make = |paths: &[&str], folder: &str| inventory(paths, &[(folder, &[], false)]);
+        let names = |a: &Inventory, b: &Inventory| a.variants(b).into_iter().collect::<Vec<_>>();
+        let a = make(&["Rev A/Red/x.step"], "Rev A/Red/Gerber");
+        let b = make(&["Rev B/Red/x.step"], "Rev B/Red/Gerber");
+        assert_eq!(
+            (names(&a, &b), names(&b, &a)),
+            (vec!["Red".into()], vec!["Red".into()])
         );
-        assert_eq!(own.count(&Group::Variant("Red".into())), 1);
-        assert_eq!(own.count(&Group::Variant("Rev A".into())), 0);
+        // One release has two variants, and the other only one of them.
+        let both = make(&["Red/x.step", "Blue/x.step"], "Red/Gerber");
+        let red = make(&["Red/x.step"], "Red/Gerber");
+        assert_eq!(names(&red, &both), ["Red"]);
         // Gerbers right at the top belong to no variant.
-        let plain = inventory(&["x.step"], &[("Gerber", &[], false)]);
-        assert_eq!(plain.0.len(), 3);
+        let plain = make(&["x.step"], "Gerber");
+        assert!(names(&plain, &plain).is_empty());
     }
 }
