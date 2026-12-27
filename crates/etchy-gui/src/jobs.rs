@@ -1331,8 +1331,9 @@ mod tests {
                     .enumerate()
                     .filter(|(n, _)| (n % 5 == 0) == big)
                 {
-                    let at = |mm: i64, tenth: i64| (mm * 10 + tenth) as f64 / 10.0;
-                    drill += &format!("X{:.1}Y{:.1}\n", at(*x, *h), at(*y, *v));
+                    // No decimal point, so the format is assumed, with a warning.
+                    let at = |mm: i64, tenth: i64| (mm * 10 + tenth) * 100;
+                    drill += &format!("X{}Y{}\n", at(*x, *h), at(*y, *v));
                 }
             }
         }
@@ -1377,6 +1378,12 @@ mod tests {
         );
         let totals = &app.diff.report.totals;
         assert_eq!((totals.layers_changed, totals.added_regions), (1, 1));
+        // What was said when the files were read is still there.
+        let warnings = &app.diff.report.warnings;
+        assert!(
+            warnings[0].starts_with("old b.TXT: no digit format"),
+            "{warnings:?}"
+        );
         // An exported report says it too.
         assert!(app
             .diff

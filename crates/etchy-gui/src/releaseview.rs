@@ -814,7 +814,7 @@ impl ViewApp {
         let Some(view) = &self.release else { return };
         let mut open = false;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(view.line()).color(C_CREAM));
+            ui.label(egui::RichText::new(etchy_circuit::clean(&view.line())).color(C_CREAM));
             open |= view.panel.is_some() && ui.small_button("How").clicked();
             open |= view.has_choice() && ui.small_button("Change").clicked();
             if !view.notes.is_empty() {

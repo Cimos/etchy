@@ -196,6 +196,8 @@ fn holes_of(board: &Board) -> Vec<Hole> {
 /// Holes by where they are.
 struct Field {
     cells: HashMap<(i64, i64), Vec<Hole>>,
+    /// How many holes have been looked at.
+    looks: std::sync::atomic::AtomicUsize,
 }
 
 impl Field {
@@ -210,16 +212,25 @@ impl Field {
             );
             cells.entry(cell).or_default().push(*hole);
         }
-        Self { cells }
+        Self {
+            cells,
+            looks: 0.into(),
+        }
+    }
+
+    fn is_spent(&self) -> bool {
+        self.looks.load(std::sync::atomic::Ordering::Relaxed) > MOST_LOOKS
     }
 
     /// The nearest hole of this size, not farther than `most` along either axis.
     fn near(&self, at: Pt, size: i64, most: i64) -> Option<Hole> {
         let cell = |v: i64| v.div_euclid(Self::CELL);
         let mut best: Option<(i64, Hole)> = None;
+        let mut looks = 1;
         for x in cell(at.x - most)..=cell(at.x + most) {
             for y in cell(at.y - most)..=cell(at.y + most) {
                 for hole in self.cells.get(&(x, y)).into_iter().flatten() {
+                    looks += 1;
                     let off = (hole.at.x - at.x).abs().max((hole.at.y - at.y).abs());
                     let fits = off <= most && (hole.size - size).abs() <= HOLE_TOLERANCE;
                     if fits && best.is_none_or(|(least, _)| off < least) {
@@ -228,6 +239,8 @@ impl Field {
                 }
             }
         }
+        self.looks
+            .fetch_add(looks, std::sync::atomic::Ordering::Relaxed);
         best.map(|(_, hole)| hole)
     }
 }
@@ -271,7 +284,6 @@ fn places_of(pattern: &[Hole], panel: &[Hole]) -> std::result::Result<Vec<Place>
     let may_miss = order.len() * (100 - NEARLY) / 100;
     let mut seen: HashSet<(u8, i64, i64)> = HashSet::new();
     let mut places: Vec<Place> = Vec::new();
-    let looks = std::cell::Cell::new(0_usize);
     for turn in 0..4_u8 {
         let turned_order: Vec<(Pt, i64)> =
             order.iter().map(|h| (turned(h.at, turn), h.size)).collect();
@@ -279,7 +291,7 @@ fn places_of(pattern: &[Hole], panel: &[Hole]) -> std::result::Result<Vec<Place>
             let from = turned(anchor.at, turn);
             for hole in same_size(anchor.size) {
                 let by = Pt::new(hole.at.x - from.x, hole.at.y - from.y);
-                if looks.get() > MOST_LOOKS || places.len() > MOST_PLACES {
+                if field.is_spent() || places.len() > MOST_PLACES {
                     return Err("the holes fit the panel in more ways than etchy looks at".into());
                 }
                 let step = 4 * HOLE_TOLERANCE;
@@ -289,20 +301,22 @@ fn places_of(pattern: &[Hole], panel: &[Hole]) -> std::result::Result<Vec<Place>
                 // The anchor itself can be off, so the first look is not as strict.
                 let look = |by: Pt, most: i64| {
                     let (mut missed, mut off) = (0, Vec::with_capacity(order.len()));
-                    for (n, (at, size)) in turned_order.iter().enumerate() {
+                    for (at, size) in &turned_order {
+                        // Too much is refused at the next place.
+                        if field.is_spent() {
+                            return None;
+                        }
                         let at = Pt::new(at.x + by.x, at.y + by.y);
                         match field.near(at, *size, most) {
                             Some(there) => off.push((there.at.x - at.x, there.at.y - at.y)),
                             None => {
                                 missed += 1;
                                 if missed > may_miss {
-                                    looks.set(looks.get() + n + 1);
                                     return None;
                                 }
                             }
                         }
                     }
-                    looks.set(looks.get() + turned_order.len());
                     Some(off)
                 };
                 let Some(off) = look(by, 2 * HOLE_TOLERANCE) else {
@@ -334,6 +348,9 @@ fn places_of(pattern: &[Hole], panel: &[Hole]) -> std::result::Result<Vec<Place>
                 }
             }
         }
+    }
+    if field.is_spent() {
+        return Err("the holes fit the panel in more ways than etchy looks at".into());
     }
     places.sort_by_key(|p| (std::cmp::Reverse(p.found), p.turn, p.by.y, p.by.x));
     Ok(places)
@@ -1768,6 +1785,19 @@ mod tests {
             past.contains("b.top-silk") && !past.contains("drill"),
             "{past}"
         );
+    }
+
+    #[test]
+    fn a_heap_of_holes_ends_soon() {
+        // All in one cell, so that each look is at all of them.
+        let hole = |n: i64| Hole {
+            at: Pt::new(n * 7 % 199_000, n * 13 % 199_000),
+            size: if n % 9 == 0 { 900 * UM } else { 300 * UM },
+        };
+        let heap: Vec<Hole> = (0..20_000).map(hole).collect();
+        let start = std::time::Instant::now();
+        assert!(places_of(&heap[..2_000], &heap).is_err());
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 
     proptest! {
