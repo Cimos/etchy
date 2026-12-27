@@ -312,14 +312,14 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
     <span class="eyebrow">JSON output</span>
     <h2>Machine-readable report</h2>
     <p><code class="inline">--format json</code> emits a versioned report to stdout — totals, a per-layer array, any warnings, and the CI gate's verdict. <code class="inline">schema_version</code> is the integration contract: it only changes when the shape does.</p>
-    <p>The shortened excerpt below is from v0.8.0 running on the bundled Mad_RP2040 revisions. It omits the remaining 12 layer objects; the CLI emits those entries in full.</p>
+    <p>The shortened excerpt below is from v0.8.0 running on the bundled Mad_RP2040 revisions. It omits the list of regions of this layer and the remaining 12 layer objects; the CLI emits those in full.</p>
     <pre class="code">{
   <span class="k">"schema_version"</span>: 1,
   <span class="k">"tool_version"</span>: "0.8.0",
   <span class="k">"any_changes"</span>: true,
   <span class="k">"totals"</span>: {
-    <span class="k">"added_area_mm2"</span>: 213.29638332272705,
-    <span class="k">"removed_area_mm2"</span>: 448.70035870814803,
+    <span class="k">"added_area_mm2"</span>: 213.29638164531306,
+    <span class="k">"removed_area_mm2"</span>: 448.70035925710704,
     <span class="k">"added_regions"</span>: 967,
     <span class="k">"removed_regions"</span>: 863,
     <span class="k">"layers_changed"</span>: 10,
@@ -332,17 +332,21 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
       <span class="k">"label_old"</span>: "Mad_RP2040.gtl",
       <span class="k">"label_new"</span>: "Mad_RP2040.gtl",
       <span class="k">"status"</span>: "changed",
-      <span class="k">"added_area_mm2"</span>: 80.164947763418,
-      <span class="k">"removed_area_mm2"</span>: 127.985358716367,
-      <span class="k">"added_area_nm2"</span>: "80164947763418",
-      <span class="k">"removed_area_nm2"</span>: "127985358716367",
+      <span class="k">"added_area_mm2"</span>: 80.16494617182,
+      <span class="k">"removed_area_mm2"</span>: 127.985359449604,
+      <span class="k">"added_area_nm2"</span>: "80164946171820",
+      <span class="k">"removed_area_nm2"</span>: "127985359449604",
       <span class="k">"added_regions"</span>: 133,
       <span class="k">"removed_regions"</span>: 121
     }
   ],
   <span class="k">"warnings"</span>: [
+    "old Mad_RP2040-NPTH.drl: no digit format declared; assuming 2:4 (inch, TZ) — add ;FILE_FORMAT=2:4 or INCH,TZ,00.0000 to the header to make it explicit",
+    "old Mad_RP2040.drl: no digit format declared; assuming 2:4 (inch, TZ) — add ;FILE_FORMAT=2:4 or INCH,TZ,00.0000 to the header to make it explicit",
     "old Mad_RP2040.gbs: negative-polarity image (%TF.FilePolarity,Negative) — added/removed are reported as material, not as drawn objects",
     "old Mad_RP2040.gts: negative-polarity image (%TF.FilePolarity,Negative) — added/removed are reported as material, not as drawn objects",
+    "new Mad_RP2040-NPTH.drl: no digit format declared; assuming 2:4 (inch, TZ) — add ;FILE_FORMAT=2:4 or INCH,TZ,00.0000 to the header to make it explicit",
+    "new Mad_RP2040.drl: no digit format declared; assuming 2:4 (inch, TZ) — add ;FILE_FORMAT=2:4 or INCH,TZ,00.0000 to the header to make it explicit",
     "new Mad_RP2040.gbs: negative-polarity image (%TF.FilePolarity,Negative) — added/removed are reported as material, not as drawn objects",
     "new Mad_RP2040.gts: negative-polarity image (%TF.FilePolarity,Negative) — added/removed are reported as material, not as drawn objects"
   ],
@@ -350,8 +354,9 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
     <span class="k">"configured"</span>: false,
     <span class="k">"passed"</span>: false,
     <span class="k">"scope"</span>: "all layers",
-    <span class="k">"changed_area_mm2"</span>: 661.996742030875,
-    <span class="k">"changed_regions"</span>: 1830
+    <span class="k">"changed_area_mm2"</span>: 661.99674090242,
+    <span class="k">"changed_regions"</span>: 1830,
+    <span class="k">"drill_count_layers"</span>: ["drill-npth", "drill"]
   }
 }</pre>
     <p>Areas are given both as mm² (float) and exact nm² (integer string, for lossless thresholds). <code class="inline">status</code> is <code class="inline">changed</code> or <code class="inline">unchanged</code>. <code class="inline">gate</code> reports what the CI thresholds looked at and how it ruled, so a pipeline can log the verdict without re-deriving it. A PDF diff reports per-page rows instead of layers, plus how the two revisions' pages were paired.</p>
