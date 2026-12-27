@@ -209,6 +209,12 @@ fn declared_unit(text: &str, header: Option<&str>) -> Result<Option<Unit>> {
     let mut from_banner = None;
     for line in text.lines() {
         let low = line.trim().to_ascii_lowercase();
+        // Altium says it above the header.
+        if let Some(tok) = low.strip_prefix("units used:") {
+            let tok = tok.trim().trim_end_matches(',');
+            from_banner = Some(Unit::parse_loud(tok, "the `Units used` line")?);
+            break;
+        }
         if !low.starts_with("##") || !low.contains("unit") {
             continue;
         }
@@ -221,7 +227,7 @@ fn declared_unit(text: &str, header: Option<&str>) -> Result<Option<Unit>> {
 
     match (from_header, from_banner) {
         (Some(h), Some(b)) if h != b => Err(EngineError::Parse(format!(
-            "pick-and-place header declares {h:?} but the `## Unit` banner declares {b:?}"
+            "pick-and-place header declares {h:?} but the line above it declares {b:?}"
         ))),
         (h, b) => Ok(h.or(b)),
     }
@@ -261,9 +267,11 @@ fn parse_whitespace(text: &str) -> Result<Vec<Placement>> {
             continue;
         }
         // Strip a trailing `"…"` run (the Altium Description column).
+        let mut stripped = false;
         if line.ends_with('"') {
             if let Some(open) = line[..line.len() - 1].rfind('"') {
                 line = line[..open].trim_end();
+                stripped = true;
             }
         }
         let f: Vec<&str> = line.split_whitespace().collect();
@@ -275,7 +283,14 @@ fn parse_whitespace(text: &str) -> Result<Vec<Placement>> {
         } else {
             f.len().saturating_sub(1)
         };
-        let parsed = if base >= 4 {
+        // The guess from the right holds only if the position and rotation are last, or one
+        // word comes after them. `0603` after the rotation is a footprint and no number.
+        let from_right = columns.as_ref().is_none_or(|c: &Columns| match c.after {
+            0 => true,
+            1 => stripped || !last_is_num,
+            _ => false,
+        });
+        let parsed = if base >= 4 && from_right {
             let (x, y, rot) = (f[base - 3], f[base - 2], f[base - 1]);
             match (x.parse::<f64>(), y.parse::<f64>(), rot.parse::<f64>()) {
                 (Ok(x_mm), Ok(y_mm), Ok(rot_deg)) => Some(Placement {
@@ -289,8 +304,8 @@ fn parse_whitespace(text: &str) -> Result<Vec<Placement>> {
         } else {
             None
         };
-        // Altium also writes the position before the layer and the footprint.
-        let parsed = parsed.or_else(|| columns.as_ref()?.read(raw));
+        // What stands under the header is no guess.
+        let parsed = columns.as_ref().and_then(|c| c.read(raw)).or(parsed);
         match parsed {
             Some(p) => {
                 bad.anchored = true;
@@ -310,6 +325,9 @@ struct Columns {
     x: (usize, usize),
     y: (usize, usize),
     rot: (usize, usize),
+    /// How many columns come after these three. More than the file has if they are not the last
+    /// three in this order.
+    after: usize,
 }
 
 impl Columns {
@@ -327,16 +345,23 @@ impl Columns {
             was_space = c.is_whitespace();
         }
         let find = |keys: &[&str]| {
-            let at = starts
-                .iter()
-                .position(|(_, name)| keys.iter().any(|k| name.contains(k)))?;
-            let end = starts.get(at + 1).map_or(usize::MAX, |(start, _)| *start);
-            Some((starts[at].0, end))
+            let mut names = starts.iter();
+            names.position(|(_, name)| keys.iter().any(|k| name.contains(k)))
         };
+        let span = |at: usize| {
+            let end = starts.get(at + 1).map_or(usize::MAX, |(start, _)| *start);
+            (starts[at].0, end)
+        };
+        let (x, y, rot) = (find(X_COL_KEYS)?, find(Y_COL_KEYS)?, find(&["rotation"])?);
+        let in_order = y == x + 1 && rot == y + 1;
         Some(Self {
-            x: find(X_COL_KEYS)?,
-            y: find(Y_COL_KEYS)?,
-            rot: find(&["rotation"])?,
+            x: span(x),
+            y: span(y),
+            rot: span(rot),
+            after: match in_order {
+                true => starts.len() - rot - 1,
+                false => usize::MAX,
+            },
         })
     }
 
@@ -861,6 +886,37 @@ C1,10.0,20.0,90,
             &(text.to_string() + "\"R2\",\"1k\",\"TopLayer\",\"x\",\"1\",\"0\"\n"),
         );
         assert!(error.unwrap_err().to_string().contains("line 9"));
+    }
+
+    #[test]
+    fn a_unit_above_the_header_counts() {
+        let table = "\nDesignator,Center-X,Center-Y,Rotation\nR1,1000,2000,90\n";
+        let text = |unit: &str| format!("Units used: {unit}\n{table}");
+        assert_eq!(nm(&text("mil")), [(25_400_000, 50_800_000)]);
+        assert!(parse_placements(&text("furlong")).is_err());
+        let header = text("mil")
+            .replace("Center-X", "Center-X(mm)")
+            .replace("Center-Y", "Center-Y(mm)");
+        assert!(parse_placements(&header).is_err());
+    }
+
+    #[test]
+    fn a_number_after_the_rotation_is_not_taken_for_it() {
+        let read = |last: &str| {
+            let text = format!(
+                "Designator Center-X(mm) Center-Y(mm) Rotation Footprint\n\
+                 R1         40.05        66.25        180      {last}\n"
+            );
+            let got = parse_placements(&text).unwrap();
+            (got[0].x_mm, got[0].y_mm, got[0].rot_deg)
+        };
+        for last in ["0603", "10 uF", "R0603", ""] {
+            assert_eq!(read(last), (40.05, 66.25, 180.0), "{last}");
+        }
+        // Not lined up, it is an error and no guess.
+        let text =
+            "Designator Center-X(mm) Center-Y(mm) Rotation Footprint\nR1 40.05 66.25 180 0603\n";
+        assert!(parse_placements(text).is_err());
     }
 
     #[test]

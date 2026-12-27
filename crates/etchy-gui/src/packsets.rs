@@ -25,6 +25,8 @@ pub(crate) struct Entry {
     /// With `/` between folders.
     pub path: String,
     pub sort: Sort,
+    /// The layer of a Gerber, by its name and by what it says itself.
+    pub kind: LayerKind,
     /// Equal for two files that say the same, see [`print_of`].
     pub print: u64,
 }
@@ -40,6 +42,8 @@ pub(crate) struct PackSet {
     pub drills: usize,
     /// Places in the zip.
     pub files: Vec<usize>,
+    /// Those of the files in the other folders, which say the same.
+    pub same: Vec<usize>,
 }
 
 impl PackSet {
@@ -55,6 +59,7 @@ impl PackSet {
             gerbers: of(Sort::Gerber).count(),
             drills: of(Sort::Drill).count(),
             files: (0..count).collect(),
+            same: vec![],
         }
     }
 
@@ -150,6 +155,25 @@ fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The layer that a file name stands for.
+pub(crate) fn kind_of(path: &str) -> LayerKind {
+    let file = name(path);
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
+    classify(stem, ext)
+}
+
+/// Whether a board has only one file for this layer. There can be several of any other.
+pub(crate) fn is_once(kind: &LayerKind) -> bool {
+    !matches!(
+        kind,
+        LayerKind::Other
+            | LayerKind::Documentation
+            | LayerKind::Outline
+            | LayerKind::Drill(_)
+            | LayerKind::Placement
+    )
+}
+
 /// The layers in a folder that a board has only once, and the names of all its files.
 #[derive(Default)]
 struct Folder {
@@ -169,22 +193,10 @@ pub(crate) fn sets_of(entries: &[Entry]) -> Vec<PackSet> {
     let mut folders: BTreeMap<&str, Folder> = BTreeMap::new();
     for entry in entries.iter().filter(|e| e.sort == Sort::Gerber) {
         let folder = folders.entry(above(&entry.path)).or_default();
-        let file = name(&entry.path);
-        let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
-        let kind = classify(stem, ext);
-        // There can be several of any other kind.
-        let is_single = !matches!(
-            kind,
-            LayerKind::Other
-                | LayerKind::Documentation
-                | LayerKind::Outline
-                | LayerKind::Drill(_)
-                | LayerKind::Placement
-        );
-        if is_single {
-            folder.layers.insert(format!("{kind:?}"));
+        if is_once(&entry.kind) {
+            folder.layers.insert(format!("{:?}", entry.kind));
         }
-        folder.names.insert(file.to_lowercase());
+        folder.names.insert(name(&entry.path).to_lowercase());
     }
     let clash = |list: &[&str]| {
         let mut seen = Folder::default();
@@ -213,26 +225,48 @@ pub(crate) fn sets_of(entries: &[Entry]) -> Vec<PackSet> {
         }
     }
 
+    // The group that each drill and placement file goes with.
+    let mut goes_with: BTreeMap<usize, usize> = BTreeMap::new();
+    for entry in entries {
+        let own = above(&entry.path);
+        // A folder with Gerbers of its own keeps what is in it.
+        if !matches!(entry.sort, Sort::Drill | Sort::Placement) || folders.contains_key(own) {
+            continue;
+        }
+        let is_beside = |gerbers: &&str| {
+            let parent = above(gerbers);
+            // `NC Drill` is beside `Gerber`, and some have the drill file one up.
+            own == parent
+                || (above(own) == parent && !own.is_empty())
+                || own.starts_with(&format!("{gerbers}/"))
+        };
+        let near: Vec<usize> = (0..groups.len())
+            .filter(|n| groups[*n].1.iter().any(is_beside))
+            .collect();
+        let found = match near[..] {
+            [one] => Some(one),
+            // Beside a board and its panel only its name says which it is for.
+            _ => by_name(entry, &near, |n| {
+                let folders = &groups[n].1;
+                let is_own =
+                    |e: &&Entry| e.sort == Sort::Gerber && folders.contains(&above(&e.path));
+                entries
+                    .iter()
+                    .filter(is_own)
+                    .map(|e| stem(&e.path))
+                    .collect()
+            }),
+        };
+        if let Some(found) = found {
+            goes_with.insert(entry.index, found);
+        }
+    }
+
     // With what each has: its layers and drills, and its placement files.
     let mut sets: Vec<(PackSet, [Vec<u64>; 2])> = Vec::new();
-    for (folder, gerbers) in groups {
+    for (n, (folder, gerbers)) in groups.into_iter().enumerate() {
         let belongs = |entry: &&Entry| {
-            let own = above(&entry.path);
-            let is_beside = |gerbers: &&str| {
-                let parent = above(gerbers);
-                // `NC Drill` is beside `Gerber`, and some have the drill file one up.
-                own == parent
-                    || (above(own) == parent && !own.is_empty())
-                    || own.starts_with(&format!("{gerbers}/"))
-            };
-            match (gerbers.contains(&own), entry.sort) {
-                (true, _) => true,
-                (false, Sort::Drill | Sort::Placement) => {
-                    // A folder with Gerbers of its own keeps what is in it.
-                    !folders.contains_key(own) && gerbers.iter().any(is_beside)
-                }
-                (false, _) => false,
-            }
+            gerbers.contains(&above(&entry.path)) || goes_with.get(&entry.index) == Some(&n)
         };
         let files: Vec<&Entry> = entries.iter().filter(belongs).collect();
         let prints = |sorts: &[Sort]| {
@@ -263,12 +297,15 @@ pub(crate) fn sets_of(entries: &[Entry]) -> Vec<PackSet> {
         if let Some((set, [_, own_parts])) = same {
             if parts.len() <= own_parts.len() {
                 set.also.push(folder);
+                set.same.extend(files.iter().map(|e| e.index));
                 continue;
             }
             // This one has more, so it takes the place of the other.
             also = std::mem::take(&mut set.also);
             also.push(std::mem::replace(&mut set.folder, folder));
             set.also = also;
+            let others = std::mem::take(&mut set.files);
+            set.same.extend(others);
             set.files = files.iter().map(|e| e.index).collect();
             *own_parts = parts;
             continue;
@@ -279,10 +316,45 @@ pub(crate) fn sets_of(entries: &[Entry]) -> Vec<PackSet> {
             gerbers: count(Sort::Gerber),
             drills: count(Sort::Drill),
             files: files.iter().map(|e| e.index).collect(),
+            same: vec![],
         };
         sets.push((set, [layers, parts]));
     }
     sets.into_iter().map(|(set, _)| set).collect()
+}
+
+/// The name of a file in lower case, without its ending.
+fn stem(path: &str) -> String {
+    let file = name(path).to_lowercase();
+    file.rsplit_once('.')
+        .map_or(file.clone(), |(stem, _)| stem.to_string())
+}
+
+/// Of several sets the one whose Gerbers have the name that this file starts with. `None` if no
+/// name or more than one is as good.
+fn by_name(entry: &Entry, near: &[usize], stems: impl Fn(usize) -> Vec<String>) -> Option<usize> {
+    let own = stem(&entry.path);
+    let length = |n: usize| {
+        let stems = stems(n).into_iter();
+        stems
+            .filter(|s| own.starts_with(s.as_str()))
+            .map(|s| s.len())
+            .max()
+    };
+    let lengths: Vec<(usize, usize)> = near
+        .iter()
+        .filter_map(|n| Some((*n, length(*n)?)))
+        .collect();
+    let most = lengths.iter().map(|(_, length)| *length).max()?;
+    let best: Vec<usize> = lengths
+        .iter()
+        .filter(|(_, l)| *l == most)
+        .map(|(n, _)| *n)
+        .collect();
+    match best[..] {
+        [one] => Some(one),
+        _ => None,
+    }
 }
 
 fn hash(value: &impl std::hash::Hash) -> u64 {
@@ -293,7 +365,8 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
 /// Drill and placement files that are in none of the sets. They are left out, and that has to
 /// be said.
 pub(crate) fn left_out<'a>(entries: &'a [Entry], sets: &[PackSet]) -> Vec<&'a str> {
-    let used: BTreeSet<usize> = sets.iter().flat_map(|s| &s.files).copied().collect();
+    let own = sets.iter().flat_map(|s| s.files.iter().chain(&s.same));
+    let used: BTreeSet<usize> = own.copied().collect();
     let fab = |e: &&Entry| matches!(e.sort, Sort::Drill | Sort::Placement);
     let left = entries
         .iter()
@@ -317,6 +390,7 @@ mod tests {
             index,
             path: path.to_string(),
             sort: sort(path),
+            kind: kind_of(path),
             print: index as u64,
         };
         paths.iter().enumerate().map(entry).collect()
@@ -378,6 +452,7 @@ mod tests {
         let sets = sets_of(&entries);
         assert_eq!(folders(&sets), ["a", "d"]);
         assert_eq!(sets[0].also, ["c"]);
+        assert!(left_out(&entries, &sets).is_empty());
         assert!(sets[0].is_in("c") && sets[0].is_in("a") && !sets[0].is_in("d"));
     }
 
@@ -447,6 +522,35 @@ mod tests {
         assert_eq!(folders(&sets), ["v1", "v2"]);
         assert_eq!(sets[1].files, [2, 3, 4]);
         assert_eq!(left_out(&entries, &sets), ["x/y/z.drl"]);
+    }
+
+    #[test]
+    fn a_layer_that_only_the_file_names_itself_still_tells_boards_apart() {
+        let mut entries = entries(&["Board/b_Signal.gbr", "Panel/b_Panel_Signal.gbr"]);
+        assert_eq!(sets_of(&entries), []);
+        for entry in &mut entries {
+            entry.kind = LayerKind::TopCopper;
+        }
+        assert_eq!(folders(&sets_of(&entries)), ["Board", "Panel"]);
+    }
+
+    #[test]
+    fn a_drill_file_beside_two_sets_goes_by_its_name_or_is_left_out() {
+        let files = [
+            "Gerber/b.GTL",
+            "Gerber Panel/b_Panel.GTL",
+            "NC Drill/b-RoundHoles.TXT",
+            "NC Drill Panel/b_Panel-RoundHoles.TXT",
+            "NC Drill/other.TXT",
+        ];
+        let entries = entries(&files);
+        let sets = sets_of(&entries);
+        assert_eq!(folders(&sets), ["Gerber", "Gerber Panel"]);
+        assert_eq!(
+            (&sets[0].files[..], &sets[1].files[..]),
+            (&[0, 2][..], &[1, 3][..])
+        );
+        assert_eq!(left_out(&entries, &sets), ["NC Drill/other.TXT"]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::loader::ReadZip;
-use crate::release::{differences, match_sets, Difference, Match, SetFacts};
+use crate::release::{differences, match_sets, Difference, Match, Of, SetFacts};
 
 /// The folders of the sets that were picked, for the old and the new side.
 pub(crate) type Pick = (String, String);
@@ -14,6 +14,8 @@ pub(crate) struct SetLine {
     pub folders: Vec<String>,
     /// `Single board, 65 x 25 mm`
     pub title: String,
+    /// The part of its folder that tells it from another set with this title.
+    pub variant: Option<String>,
     /// `12 Gerbers, 3 drill files, in 5 folders`
     pub about: String,
     pub is_panel: bool,
@@ -59,6 +61,14 @@ fn size_text(size: Option<(i64, i64)>) -> String {
     })
 }
 
+/// The sets of a zip that could not be read.
+pub(crate) fn unread(source: &LoadedSource) -> Vec<String> {
+    match source {
+        LoadedSource::Release(r) => Side::of_zip(&r.label, &r.zip).unread(""),
+        _ => vec![],
+    }
+}
+
 /// What a slot of the opening window says about a zip.
 pub(crate) fn slot_text(zip: &ReadZip) -> String {
     if let [one] = &zip.sets[..] {
@@ -94,6 +104,7 @@ impl<'a> Side<'a> {
                 let size = size.map(|e| (e[2] - e[0], e[3] - e[1]));
                 let line = SetLine {
                     folders: vec![],
+                    variant: None,
                     title: format!("Gerbers, {}", size_text(size)),
                     about: count(b.board.layers.len(), "layer"),
                     is_panel: false,
@@ -129,10 +140,10 @@ impl<'a> Side<'a> {
                 .chain(&set.also)
                 .cloned()
                 .collect();
-            let kind = if own.is_panel {
-                "Panel"
-            } else {
-                "Single board"
+            let kind = match own.of() {
+                Of::Panel => "Panel",
+                Of::Single => "Single board",
+                Of::Nothing => "Gerbers without a board",
             };
             let mut about = count(set.gerbers, "Gerber");
             about += &format!(", {}", count(set.drills, "drill file"));
@@ -141,10 +152,12 @@ impl<'a> Side<'a> {
             }
             side.lines.push(SetLine {
                 title: match &own.board {
+                    Ok(_) if own.size.is_none() => kind.to_string(),
                     Ok(_) => format!("{kind}, {}", size_text(own.size)),
                     Err(_) => format!("{kind}, could not be read"),
                 },
                 folders: folders.clone(),
+                variant: None,
                 about,
                 is_panel: own.is_panel,
                 error: own.board.as_ref().err().cloned(),
@@ -157,13 +170,29 @@ impl<'a> Side<'a> {
             side.boards.push(own.board.as_ref().ok().map(|b| &b.0));
         }
         // Sets that look the same say where they are.
-        let titles: Vec<String> = side.lines.iter().map(|l| l.title.clone()).collect();
-        for line in &mut side.lines {
-            if titles.iter().filter(|title| **title == line.title).count() > 1 {
-                let folder = line.folders.first().map_or("", String::as_str);
-                let shown = folder.split('/').next().unwrap_or(folder);
-                line.about = format!("{shown}: {}", line.about);
+        let own: Vec<(String, Vec<String>)> = (side.lines.iter())
+            .map(|l| {
+                (
+                    l.title.clone(),
+                    l.folders[0].split('/').map(str::to_string).collect(),
+                )
+            })
+            .collect();
+        for (at, line) in side.lines.iter_mut().enumerate() {
+            let same = own
+                .iter()
+                .enumerate()
+                .filter(|(n, o)| *n != at && o.0 == line.title);
+            let others: Vec<&Vec<String>> = same.map(|(_, o)| &o.1).collect();
+            if others.is_empty() {
+                continue;
             }
+            // The first folder on the way that is not that of all the others.
+            let parts = &own[at].1;
+            let differs = |n: &usize| others.iter().any(|o| o.get(*n) != parts.get(*n));
+            let at = (0..parts.len()).find(differs).unwrap_or(parts.len() - 1);
+            line.about = format!("{}: {}", parts[at], line.about);
+            line.variant = Some(parts[at].clone());
         }
         side
     }
@@ -185,8 +214,25 @@ impl<'a> Side<'a> {
         once.join(" and ")
     }
 
+    /// The sets that could not be read, with the reason.
+    fn unread(&self, word: &str) -> Vec<String> {
+        let note = |line: &SetLine| {
+            let error = line.error.as_ref()?;
+            let kind = if line.is_panel {
+                "panel"
+            } else {
+                "single board"
+            };
+            let folder = line.folders.first().map_or("", String::as_str);
+            Some(format!(
+                "The {kind} in {folder} of the {word}release could not be read: {error}"
+            ))
+        };
+        self.lines.iter().filter_map(note).collect()
+    }
+
     fn has_single(&self) -> bool {
-        self.lines.iter().any(|l| !l.is_panel && l.error.is_none())
+        self.facts.iter().any(|f| !f.is_panel && f.size.is_some())
     }
 }
 
@@ -197,7 +243,11 @@ impl ReleaseView {
         if o.zip.is_none() && n.zip.is_none() {
             return None;
         }
+        let is_only = o.boards.len() == 1 && n.boards.len() == 1;
+        let no_size = |a: usize, b: usize| o.facts[a].size.is_none() || n.facts[b].size.is_none();
         let fit = |a: usize, b: usize| match (o.boards[a], n.boards[b]) {
+            // Nothing to check, so only if there is no choice.
+            (Some(_), Some(_)) if no_size(a, b) => is_only,
             (Some(a), Some(b)) => etchy_core::same_board_guard(a, b).is_ok(),
             _ => false,
         };
@@ -234,20 +284,8 @@ impl ReleaseView {
             Match::Nothing => (None, Some(Self::no_pair(&o, &n))),
         };
         let mut notes = Vec::new();
-        for (word, side) in [("old", &o), ("new", &n)] {
-            for line in side.lines.iter() {
-                if let Some(error) = &line.error {
-                    let kind = if line.is_panel {
-                        "panel"
-                    } else {
-                        "single board"
-                    };
-                    let folder = line.folders.first().map_or("", String::as_str);
-                    notes.push(format!(
-                        "The {kind} in {folder} of the {word} release could not be read: {error}"
-                    ));
-                }
-            }
+        for (word, side) in [("old ", &o), ("new ", &n)] {
+            notes.extend(side.unread(word));
         }
         let missing = match (o.zip, n.zip) {
             (Some(a), Some(b)) => Some(differences(&a.inventory, &b.inventory)),
@@ -276,6 +314,7 @@ impl ReleaseView {
             return None;
         };
         let side = Side::of_zip(&r.label, &r.zip);
+        let notes = side.unread("");
         let readable = |at: &usize| side.boards[*at].is_some();
         let fits: Vec<(usize, usize)> = (0..side.lines.len())
             .filter(readable)
@@ -294,7 +333,7 @@ impl ReleaseView {
             new: own,
             fits,
             why: Some("There are several boards in this zip, or a board and its panel.".into()),
-            notes: vec![],
+            notes,
             missing: None,
             layers: Default::default(),
             alone: true,
@@ -302,6 +341,9 @@ impl ReleaseView {
     }
 
     fn no_pair(old: &Side, new: &Side) -> String {
+        if let Some(text) = Self::moved(old, new) {
+            return text;
+        }
         let mut text = format!(
             "These releases have no Gerbers that can be compared. Old has {}. New has {}.",
             old.sizes(),
@@ -314,6 +356,31 @@ impl ReleaseView {
         };
         text += &format!(" Export the single board of the {lacks} one to compare.");
         text
+    }
+
+    /// The same size at another place, which is no different board to a reader.
+    fn moved(old: &Side, new: &Side) -> Option<String> {
+        let near = |a: i64, b: i64| (a - b).abs() <= 1_000_000.max(a.max(b) / 50);
+        let pairs = (0..old.facts.len()).flat_map(|o| (0..new.facts.len()).map(move |n| (o, n)));
+        let mut same = pairs.filter(|(o, n)| {
+            let (a, b) = (&old.facts[*o], &new.facts[*n]);
+            let sizes = a.size.zip(b.size);
+            a.is_panel == b.is_panel && sizes.is_some_and(|(a, b)| near(a.0, b.0) && near(a.1, b.1))
+        });
+        let (o, n) = same.next()?;
+        let corner = |side: &Side, at: usize| {
+            etchy_core::board_extent(side.boards[at]?).map(|e| (e[0], e[1]))
+        };
+        let (a, b) = (corner(old, o)?, corner(new, n)?);
+        let mm = |nm: i64| (nm as f64 / 1e6).round() as i64;
+        let lower = |s: &str| s[..1].to_lowercase() + &s[1..];
+        Some(format!(
+            "Both releases have a {}, but not at the same place: the new one is {} mm to the right \
+             and {} mm up. etchy does not move boards. Export both with the same origin to compare.",
+            lower(&new.lines[n].title),
+            mm(b.0 - a.0),
+            mm(b.1 - a.1)
+        ))
     }
 
     /// The folders of what is compared, to find it again.
@@ -332,9 +399,14 @@ impl ReleaseView {
             return String::new();
         };
         let (old, new) = (&self.old.sets[o], &self.new.sets[n]);
-        match old.title == new.title {
-            true => format!("Comparing: {}", new.title),
-            false => format!("Comparing: {} with {}", old.title, new.title),
+        let text = |line: &SetLine| match &line.variant {
+            Some(variant) => format!("{} ({variant})", line.title),
+            None => line.title.clone(),
+        };
+        let (old, new) = (text(old), text(new));
+        match old == new {
+            true => format!("Comparing: {new}"),
+            false => format!("Comparing: {old} with {new}"),
         }
     }
 
@@ -393,6 +465,8 @@ pub(crate) enum BoxFor {
 pub(crate) struct ReleaseBox {
     pub why: BoxFor,
     pub view: ReleaseView,
+    /// It is there because a file on disk has changed.
+    pub reload: bool,
 }
 
 enum Act {
@@ -480,7 +554,7 @@ impl ReleaseBox {
                     if let Some(error) = &set.error {
                         tip += &format!("\n{error}");
                     } else if pair.is_none() {
-                        tip += "\nNo Gerbers of the other side have this size";
+                        tip += "\nNo Gerbers of the other side have this size and place";
                     }
                     let is_picked = picked == Some(at);
                     let button = egui::Button::selectable(is_picked, &set.title).truncate();
@@ -512,7 +586,7 @@ fn missing_ui(ui: &mut egui::Ui, view: &ReleaseView) {
         return;
     }
     ui.columns(2, |columns| {
-        let titles = ["Missing in new", "Only in new"];
+        let titles = ["Missing in new", "Extra in new"];
         for (side, ui) in columns.iter_mut().enumerate() {
             ui.label(egui::RichText::new(titles[side]).strong());
             let own = missing
@@ -578,6 +652,7 @@ impl ViewApp {
             self.release_box = Some(ReleaseBox {
                 why: BoxFor::Look,
                 view: view.clone(),
+                reload: false,
             });
         }
     }

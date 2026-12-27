@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use etchy_core::{Board, GerberFormat};
 
-use crate::packsets::{left_out, print_of, sets_of, Entry, PackSet, Sort};
+use crate::packsets::{is_once, kind_of, left_out, print_of, sets_of, Entry, PackSet, Sort};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::release::Inventory;
+use crate::release::{Inventory, Of};
 
 /// A board as it was read, with its format and what to warn of.
 #[cfg(not(target_arch = "wasm32"))]
@@ -179,6 +179,8 @@ fn load_zip_capped(
     };
     let mut board = board_from_bytes(read_files(&mut zip, &files, limit, total_limit)?)?;
     board.2.extend(left_note(&entries, &sets));
+    let twice = twice_note(&board.0);
+    board.2.extend(twice);
     Ok(board)
 }
 
@@ -299,8 +301,14 @@ fn scan(zip: &mut Zip, limit: u64, total_limit: u64) -> Result<(Vec<Entry>, Vec<
         } else {
             Sort::Other
         };
+        let mut kind = kind_of(&path);
+        if sort == Sort::Gerber {
+            // As the loader does it: some names say nothing, and the file does.
+            kind = etchy_core::reconcile_kind(kind, etchy_core::file_function(&start), &path).0;
+        }
         entries.push(Entry {
             index,
+            kind,
             path: path.trim_start_matches('/').to_string(),
             sort,
             print: index as u64,
@@ -341,6 +349,26 @@ fn left_note(entries: &[Entry], sets: &[PackSet]) -> Option<String> {
     ))
 }
 
+/// Two files for a layer that a board has once: most likely a board and its panel.
+fn twice_note(board: &Board) -> Option<String> {
+    let layers = board
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| is_once(&l.kind));
+    let mut pairs = layers.filter_map(|(at, layer)| {
+        let other = board.layers[..at]
+            .iter()
+            .find(|other| other.kind == layer.kind)?;
+        Some((&other.label, &layer.label))
+    });
+    let (a, b) = pairs.next()?;
+    Some(format!(
+        "{a} and {b} are for the same layer. Two boards in one folder are not told apart, and are \
+         shown as one"
+    ))
+}
+
 /// One set of a zip, read.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
@@ -351,6 +379,17 @@ pub(crate) struct ReadSet {
     pub size: Option<(i64, i64)>,
     /// The board, or why it could not be read.
     pub board: std::result::Result<Read3, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadSet {
+    pub fn of(&self) -> Of {
+        match (self.board.is_ok() && self.size.is_none(), self.is_panel) {
+            (true, _) => Of::Nothing,
+            (false, true) => Of::Panel,
+            (false, false) => Of::Single,
+        }
+    }
 }
 
 /// A zip with all of its sets, and what else is in it.
@@ -408,9 +447,11 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
             board.1.clone_from(&read.1);
             board.2.splice(0..0, read.2.iter().cloned());
         } else if let (Ok(board), false) = (&board, is_one) {
-            let is_layer = |l: &etchy_core::Layer| l.kind != etchy_core::LayerKind::Placement;
+            // By the file, since the name of a Gerber can sound like a placement file.
             let mut own = board.clone();
-            own.0.layers.retain(is_layer);
+            own.0
+                .layers
+                .retain(|l| layers.iter().any(|(name, _)| *name == l.label));
             known.push((layers, own));
         }
         let board = match board {
@@ -420,6 +461,7 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
         };
         let board = board.map(|(board, fmt, mut warnings)| {
             warnings.extend(note.clone());
+            warnings.extend(twice_note(&board));
             (board, fmt, warnings)
         });
         let extent = board
@@ -447,13 +489,10 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
         set.is_panel |= files.iter().any(is_smaller);
     }
     // Boards first, and the smaller before the larger.
-    sets.sort_by_key(|s| (s.is_panel, area(s)));
+    sets.sort_by_key(|s| (s.of(), area(s)));
     let inventory = Inventory::new(
         &entries,
-        &sets
-            .iter()
-            .map(|s| (&s.set, s.is_panel))
-            .collect::<Vec<_>>(),
+        &sets.iter().map(|s| (&s.set, s.of())).collect::<Vec<_>>(),
     );
     Ok(ReadZip { sets, inventory })
 }

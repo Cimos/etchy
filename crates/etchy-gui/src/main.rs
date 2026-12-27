@@ -1442,6 +1442,7 @@ impl ViewApp {
             self.circuit = None;
             self.release = None;
             self.release_box = None;
+            self.held = (None, None);
             self.pick = None;
         }
         #[cfg(feature = "gpu-transform")]
@@ -1567,6 +1568,7 @@ impl ViewApp {
                 self.release_box = Some(releaseview::ReleaseBox {
                     why: releaseview::BoxFor::Ask,
                     view: *view,
+                    reload: false,
                 });
                 return;
             }

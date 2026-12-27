@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::packsets::{Entry, PackSet, Sort};
+use crate::packsets::{left_out, Entry, PackSet, Sort};
 
 /// What matching needs to know about a set.
 #[derive(Clone, Debug, Default)]
@@ -35,7 +35,12 @@ pub(crate) fn match_sets(
 ) -> Match {
     let singles = |sets: &[SetFacts]| sets.iter().any(|s| s.size.is_some() && !s.is_panel);
     let all = || (0..old.len()).flat_map(|o| (0..new.len()).map(move |n| (o, n)));
-    let fitting: Vec<(usize, usize)> = all().filter(|(o, n)| fits(*o, *n)).collect();
+    // Drawings or an empty layer have no size. They are compared if there is nothing else.
+    let is_only = old.len() == 1 && new.len() == 1;
+    let has_size = |(o, n): &(usize, usize)| old[*o].size.is_some() && new[*n].size.is_some();
+    let fitting: Vec<(usize, usize)> = all()
+        .filter(|pair| (is_only || has_size(pair)) && fits(pair.0, pair.1))
+        .collect();
     let both_single = singles(old) && singles(new);
     let is_single = |(o, n): &&(usize, usize)| !old[*o].is_panel && !new[*n].is_panel;
     let single: Vec<(usize, usize)> = fitting.iter().filter(is_single).copied().collect();
@@ -82,8 +87,11 @@ fn best(old: &[SetFacts], new: &[SetFacts], pairs: &[(usize, usize)]) -> Match {
 pub(crate) enum Group {
     SingleGerbers,
     PanelGerbers,
+    /// Drawings or an empty layer, with nothing of a board in it.
+    OtherGerbers,
     SingleDrills,
     PanelDrills,
+    LooseDrills,
     /// A folder with Gerbers, by its name.
     Variant(String),
     Placement,
@@ -103,6 +111,8 @@ impl std::fmt::Display for Group {
         f.write_str(match self {
             Group::SingleGerbers => "Single-board Gerbers",
             Group::PanelGerbers => "Panel Gerbers",
+            Group::OtherGerbers => "Gerbers without a board",
+            Group::LooseDrills => "Drill files beside no Gerbers",
             Group::SingleDrills => "Single-board drill files",
             Group::PanelDrills => "Panel drill files",
             Group::Variant(name) => return write!(f, "Folder \"{name}\""),
@@ -174,68 +184,127 @@ fn group_of(path: &str, sort: Sort) -> Group {
     }
 }
 
+/// What a set of Gerbers is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Of {
+    Single,
+    Panel,
+    /// It was read and has no layer of a board.
+    Nothing,
+}
+
 /// Everything in a release, by what it is for.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Inventory {
     found: BTreeMap<Group, Vec<String>>,
-    /// Every folder with Gerbers.
-    folders: Vec<String>,
+    /// Every folder with Gerbers, without a last `Gerber`, and what they are of.
+    folders: BTreeSet<(Of, String)>,
     /// The folders at the top.
     tops: BTreeSet<String>,
     /// Nothing is beside the one folder at the top.
     is_wrapped: bool,
 }
 
+/// Whether one folder is the other, or on the way to it.
+fn leads_to(a: &str, b: &str) -> bool {
+    let rest = b.strip_prefix(a);
+    a.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 impl Inventory {
-    /// `is_panel` is for each of the sets.
-    pub fn new(entries: &[Entry], sets: &[(&PackSet, bool)]) -> Self {
+    pub fn new(entries: &[Entry], sets: &[(&PackSet, Of)]) -> Self {
         let mut found: BTreeMap<Group, Vec<String>> = BTreeMap::new();
+        let mut folders = BTreeSet::new();
         for entry in entries {
-            // Gerbers and drills are counted by the folder below, not by the layer.
+            // Those are counted with their sets.
             if !matches!(entry.sort, Sort::Gerber | Sort::Drill) {
                 let group = group_of(&entry.path, entry.sort);
                 found.entry(group).or_default().push(entry.path.clone());
             }
         }
-        for (set, is_panel) in sets {
-            let (gerbers, drills) = match is_panel {
-                true => (Group::PanelGerbers, Group::PanelDrills),
-                false => (Group::SingleGerbers, Group::SingleDrills),
+        for (set, of) in sets {
+            let gerbers = match of {
+                Of::Single => Group::SingleGerbers,
+                Of::Panel => Group::PanelGerbers,
+                Of::Nothing => Group::OtherGerbers,
             };
-            let folders = std::iter::once(&set.folder).chain(&set.also);
-            found
-                .entry(gerbers)
-                .or_default()
-                .extend(folders.clone().cloned());
-            if set.drills > 0 {
-                found.entry(drills).or_default().extend(folders.cloned());
+            let drills = match of {
+                Of::Panel => Group::PanelDrills,
+                _ => Group::SingleDrills,
+            };
+            for folder in std::iter::once(&set.folder).chain(&set.also) {
+                for entry in entries.iter().filter(|e| set.files.contains(&e.index)) {
+                    let group = match entry.sort {
+                        Sort::Gerber => &gerbers,
+                        Sort::Drill => &drills,
+                        Sort::Placement | Sort::Other => continue,
+                    };
+                    let file = entry.path.rsplit('/').next().unwrap_or(&entry.path);
+                    let list = found.entry(group.clone()).or_default();
+                    list.push(format!("{folder}: {file}"));
+                }
+                let last = folder.rsplit('/').next().unwrap_or_default().to_lowercase();
+                let own = match (last.starts_with("gerber"), folder.rsplit_once('/')) {
+                    (true, Some((above, _))) => above,
+                    (true, None) => "",
+                    (false, _) => folder,
+                };
+                folders.insert((*of, own.to_string()));
             }
         }
-        let own = sets
-            .iter()
-            .flat_map(|(s, _)| std::iter::once(&s.folder).chain(&s.also));
+        let own: Vec<PackSet> = sets.iter().map(|(s, _)| (*s).clone()).collect();
+        for path in left_out(entries, &own) {
+            if entries
+                .iter()
+                .any(|e| e.path == path && e.sort == Sort::Drill)
+            {
+                found
+                    .entry(Group::LooseDrills)
+                    .or_default()
+                    .push(path.into());
+            }
+        }
         let top = |e: &Entry| e.path.split_once('/').map(|(top, _)| top.to_string());
         let tops: BTreeSet<String> = entries.iter().filter_map(top).collect();
         Self {
             found,
-            folders: own.cloned().collect(),
+            folders,
             is_wrapped: tops.len() == 1 && entries.iter().all(|e| top(e).is_some()),
             tops,
         }
     }
 
-    /// The folders at the top that hold Gerbers, such as one for each variant. A release is
-    /// often in one folder with its own name, which says nothing. If the other release has
-    /// that folder beside others it does.
-    fn variants(&self, other: &Self) -> BTreeSet<String> {
+    /// The folders with Gerbers. A release is often in one folder with its own name, which says
+    /// nothing. If the other release has that folder beside others it does.
+    fn variants(&self, other: &Self) -> Vec<(Of, String)> {
         let is_name = self.tops.iter().all(|top| !other.tops.contains(top));
-        let skip = usize::from(self.is_wrapped && (other.is_wrapped || is_name));
-        let named = self.folders.iter().filter_map(|folder| {
-            let mut parts = folder.split('/').skip(skip);
-            // The last is `Gerber` or the like.
-            parts.next().filter(|_| parts.next().is_some())
-        });
-        named.map(str::to_string).collect()
+        let is_wrapper = self.is_wrapped && (other.is_wrapped || is_name);
+        let plain = |folder: &str| match is_wrapper {
+            true => folder
+                .split_once('/')
+                .map_or("", |(_, rest)| rest)
+                .to_string(),
+            false => folder.to_string(),
+        };
+        self.folders
+            .iter()
+            .map(|(of, folder)| (*of, plain(folder)))
+            .collect()
+    }
+
+    /// The variants that the other release does not have. One that has moved a folder deeper is
+    /// still there, and if the other has no such Gerbers at all, that is said already.
+    fn variants_gone(&self, other: &Self) -> BTreeSet<String> {
+        let others = other.variants(self);
+        let is_gone = |(of, folder): &(Of, String)| {
+            let mut same = others.iter().filter(|(o, _)| o == of).peekable();
+            same.peek().is_some() && !same.any(|(_, f)| leads_to(f, folder) || leads_to(folder, f))
+        };
+        self.variants(other)
+            .into_iter()
+            .filter(is_gone)
+            .map(|(_, folder)| folder)
+            .collect()
     }
 }
 
@@ -260,7 +329,7 @@ impl Difference {
 pub(crate) fn differences(old: &Inventory, new: &Inventory) -> Vec<Difference> {
     let with_variants = |side: &Inventory, other: &Inventory| {
         let mut found = side.found.clone();
-        for name in side.variants(other) {
+        for name in side.variants_gone(other) {
             found.insert(Group::Variant(name.clone()), vec![name]);
         }
         found
@@ -383,28 +452,53 @@ mod tests {
         assert_eq!(group_of("a/x.csv", Sort::Placement), Group::Placement);
     }
 
-    fn inventory(paths: &[&str], sets: &[(&str, &[&str], bool)]) -> Inventory {
-        let entry = |(index, path): (usize, &&str)| Entry {
-            index,
-            path: path.to_string(),
-            sort: Sort::Other,
-            print: 0,
+    /// Each set has two layers and a drill file in each of its folders.
+    fn inventory(paths: &[&str], sets: &[(&str, &[&str], Of)]) -> Inventory {
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut add = |path: String, sort: Sort| {
+            entries.push(Entry {
+                index: entries.len(),
+                kind: crate::packsets::kind_of(&path),
+                path,
+                sort,
+                print: 0,
+            });
+            entries.len() - 1
         };
-        let entries: Vec<Entry> = paths.iter().enumerate().map(entry).collect();
-        let sets: Vec<(PackSet, bool)> = (sets.iter())
-            .map(|(folder, also, is_panel)| {
-                let set = PackSet {
-                    folder: folder.to_string(),
-                    also: also.iter().map(|f| f.to_string()).collect(),
-                    gerbers: 2,
-                    drills: 1,
-                    files: vec![],
-                };
-                (set, *is_panel)
-            })
-            .collect();
-        let sets: Vec<(&PackSet, bool)> = sets.iter().map(|(s, p)| (s, *p)).collect();
-        Inventory::new(&entries, &sets)
+        for path in paths {
+            add(path.to_string(), Sort::Other);
+        }
+        let mut own: Vec<(PackSet, Of)> = Vec::new();
+        for (folder, also, of) in sets {
+            let (mut files, mut same) = (Vec::new(), Vec::new());
+            for at in std::iter::once(folder).chain(*also) {
+                let three = [
+                    ("GTL", Sort::Gerber),
+                    ("GBL", Sort::Gerber),
+                    ("TXT", Sort::Drill),
+                ];
+                let three = three.map(|(end, sort)| add(format!("{at}/b.{end}"), sort));
+                match at == folder {
+                    true => files.extend(three),
+                    false => same.extend(three),
+                }
+            }
+            let set = PackSet {
+                folder: folder.to_string(),
+                also: also.iter().map(|f| f.to_string()).collect(),
+                gerbers: 2,
+                drills: 1,
+                files,
+                same,
+            };
+            own.push((set, *of));
+        }
+        let own: Vec<(&PackSet, Of)> = own.iter().map(|(s, of)| (s, *of)).collect();
+        Inventory::new(&entries, &own)
+    }
+
+    fn texts(old: &Inventory, new: &Inventory) -> Vec<String> {
+        differences(old, new).iter().map(Difference::text).collect()
     }
 
     #[test]
@@ -412,48 +506,89 @@ mod tests {
         let old = inventory(
             &["A/BOM/BOM.csv", "B/BOM/BOM.csv", "A/x.step", "S/x.pdf"],
             &[
-                ("A/Ext/Gerber", &["B/Ext/Gerber"], false),
-                ("A/Gerber", &["B/Gerber"], true),
+                ("A/Ext/Gerber", &["B/Ext/Gerber"], Of::Single),
+                ("A/Gerber", &["B/Gerber"], Of::Panel),
             ],
         );
         let new = inventory(
             &["A/BOM/BOM.csv", "A/x.step", "S/x.pdf"],
-            &[("A/Gerber", &[], true)],
+            &[("A/Gerber", &[], Of::Panel)],
         );
-        let texts: Vec<String> = differences(&old, &new)
-            .iter()
-            .map(Difference::text)
-            .collect();
         assert_eq!(
-            texts,
+            texts(&old, &new),
             [
                 "Single-board Gerbers",
-                "Panel Gerbers: 2 in old, 1 in new",
+                "Panel Gerbers: 4 in old, 2 in new",
                 "Single-board drill files",
                 "Panel drill files: 2 in old, 1 in new",
                 "Folder \"B\"",
                 "BOM: 2 in old, 1 in new",
             ]
         );
-        assert_eq!(differences(&old, &old), []);
+        assert!(texts(&old, &old).is_empty());
+    }
+
+    #[test]
+    fn a_variant_in_the_place_of_another_is_seen() {
+        let make = |folders: [&str; 2]| {
+            inventory(&["S/x.pdf"], &[(folders[0], &[folders[1]], Of::Single)])
+        };
+        for (old, new, gone, come) in [
+            (["Red", "Blue"], ["Red", "Green"], "Blue", "Green"),
+            (
+                ["A/Red/Gerber", "A/Blue/Gerber"],
+                ["A/Red/Gerber", "A/Green/Gerber"],
+                "A/Blue",
+                "A/Green",
+            ),
+        ] {
+            let both = [format!("Folder \"{gone}\""), format!("Folder \"{come}\"")];
+            assert_eq!(texts(&make(old), &make(new)), both);
+        }
+        // The same Gerbers one folder deeper are still there.
+        assert!(texts(
+            &make(["Red/Gerber", "Blue/Gerber"]),
+            &make(["Red/Panel/Gerber", "Blue/Panel/Gerber"])
+        )
+        .is_empty());
     }
 
     #[test]
     fn a_folder_around_everything_is_a_variant_only_beside_others() {
-        let make = |paths: &[&str], folder: &str| inventory(paths, &[(folder, &[], false)]);
-        let names = |a: &Inventory, b: &Inventory| a.variants(b).into_iter().collect::<Vec<_>>();
-        let a = make(&["Rev A/Red/x.step"], "Rev A/Red/Gerber");
-        let b = make(&["Rev B/Red/x.step"], "Rev B/Red/Gerber");
-        assert_eq!(
-            (names(&a, &b), names(&b, &a)),
-            (vec!["Red".into()], vec!["Red".into()])
-        );
+        let make = |path: &str, folder: &str| inventory(&[path], &[(folder, &[], Of::Single)]);
+        let a = make("Rev A/Red/x.step", "Rev A/Red/Gerber");
+        let b = make("Rev B/Red/x.step", "Rev B/Red/Gerber");
+        assert!(texts(&a, &b).is_empty());
         // One release has two variants, and the other only one of them.
-        let both = make(&["Red/x.step", "Blue/x.step"], "Red/Gerber");
-        let red = make(&["Red/x.step"], "Red/Gerber");
-        assert_eq!(names(&red, &both), ["Red"]);
+        let both = inventory(
+            &["Red/x.step"],
+            &[("Red/Gerber", &["Blue/Gerber"], Of::Single)],
+        );
+        let red = make("Red/x.step", "Red/Gerber");
+        assert!(texts(&both, &red).contains(&"Folder \"Blue\"".to_string()));
+        assert!(!texts(&both, &red).contains(&"Folder \"Red\"".to_string()));
         // Gerbers right at the top belong to no variant.
-        let plain = make(&["x.step"], "Gerber");
-        assert!(names(&plain, &plain).is_empty());
+        let plain = make("x.step", "Gerber");
+        assert!(texts(&plain, &plain).is_empty());
+    }
+
+    #[test]
+    fn drawings_are_never_compared_in_the_place_of_boards() {
+        let none = SetFacts {
+            folders: vec!["d".into()],
+            ..SetFacts::default()
+        };
+        let red = |f: &str| set(&[f], (65, 25), false);
+        let old = [none.clone(), red("a")];
+        let fits = |_: usize, _: usize| true;
+        assert_eq!(
+            match_sets(&old, &[none.clone(), red("a")], fits),
+            Match::Pair(1, 1)
+        );
+        assert_eq!(match_sets(&old, from_ref(&none), fits), Match::Nothing);
+        assert_eq!(
+            match_sets(from_ref(&none), from_ref(&none), fits),
+            Match::Pair(0, 0)
+        );
     }
 }

@@ -67,6 +67,8 @@ pub(crate) struct Done {
     swap: bool,
     reload: bool,
     siblings: Option<(RevSide, Vec<std::path::PathBuf>)>,
+    /// The set that was chosen to be viewed alone.
+    pick: Option<releaseview::Pick>,
 }
 
 /// The sides that are read, and whether they are then compared.
@@ -200,6 +202,7 @@ pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
         _ => None,
     };
     let (mut shown, mut swap) = (None, false);
+    let pick = req.show.as_ref().and_then(|show| show.pick.clone());
     if let Some(show) = req.show {
         swap = show.swap;
         let o = old.as_ref().map(|f| &f.src).or(show.keep_old.as_ref());
@@ -223,6 +226,7 @@ pub(crate) fn run(req: Request) -> anyhow::Result<Done> {
         swap,
         reload: false,
         siblings,
+        pick,
     })
 }
 
@@ -234,13 +238,21 @@ pub(crate) fn single_of(
     pick: Option<&releaseview::Pick>,
 ) -> anyhow::Result<Single> {
     if let LoadedSource::Release(r) = source {
+        let unread = releaseview::unread(source);
+        let view = |at: usize| -> anyhow::Result<Single> {
+            let mut view = single_from_source(&LoadedSource::Board(r.board(at)?))?;
+            view.report.warnings.splice(0..0, unread);
+            Ok(Ok(view))
+        };
         let picked = pick.and_then(|p| r.zip.sets.iter().position(|s| s.set.is_in(&p.1)));
         if let Some(at) = picked {
-            return single_from_source(&LoadedSource::Board(r.board(at)?)).map(Ok);
+            return view(at);
         }
         if let Some(ask) = releaseview::ReleaseView::alone(source) {
             return Ok(Err(Box::new(ask)));
         }
+        let first = r.zip.sets.iter().position(|s| s.board.is_ok());
+        return view(first.unwrap_or(0));
     }
     single_from_source(source).map(Ok)
 }
@@ -267,6 +279,9 @@ impl ViewApp {
             .retain(|j| !show && !(old && j.old) && !(new && j.new));
         self.load_error = None;
         self.open_anyway = None;
+        // A question about another pair has no more meaning.
+        self.release_box = None;
+        self.held = (None, None);
         let sides = Sides {
             old: req.old.clone(),
             new: req.new.clone(),
@@ -380,6 +395,7 @@ impl ViewApp {
             self.release_box = Some(releaseview::ReleaseBox {
                 why: releaseview::BoxFor::Ask,
                 view: *view,
+                reload: done.reload,
             });
             return;
         }
@@ -424,7 +440,12 @@ impl ViewApp {
             }
             Some(Shown::Single(view)) => {
                 if let Some(src) = self.src_new.take() {
+                    let kept = done.reload.then(|| self.keep_view());
                     self.adopt_single(view, src);
+                    if let Some(kept) = kept {
+                        self.restore_view(kept);
+                    }
+                    self.pick = done.pick;
                 }
             }
         }
@@ -497,8 +518,15 @@ impl ViewApp {
     }
 
     pub(crate) fn close_release_box(&mut self) {
-        self.release_box = None;
         self.held = (None, None);
+        // The file has changed and will not be read again by itself.
+        if self.release_box.take().is_some_and(|open| open.reload) {
+            self.load_error = Some(
+                "a zip has changed on disk and its Gerbers no longer fit (the previous result is \
+                 still shown)"
+                    .into(),
+            );
+        }
     }
 
     /// Add the pair on screen to the recent list, if both sides are one path.
@@ -935,8 +963,8 @@ mod tests {
         assert_eq!(
             missing,
             [
-                "Single-board Gerbers: 2 in old, 1 in new",
-                "Folder \"Blue\"",
+                "Single-board Gerbers: 4 in old, 1 in new",
+                "Folder \"Blue/Board\"",
                 "BOM"
             ]
         );
@@ -1100,6 +1128,167 @@ mod tests {
         assert!(app.single_set, "{:?}", app.load_error);
         assert_eq!(app.diff.layers.len(), 1);
         draw(&mut app);
+    }
+
+    #[test]
+    fn drawings_do_not_stand_in_for_boards_and_variants_are_named() {
+        let p = Packs::new("release-drawings", &[]);
+        let zip = |x: i64| {
+            [
+                ("rel/Red/Gerber/b.GTL", gerber(65, 25, x)),
+                ("rel/Blue/Gerber/b.GTL", gerber(65, 25, x + 1)),
+                ("rel/Drawings/b.GD1", gerber(300, 200, 5)),
+            ]
+        };
+        let mut app = compared(&p, &zip(5), &zip(8));
+        let view = &app.release_box.as_ref().unwrap().view;
+        assert_eq!(view.new.sets[2].title, "Gerbers without a board");
+        let about: Vec<&str> = view.new.sets.iter().map(|s| s.about.as_str()).collect();
+        assert!(
+            about[0].starts_with("Blue: ") && about[1].starts_with("Red: "),
+            "{about:?}"
+        );
+        let pick = ("rel/Red/Gerber".to_string(), "rel/Blue/Gerber".to_string());
+        let req = app.picked_request(pick).unwrap();
+        app.run_now(req);
+        assert_eq!(
+            app.release.as_ref().unwrap().line(),
+            "Comparing: Single board, 66 x 26 mm (Red) with Single board, 66 x 26 mm (Blue)"
+        );
+    }
+
+    #[test]
+    fn a_question_that_was_left_open_changes_nothing_later() {
+        let p = Packs::new("release-held", &[]);
+        let two = |x: i64| {
+            [
+                ("Red/b.GTL", gerber(65, 25, x)),
+                ("Blue/b.GTL", gerber(65, 25, x + 1)),
+            ]
+        };
+        let mut app = compared(&p, &two(5), &two(8));
+        let pick = ("Red".to_string(), "Red".to_string());
+        let req = app.picked_request(pick.clone()).unwrap();
+        app.run_now(req);
+        write_zip(&p.0.join("board-c.zip"), &two(20));
+        write_zip(
+            &p.0.join("board-d.zip"),
+            &[("Red/b.GTL", gerber(65, 25, 30))],
+        );
+        app.run_now(app.load_request(None, Some(p.origin("board-c.zip"))));
+        assert!(app.held.1.is_some());
+        // Another pair is opened with the question still there.
+        app.run_now(app.load_request(None, Some(p.origin("board-d.zip"))));
+        assert_eq!(app.new_label, "board-d");
+        assert!(app.held.1.is_none() && app.release_box.is_none());
+        let req = app.picked_request(pick).unwrap();
+        app.run_now(req);
+        assert_eq!(app.new_label, "board-d");
+    }
+
+    #[test]
+    fn a_file_change_keeps_the_choice_or_says_why_not() {
+        let p = Packs::new("release-reload", &[]);
+        let zip = p.0.join("board-b.zip");
+        let one = [("a/b.GTL", gerber(65, 25, 5))];
+        let mut app = compared(&p, &one, &one);
+        write_zip(&zip, &[("a/b.GTL", gerber(90, 25, 5))]);
+        let mut req = app.load_request(None, app.origin_new.clone());
+        req.reload = true;
+        app.run_now(req);
+        assert!(app.release_box.is_some() && app.release.is_some());
+        app.close_release_box();
+        assert!(app
+            .load_error
+            .as_ref()
+            .unwrap()
+            .contains("the previous result is still shown"));
+
+        // One set of a zip on its own stays the one that was chosen, more than once.
+        write_zip(
+            &zip,
+            &[
+                ("a/b.GTL", gerber(65, 25, 5)),
+                ("p/b_Panel.GTL", gerber(366, 191, 5)),
+            ],
+        );
+        let mut app = super::tests::app();
+        app.run_now(app.load_request(None, Some(p.origin("board-b.zip"))));
+        app.view_alone();
+        let pick = ("p".to_string(), "p".to_string());
+        app.compare_picked(pick.clone(), &egui::Context::default());
+        for _ in 0..2 {
+            let mut req = app.load_request(None, app.origin_new.clone());
+            req.reload = true;
+            req.show.as_mut().unwrap().pick = app.pick.clone();
+            app.run_now(req);
+            assert!(app.single_set && app.release_box.is_none());
+            assert_eq!(app.pick, Some(pick.clone()));
+        }
+    }
+
+    #[test]
+    fn a_board_that_has_moved_says_how_far() {
+        let p = Packs::new("release-moved", &[]);
+        let at = |x: i64| gerber(65, 25, 5).replace("X0Y0", &format!("X{x}Y0"));
+        let moved = gerber(65, 25, 5)
+            .replace("X65000000", "X165000000")
+            .replace("X5000000", "X105000000")
+            .replace("X0Y0", "X100000000Y0");
+        let app = compared(&p, &[("a/b.GTL", at(0))], &[("a/b.GTL", moved)]);
+        let why = app.release_box.as_ref().unwrap().view.why.clone().unwrap();
+        assert!(
+            why.contains("the new one is 100 mm to the right and 0 mm up"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn what_could_be_two_boards_or_is_not_read_is_said() {
+        let p = Packs::new("release-warnings", &[]);
+        let one = [
+            ("a/b.GTL", gerber(65, 25, 5)),
+            ("a/b_Panel.GTL", gerber(366, 191, 5)),
+        ];
+        let app = compared(&p, &one, &one);
+        let warnings = app.diff.report.warnings.join("\n");
+        assert!(
+            warnings.contains("b.GTL and b_Panel.GTL are for the same layer"),
+            "{warnings}"
+        );
+        // Viewed alone, the set that can't be read is named too.
+        let bad = "%FSLAX46Y46*%\n%MOMM*%\nD99*\nX0Y0D03*\nM02*\n".to_string();
+        write_zip(
+            &p.0.join("c.zip"),
+            &[("a/b.GTL", bad), ("p/b_Panel.GTL", gerber(366, 191, 5))],
+        );
+        let mut app = super::tests::app();
+        app.run_now(app.load_request(None, Some(p.origin("c.zip"))));
+        app.view_alone();
+        assert!(app.single_set);
+        assert!(app.diff.report.warnings[0].contains("could not be read"));
+    }
+
+    #[test]
+    fn a_gerber_that_sounds_like_a_placement_file_stays_in_every_variant() {
+        let p = Packs::new("release-pnp", &[]);
+        let table = |x: u32| format!("Designator,Center-X(mm),Center-Y(mm),Rotation\nR1,{x},2,0\n");
+        let mut files = Vec::new();
+        for (n, v) in [(1, "Red"), (2, "Blue")] {
+            files.push((format!("{v}/b.GTL"), gerber(65, 25, 5)));
+            files.push((format!("{v}/b-pnp_top.gbr"), gerber(65, 25, 5)));
+            files.push((format!("{v}/b.csv"), table(n)));
+        }
+        let files: Vec<(&str, String)> =
+            files.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+        write_zip(&p.0.join("z.zip"), &files);
+        let zip = loader::read_release(&p.0.join("z.zip")).unwrap();
+        let counts: Vec<usize> = zip
+            .sets
+            .iter()
+            .map(|s| s.board.as_ref().unwrap().0.layers.len())
+            .collect();
+        assert_eq!(counts, [3, 3]);
     }
 
     #[test]

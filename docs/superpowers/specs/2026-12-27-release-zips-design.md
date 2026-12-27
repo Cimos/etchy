@@ -20,7 +20,7 @@ release zips five fail to open, and the sixth takes up to 50 seconds.
 rev-a.zip -> rev-b.zip
 Comparing: single board, 65 x 25 mm (same in 5 folders)  [Change]      3 missing in new  [Show]
 
-Missing in new                         Only in new
+Missing in new                         Extra in new
 - Panel Gerbers, 366 x 191 mm          + Layer GM10
 - BOM
 - Schematic and assembly drawings
