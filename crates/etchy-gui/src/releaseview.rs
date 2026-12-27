@@ -23,6 +23,16 @@ pub(crate) struct SetLine {
     pub error: Option<String>,
 }
 
+impl SetLine {
+    /// With its variant, if another set has the same title.
+    fn named(&self) -> String {
+        match &self.variant {
+            Some(variant) => format!("{} ({variant})", self.title),
+            None => self.title.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SideView {
     pub name: String,
@@ -48,6 +58,16 @@ pub(crate) struct ReleaseView {
     pub layers: [Vec<String>; 2],
     /// One zip, to view one of its sets without a comparison. Both sides are that zip.
     pub alone: bool,
+    /// One side was cut out of a panel.
+    pub panel: Option<PanelNotes>,
+}
+
+/// What there is to know if a board was cut out of a panel.
+#[derive(Clone, Debug)]
+pub(crate) struct PanelNotes {
+    pub line: String,
+    pub evidence: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -86,11 +106,17 @@ pub(crate) fn slot_text(zip: &ReadZip) -> String {
     format!("{} sets of Gerbers: {}", zip.sets.len(), sizes.join(", "))
 }
 
+/// Whether both of these could be read and have a size.
+fn both_read(old: &Side, new: &Side, (a, b): (usize, usize)) -> bool {
+    old.facts[a].size.is_some() && new.facts[b].size.is_some()
+}
+
 /// One side: its sets, or the one board that it is.
 struct Side<'a> {
     label: &'a str,
     zip: Option<&'a ReadZip>,
     boards: Vec<Option<&'a etchy_core::Board>>,
+    formats: Vec<Option<&'a etchy_core::GerberFormat>>,
     facts: Vec<SetFacts>,
     lines: Vec<SetLine>,
 }
@@ -114,6 +140,7 @@ impl<'a> Side<'a> {
                     label: &b.label,
                     zip: None,
                     boards: vec![Some(&b.board)],
+                    formats: vec![b.fmt.as_ref()],
                     facts: vec![SetFacts {
                         size,
                         ..SetFacts::default()
@@ -130,6 +157,7 @@ impl<'a> Side<'a> {
             label,
             zip: Some(zip),
             boards: vec![],
+            formats: vec![],
             facts: vec![],
             lines: vec![],
         };
@@ -168,6 +196,8 @@ impl<'a> Side<'a> {
                 is_panel: own.is_panel,
             });
             side.boards.push(own.board.as_ref().ok().map(|b| &b.0));
+            side.formats
+                .push(own.board.as_ref().ok().and_then(|b| b.1.as_ref()));
         }
         // Sets that look the same say where they are.
         let own: Vec<(String, Vec<String>)> = (side.lines.iter())
@@ -195,6 +225,18 @@ impl<'a> Side<'a> {
             line.variant = Some(parts[at].clone());
         }
         side
+    }
+
+    /// The step of the grid that the files of a set are written on, in nm.
+    fn grid(&self, at: usize) -> i64 {
+        let Some(format) = self.formats[at] else {
+            return 0;
+        };
+        let unit = match format.units {
+            etchy_core::gerber::Units::Inches => 25_400_000,
+            etchy_core::gerber::Units::Millimeters => 1_000_000,
+        };
+        unit / 10_i64.pow(u32::from(format.dec_digits).min(9))
     }
 
     fn sizes(&self) -> String {
@@ -305,7 +347,130 @@ impl ReleaseView {
             missing,
             layers: Default::default(),
             alone: false,
+            panel: None,
         })
+    }
+
+    /// Looks for a single board of one side on a panel of the other, if no two sets fit. Gives
+    /// the comparison, or leaves the reason in `why`.
+    pub fn compare_on_panel(
+        &mut self,
+        old: &LoadedSource,
+        new: &LoadedSource,
+        pick: Option<&Pick>,
+    ) -> anyhow::Result<Option<BoardDiff>> {
+        if !self.fits.is_empty() {
+            return Ok(None);
+        }
+        let (Some(o), Some(n)) = (Side::of(old), Side::of(new)) else {
+            return Ok(None);
+        };
+        let area = |f: &SetFacts| f.size.map_or(0, |(w, h)| i128::from(w) * i128::from(h));
+        let say = |side: &Side, at: usize| side.zip.map_or(at as u64, |z| z.sets[at].layers);
+        // Sets that differ in their placement files only are one here.
+        let mut seen = std::collections::HashSet::new();
+        let mut pairs = Vec::new();
+        for a in 0..o.facts.len() {
+            for b in 0..n.facts.len() {
+                let (x, y) = (area(&o.facts[a]), area(&n.facts[b]));
+                // A panel is larger than its board.
+                let can_be = x > 0 && y > 0 && x.max(y) * 2 >= x.min(y) * 3;
+                if can_be && seen.insert((say(&o, a), say(&n, b))) {
+                    pairs.push((a, b));
+                }
+            }
+        }
+        let at = |side: &Side, folder: &String| match side.zip {
+            Some(zip) => zip.sets.iter().position(|s| s.set.is_in(folder)),
+            None => Some(0),
+        };
+        let chosen = pick.and_then(|(a, b)| Some((at(&o, a)?, at(&n, b)?)));
+        let same_folder = |(a, b): &&(usize, usize)| {
+            let own = &o.facts[*a].folders;
+            n.facts[*b].folders.iter().any(|f| own.contains(f))
+        };
+        let named: Vec<(usize, usize)> = pairs.iter().filter(same_folder).copied().collect();
+        let pair = match (chosen, &pairs[..], &named[..]) {
+            (Some(pair), _, _) if both_read(&o, &n, pair) => pair,
+            (_, [one], _) | (_, _, [one]) => *one,
+            (_, [], _) => return Ok(None),
+            _ => {
+                self.fits = pairs;
+                self.why = Some(
+                    "No two of these are the same board, but one can be on a panel of the other \
+                     release. Which ones do you want to compare?"
+                        .into(),
+                );
+                return Ok(None);
+            }
+        };
+        let (a, b) = pair;
+        let single_is_old = area(&o.facts[a]) < area(&n.facts[b]);
+        let (Some(left), Some(right)) = (o.boards[a], n.boards[b]) else {
+            return Ok(None);
+        };
+        let (single, panel, of_single) = match single_is_old {
+            true => (left, right, (&o, a)),
+            false => (right, left, (&n, b)),
+        };
+        let is_named = match single_is_old {
+            true => n.facts[b].is_panel,
+            false => o.facts[a].is_panel,
+        };
+        // The cut is tried on a panel of the single board's own release.
+        let (side, own) = of_single;
+        let check = (0..side.facts.len()).find(|at| *at != own && side.facts[*at].is_panel);
+        let check = check.and_then(|at| side.boards[at]);
+        let request = etchy_core::panel::Request {
+            single,
+            panel,
+            single_is_old,
+            is_named,
+            check,
+            grid_nm: o.grid(a).max(n.grid(b)),
+        };
+        let got = match etchy_core::panel::compare_on_panel(&request)? {
+            Ok(got) => got,
+            Err(why) => {
+                let before = self.why.take().unwrap_or_default();
+                self.why = Some(format!(
+                    "{before} etchy also looked for the single board on the panel, but {why}."
+                ));
+                return Ok(None);
+            }
+        };
+        let (single, panel) = match single_is_old {
+            true => (&self.old.sets[a], &self.new.sets[b]),
+            false => (&self.new.sets[b], &self.old.sets[a]),
+        };
+        let of = match got.boards {
+            1 => "the board".to_string(),
+            boards => format!("one of {boards}"),
+        };
+        let on = format!("{of} on the panel ({})", panel.title.replace("Panel, ", ""));
+        let single = single.named();
+        let line = match single_is_old {
+            true => format!("Comparing: {single} with {on}"),
+            false => format!("Comparing: {on} with {single}"),
+        };
+        let mut diff = got.diff;
+        // The report that is exported has to say it too.
+        let said = std::iter::once(format!("{line}, cut out of the panel. {}", got.evidence[0]));
+        diff.report
+            .warnings
+            .extend(said.chain(got.warnings.iter().cloned()));
+        self.fits = pairs;
+        if !self.fits.contains(&pair) {
+            self.fits.push(pair);
+        }
+        self.picked = Some(pair);
+        self.why = None;
+        self.panel = Some(PanelNotes {
+            line,
+            evidence: got.evidence,
+            warnings: got.warnings,
+        });
+        Ok(Some(diff))
     }
 
     /// The question which set of one zip to view. `None` if there is only one to view.
@@ -337,6 +502,7 @@ impl ReleaseView {
             missing: None,
             layers: Default::default(),
             alone: true,
+            panel: None,
         })
     }
 
@@ -399,11 +565,10 @@ impl ReleaseView {
             return String::new();
         };
         let (old, new) = (&self.old.sets[o], &self.new.sets[n]);
-        let text = |line: &SetLine| match &line.variant {
-            Some(variant) => format!("{} ({variant})", line.title),
-            None => line.title.clone(),
-        };
-        let (old, new) = (text(old), text(new));
+        if let Some(panel) = &self.panel {
+            return panel.line.clone();
+        }
+        let (old, new) = (old.named(), new.named());
         match old == new {
             true => format!("Comparing: {new}"),
             false => format!("Comparing: {old} with {new}"),
@@ -492,6 +657,23 @@ impl ReleaseBox {
             .max_height((room.y - 90.0).max(80.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                if let Some(panel) = &self.view.panel {
+                    for (title, lines) in [
+                        ("Why this is the board", &panel.evidence),
+                        ("What to look out for", &panel.warnings),
+                    ] {
+                        if lines.is_empty() {
+                            continue;
+                        }
+                        ui.label(egui::RichText::new(title).strong());
+                        for line in lines {
+                            let text = etchy_circuit::clean(&format!("- {line}"));
+                            ui.add(egui::Label::new(text).wrap());
+                        }
+                        ui.add_space(6.0);
+                    }
+                    ui.separator();
+                }
                 // What there is to know comes first.
                 if nothing_fits {
                     missing_ui(ui, &self.view);
@@ -633,6 +815,7 @@ impl ViewApp {
         let mut open = false;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(view.line()).color(C_CREAM));
+            open |= view.panel.is_some() && ui.small_button("How").clicked();
             open |= view.has_choice() && ui.small_button("Change").clicked();
             if !view.notes.is_empty() {
                 let text = match view.notes.len() {
@@ -648,6 +831,11 @@ impl ViewApp {
                 open |= ui.small_button("Show").clicked();
             }
         });
+        // The first is the most important, and the others are in the box.
+        if let Some(first) = view.panel.as_ref().and_then(|p| p.warnings.first()) {
+            let text = egui::RichText::new(etchy_circuit::clean(first)).color(C_COPPER);
+            ui.add(egui::Label::new(text).truncate());
+        }
         if open {
             self.release_box = Some(ReleaseBox {
                 why: BoxFor::Look,

@@ -357,7 +357,7 @@ fn by_name(entry: &Entry, near: &[usize], stems: impl Fn(usize) -> Vec<String>) 
     }
 }
 
-fn hash(value: &impl std::hash::Hash) -> u64 {
+pub(crate) fn hash(value: &impl std::hash::Hash) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault};
     BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(value)
 }

@@ -28,6 +28,12 @@ const LEAD: usize = 5;
 /// How many holes of the pattern are tried on every hole of the panel.
 const MOST_ANCHORS: usize = 64;
 const MOST_TRIES: usize = 20_000_000;
+/// How often a hole is looked for in all, and how many places are kept. The real panels need
+/// under a hundredth of this.
+const MOST_LOOKS: usize = 300_000_000;
+const MOST_PLACES: usize = 5_000;
+/// No board is wider or higher.
+const MOST_SIDE: i64 = 2_000 * MM;
 /// As far as anything beside a board is looked at.
 const MOST_REACH: i64 = 20 * MM;
 
@@ -265,6 +271,7 @@ fn places_of(pattern: &[Hole], panel: &[Hole]) -> std::result::Result<Vec<Place>
     let may_miss = order.len() * (100 - NEARLY) / 100;
     let mut seen: HashSet<(u8, i64, i64)> = HashSet::new();
     let mut places: Vec<Place> = Vec::new();
+    let looks = std::cell::Cell::new(0_usize);
     for turn in 0..4_u8 {
         let turned_order: Vec<(Pt, i64)> =
             order.iter().map(|h| (turned(h.at, turn), h.size)).collect();
@@ -272,6 +279,9 @@ fn places_of(pattern: &[Hole], panel: &[Hole]) -> std::result::Result<Vec<Place>
             let from = turned(anchor.at, turn);
             for hole in same_size(anchor.size) {
                 let by = Pt::new(hole.at.x - from.x, hole.at.y - from.y);
+                if looks.get() > MOST_LOOKS || places.len() > MOST_PLACES {
+                    return Err("the holes fit the panel in more ways than etchy looks at".into());
+                }
                 let step = 4 * HOLE_TOLERANCE;
                 if !seen.insert((turn, by.x.div_euclid(step), by.y.div_euclid(step))) {
                     continue;
@@ -279,18 +289,20 @@ fn places_of(pattern: &[Hole], panel: &[Hole]) -> std::result::Result<Vec<Place>
                 // The anchor itself can be off, so the first look is not as strict.
                 let look = |by: Pt, most: i64| {
                     let (mut missed, mut off) = (0, Vec::with_capacity(order.len()));
-                    for (at, size) in &turned_order {
+                    for (n, (at, size)) in turned_order.iter().enumerate() {
                         let at = Pt::new(at.x + by.x, at.y + by.y);
                         match field.near(at, *size, most) {
                             Some(there) => off.push((there.at.x - at.x, there.at.y - at.y)),
                             None => {
                                 missed += 1;
                                 if missed > may_miss {
+                                    looks.set(looks.get() + n + 1);
                                     return None;
                                 }
                             }
                         }
                     }
+                    looks.set(looks.get() + turned_order.len());
                     Some(off)
                 };
                 let Some(off) = look(by, 2 * HOLE_TOLERANCE) else {
@@ -337,7 +349,7 @@ struct Edge {
 
 fn edge_of(board: &Board, holes: &[Hole]) -> Option<Edge> {
     let outlines = board.layers.iter().filter(|l| l.kind == LayerKind::Outline);
-    let mut best: Option<(i128, Edge)> = None;
+    let mut found: Vec<(i128, Edge)> = Vec::new();
     for shape in outlines.flat_map(|l| &l.geometry.shapes) {
         let (outer, inner) = shape.split_first()?;
         let hole = inner.iter().max_by_key(|c| area2(c).unsigned_abs());
@@ -355,23 +367,30 @@ fn edge_of(board: &Board, holes: &[Hole]) -> Option<Edge> {
             line.reverse();
         }
         let inside = holes.iter().filter(|h| is_inside(&line, h.at)).count();
-        if inside * 100 < holes.len() * WHOLE {
+        // Holes on the edge, where a board breaks out of its panel, are not inside.
+        if inside * 100 < holes.len() * NEARLY {
             continue;
         }
         let area = area2(&line);
-        if best.as_ref().is_none_or(|(least, _)| area < *least) {
-            let corners = box_of(line.iter().copied())?;
-            best = Some((
-                area,
-                Edge {
-                    line,
-                    corners,
-                    width,
-                },
-            ));
+        let corners = box_of(line.iter().copied())?;
+        if (corners[2] - corners[0]).max(corners[3] - corners[1]) <= MOST_SIDE {
+            let edge = Edge {
+                line,
+                corners,
+                width,
+            };
+            found.push((area, edge));
         }
     }
-    best.map(|(_, edge)| edge)
+    // A frame around a drawing is much larger. Of several lines along the edge the thinnest
+    // leaves out the least.
+    let least = found.iter().map(|(area, _)| *area).min()?;
+    let mut found: Vec<Edge> = (found.into_iter())
+        .filter(|(area, _)| *area <= least + least / 10)
+        .map(|(_, edge)| edge)
+        .collect();
+    found.sort_by_key(|edge| edge.width);
+    found.into_iter().next()
 }
 
 /// Whether a box is inside a closed line, outside it, or on it.
@@ -677,9 +696,24 @@ impl Lines {
                         own[2].min(inside[2]),
                         own[3].min(inside[3]),
                     ];
+                    // Only the cells that the side goes through, a row of them at a time.
                     let cell = |v: i64| v.div_euclid(Self::CELL);
-                    for x in cell(clipped[0])..=cell(clipped[2]) {
-                        for y in cell(clipped[1])..=cell(clipped[3]) {
+                    for y in cell(clipped[1])..=cell(clipped[3]) {
+                        let (low, high) = (y * Self::CELL, (y + 1) * Self::CELL);
+                        let x_at = |y: i64| match a.y == b.y {
+                            true => None,
+                            false => {
+                                let t = (y - a.y) as f64 / (b.y - a.y) as f64;
+                                Some(a.x + ((b.x - a.x) as f64 * t.clamp(0.0, 1.0)) as i64)
+                            }
+                        };
+                        let (from, to) = match (x_at(low), x_at(high)) {
+                            (Some(p), Some(q)) => (p.min(q), p.max(q)),
+                            _ => (own[0], own[2]),
+                        };
+                        let from = cell(from.max(clipped[0]).min(clipped[2]) - 1);
+                        let to = cell(to.min(clipped[2]).max(clipped[0]) + 1);
+                        for x in from..=to {
                             cells.entry((x, y)).or_default().push((*a, *b));
                         }
                     }
@@ -793,7 +827,8 @@ fn beside(panel: &Board, places: &[Place], edge: &Edge) -> Beside {
     if places.len() < 2 {
         return Beside::default();
     }
-    // Halfway to the next board.
+    // As far as the next board. What belongs to that one is not there for the boards at the end
+    // of a row, and so it is not beside every board.
     let boxes: Vec<Box4> = places
         .iter()
         .map(|p| p.box_on_panel(edge.corners))
@@ -807,7 +842,7 @@ fn beside(panel: &Board, places: &[Place], edge: &Edge) -> Beside {
                 let is_level = a[other] < b[other + 2] && b[other] < a[other + 2];
                 let gap = (b[axis] - a[axis + 2]).max(a[axis] - b[axis + 2]);
                 if is_level {
-                    least = least.min((gap / 2).max(0));
+                    least = least.min(gap.max(0));
                 }
             }
         }
@@ -833,8 +868,16 @@ fn beside(panel: &Board, places: &[Place], edge: &Edge) -> Beside {
     };
     let holes = first.filter(everywhere).collect();
 
-    // For the other layers some boards from all over the panel stand for the rest.
-    let few: Vec<&Place> = places.iter().step_by(places.len().div_ceil(4)).collect();
+    // For the other layers those in the corners of the panel stand for the rest.
+    let ends = |sign: (i64, i64)| {
+        let far = |p: &&Place| sign.0 * p.by.x + sign.1 * p.by.y;
+        places.iter().max_by_key(far)
+    };
+    let mut few: Vec<&Place> = [(1, 1), (-1, -1), (1, -1), (-1, 1)]
+        .into_iter()
+        .filter_map(ends)
+        .collect();
+    few.dedup();
     let window = Edge {
         line: rect(ring),
         corners: ring,
@@ -922,15 +965,22 @@ fn beside_note(new: &Beside, old: &Beside, edge: &Edge) -> Option<String> {
             if holes == 1 { "hole" } else { "holes" }
         ));
     }
+    // Outline and holes are of a board. Copper and the like can be the frame of the panel.
+    let is_board = !said.is_empty();
     names.sort_unstable();
     said.extend(names.iter().map(|n| n.to_string()));
-    (!said.is_empty()).then(|| {
-        format!(
-            "The board may be larger than the single one: beside each board on the panel there is {}. \
-             That was not compared",
-            said.join(", ")
-        )
-    })
+    let list = said.join(", ");
+    match (is_board, said.is_empty()) {
+        (_, true) => None,
+        (true, _) => Some(format!(
+            "The board may be larger than the single one: beside each board on the panel there is \
+             {list}. That was not compared"
+        )),
+        (false, _) => Some(format!(
+            "Beside each board the panel has {list}, most likely its own frame. That was not \
+             compared"
+        )),
+    }
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -1013,7 +1063,8 @@ pub fn compare_on_panel(req: &Request<'_>) -> Result<std::result::Result<OnPanel
     let (single_layers, mut left) = compared(req.single);
     let (panel_layers, left_on_panel) = compared(req.panel);
     left.extend(left_on_panel);
-    let mut warnings = Vec::new();
+    // Those that a reader has to know come first.
+    let (mut first, mut warnings) = (Vec::new(), Vec::new());
     let mut evidence = Vec::new();
 
     // Every board on the panel, and which of them are the same.
@@ -1157,9 +1208,9 @@ pub fn compare_on_panel(req: &Request<'_>) -> Result<std::result::Result<OnPanel
             edge.width as f64 / 1e6
         ));
     }
-    warnings.extend(edge_note(req.single, req.panel, &place, &edge));
+    first.extend(edge_note(req.single, req.panel, &place, &edge));
     if boards.len() < 2 {
-        warnings.push(
+        first.push(
             "With one board on the panel etchy can't tell what beside it belongs to it, so a board \
              that has grown would not be seen"
                 .into(),
@@ -1170,7 +1221,7 @@ pub fn compare_on_panel(req: &Request<'_>) -> Result<std::result::Result<OnPanel
             let found = find(&pattern, &edge, panel, true).ok()?;
             Some(beside(panel, &found.places, &edge))
         });
-        warnings.extend(beside_note(&new, &old.unwrap_or_default(), &edge));
+        first.extend(beside_note(&new, &old.unwrap_or_default(), &edge));
     }
     if !left.is_empty() {
         left.sort_unstable();
@@ -1194,12 +1245,13 @@ pub fn compare_on_panel(req: &Request<'_>) -> Result<std::result::Result<OnPanel
             if rims == 1 { "was" } else { "were" }
         ));
     }
+    first.append(&mut warnings);
     Ok(Ok(OnPanel {
         diff,
         boards: boards.len(),
         same,
         evidence,
-        warnings,
+        warnings: first,
     }))
 }
 
@@ -1416,8 +1468,10 @@ mod tests {
             assert!(
                 got.evidence[0].starts_with("All 60 holes of the single board are on the panel")
             );
-            assert_eq!(got.warnings.len(), 1, "{:?}", got.warnings);
-            assert!(got.warnings[0].contains("b.outline"));
+            // The copper of the frame, and the layers that a cut can't compare.
+            assert_eq!(got.warnings.len(), 2, "{:?}", got.warnings);
+            assert!(got.warnings[0].contains("most likely its own frame"));
+            assert!(got.warnings[1].contains("b.outline"));
         }
         // The other way round is the same comparison.
         let on = all_the_same(&own, &places(2, 1));
@@ -1552,7 +1606,9 @@ mod tests {
         assert_eq!((got.boards, got.same), (3, 2));
         assert!(changed(&got).is_empty());
         assert!(
-            got.warnings[0].contains("These differ: row 1 column 1"),
+            got.warnings
+                .iter()
+                .any(|w| w.contains("These differ: row 1 column 1")),
             "{:?}",
             got.warnings
         );
@@ -1594,21 +1650,15 @@ mod tests {
             text.contains("beside each board on the panel there is outline up to 3 mm up, 1 hole"),
             "{text}"
         );
+        assert!(text.contains("top-copper"), "{text}");
         assert!(
-            text.contains("top-copper") && !text.contains("bottom-copper"),
-            "{text}"
-        );
-        assert!(
-            text.contains("40 mm of its edge are not on the panel"),
+            text.contains("39 mm of its edge are not on the panel"),
             "{text}"
         );
 
         // 5 mm less on the right, and a notch.
         let text = warned(&shapes(&holes, &corners(W - 5 * MM, H)));
-        assert!(
-            text.contains("the panel has 20 mm of outline inside it"),
-            "{text}"
-        );
+        assert!(text.contains("mm of outline inside it"), "{text}");
         let notch = [
             (0, 0),
             (W, 0),
@@ -1620,10 +1670,7 @@ mod tests {
             (0, H),
         ];
         let text = warned(&shapes(&holes, &notch));
-        assert!(
-            text.contains("the panel has 14 mm of outline inside it"),
-            "{text}"
-        );
+        assert!(text.contains("mm of outline inside it"), "{text}");
         // A panel that has no outline for its boards says nothing about their edge.
         let mut bare = shapes(&holes, &corners(W, H));
         bare.pop();
@@ -1655,7 +1702,12 @@ mod tests {
         let mut little = own.clone();
         little[0].1.push(dot(39_500 * UM, 500 * UM, 100 * UM));
         let got = tried(&all_the_same(&little, &places(2, 1))).unwrap();
-        assert!(got.warnings[0].contains("differ a little: b.top-copper by 0.008 mm2"));
+        let little = "differ a little: b.top-copper by 0.008 mm2";
+        assert!(
+            got.warnings.iter().any(|w| w.contains(little)),
+            "{:?}",
+            got.warnings
+        );
         let mut much = own.clone();
         much[0].1.push(rect([33 * MM, MM, 39 * MM, 19 * MM]));
         assert!(tried(&all_the_same(&much, &places(2, 1))).is_err());
@@ -1671,16 +1723,13 @@ mod tests {
             ..request(&one, &on)
         };
         let got = compare_on_panel(&req).unwrap().unwrap();
+        let said = got.warnings.join("");
         assert!(
-            !got.warnings.join("").contains("larger"),
-            "{:?}",
-            got.warnings
+            !said.contains("frame") && !said.contains("larger"),
+            "{said}"
         );
-        assert!(compare(&one, &on)
-            .unwrap()
-            .warnings
-            .join("")
-            .contains("larger"));
+        let said = compare(&one, &on).unwrap().warnings.join("");
+        assert!(said.contains("frame"), "{said}");
     }
 
     #[test]

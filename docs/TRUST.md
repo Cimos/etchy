@@ -98,7 +98,24 @@ etchy deliberately does **not** do.
 - A drill file beside a board and its panel goes with the one whose name it starts with. If that is not clear it is left out, with a warning.
 - The list of what is missing counts files by their kind, which it takes from their names. It does not say that a BOM or a drawing is right,
   and a file with an unusual name is listed by its ending.
-- Panels are compared as a whole. If the boards on them are laid out differently, etchy refuses the pair.
+- Two panels are compared as a whole. If the boards on them are laid out differently, etchy refuses the pair.
+
+### A single board against a panel
+
+This is the only case where etchy moves a board. It does so with proof, or not at all:
+
+- At least 20 round holes of 2 sizes, 95 % of them on the panel within 5 um and with the same size, and at least 5 points more than any
+  place that overlaps it. A board that looks the same upside down is refused. So is one that is there only once, unless the files say panel.
+- All boards on the panel are compared with each other, and one of the largest group that is the same is used. The others are named.
+- If the single board's release has a panel as well, the same cut is tried on that. A hole or 1 % of a layer that differs is a reason to stop.
+
+What it leaves out, and says:
+
+- Differences nowhere wider than 2 to 5 um, which come from moving the board. This goes by width, so a small pad is never among them.
+- What is past the edge of the single board. If the board has grown, etchy says what is beside every board, and does not compare it.
+- Outline, mechanical layers and placement files. etchy checks the edge against the outline on the panel, and warns.
+- Copper under a wide outline, and plating if the two releases split their drill files differently.
+- Turns other than quarters, mirrored boards, and a panel with several kinds of board.
 
 ## Schematics
 

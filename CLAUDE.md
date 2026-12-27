@@ -23,7 +23,7 @@ changes shown on the drawn schematic sheet.
 - **Surfaces:** CLI/CI-first; native **egui** GUI second (both in M1).
 - **Diff:** per-layer polygon boolean (`added=B−A`, `removed=A−B`) → SVG overlay +
   heatmap + magnitudes (area, region count) from ONE computation.
-- **Same-board revisions only** — fixed-point absolute coords, no auto-align; fail
+- **Same-board revisions only** — fixed-point absolute coords, no auto-align (one exception: a single board on a panel, see `docs/TRUST.md`); fail
   loud on mismatch.
 - **Trust bar is top-tier: no silent misses.** Golden corpus + property + fuzz
   tests; fail-loud over wrong-but-quiet.

@@ -239,16 +239,17 @@ pub(crate) fn compute_diff(
         };
         let mut diff = None;
         if let (None, Some((o, n))) = (&view.why, view.picked) {
-            let found = diff_from_sources(&board(old, o)?, &board(new, n)?)?;
-            for layer in &found.report.layers {
-                use etchy_core::LayerStatus::{AddedLayer, RemovedLayer};
-                match (&layer.status, &layer.label_old, &layer.label_new) {
-                    (RemovedLayer, Some(label), _) => view.layers[0].push(label.clone()),
-                    (AddedLayer, _, Some(label)) => view.layers[1].push(label.clone()),
-                    _ => {}
-                }
-            }
+            diff = Some(diff_from_sources(&board(old, o)?, &board(new, n)?)?);
+        } else if let Some(found) = view.compare_on_panel(old, new, pick)? {
             diff = Some(found);
+        }
+        for layer in diff.iter().flat_map(|d| &d.report.layers) {
+            use etchy_core::LayerStatus::{AddedLayer, RemovedLayer};
+            match (&layer.status, &layer.label_old, &layer.label_new) {
+                (RemovedLayer, Some(label), _) => view.layers[0].push(label.clone()),
+                (AddedLayer, _, Some(label)) => view.layers[1].push(label.clone()),
+                _ => {}
+            }
         }
         return Ok(ComputedDiff::Release(Box::new(view), diff));
     }

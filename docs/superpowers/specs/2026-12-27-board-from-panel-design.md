@@ -64,7 +64,7 @@ and asks for an export as today. The user can't override this.
 2. **Pattern.** The holes of the single board, by size. Slots are not used.
 3. **Places.** Every place on the panel that has them. The position is the median of the differences, in nanometres.
 4. **Which one.** All whole boards are compared with each other. The one nearest the lower left of the largest group that is the same is
-   used. The line says "24 of 25 are the same", and the box names the others by row and column. If no group is more than half, etchy asks.
+   used. The line says "24 of 25 are the same", and the box names the others by row and column. If no group is more than half, nothing is compared.
 5. **Cut.** Both sides, along the outer edge of the single board's outline layer. Without a closed outline, nothing is compared. A
    hole or slot is in if its middle is. What the single board has outside its edge, such as silkscreen past it, is not compared, and a warning names the layers.
 6. **The edge.** The outline on the panel is looked at around the place. Tabs and routed gaps leave holes in it, so it is not used to cut, but it
