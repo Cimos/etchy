@@ -1,6 +1,6 @@
 # Comparing release zips
 
-Status: draft, waiting for approval by the owner. Date: 2026-12-27.
+Status: approved by the owner on 2026-12-27.
 
 ## Why
 
