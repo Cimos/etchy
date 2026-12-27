@@ -353,6 +353,24 @@ fn positional_pair_score(old: &Layer, new: &Layer) -> Option<u32> {
     Some((inter * 1_000_000 / smaller) as u32)
 }
 
+/// The corners (nm) of a board as [`same_board_guard`] takes them: low x, low y, high x, high y.
+pub fn board_extent(board: &Board) -> Option<[i64; 4]> {
+    // Physical board layers only. Documentation (drill drawings with legend
+    // tables) and placement markers are annotations whose extents legitimately
+    // change wildly between revisions — a regenerated drawing template must not
+    // read as "different board" (validated against a real Altium pack).
+    let physical = |l: &&Layer| !matches!(l.kind, LayerKind::Documentation | LayerKind::Placement);
+    let extents = board.layers.iter().filter(physical);
+    extents.filter_map(|l| l.geometry.bbox_nm()).reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
 /// Coarse same-board plausibility check: the two revisions' whole-board union
 /// extents must agree within a generous tolerance. This is **not** registration —
 /// it exists to fail loud when handed two genuinely different boards, while
@@ -360,25 +378,7 @@ fn positional_pair_score(old: &Layer, new: &Layer) -> Option<u32> {
 /// union of *all* layers (a per-layer bbox would trip on a layer that legitimately
 /// grew). See `docs/M1_ENGINE_DESIGN.md`.
 pub fn same_board_guard(old: &Board, new: &Board) -> Result<()> {
-    // Physical board layers only. Documentation (drill drawings with legend
-    // tables) and placement markers are annotations whose extents legitimately
-    // change wildly between revisions — a regenerated drawing template must not
-    // read as "different board" (validated against a real Altium pack).
-    let physical = |b: &Board| {
-        b.layers
-            .iter()
-            .filter(|l| !matches!(l.kind, LayerKind::Documentation | LayerKind::Placement))
-            .filter_map(|l| l.geometry.bbox_nm())
-            .reduce(|a, b| {
-                [
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    a[2].max(b[2]),
-                    a[3].max(b[3]),
-                ]
-            })
-    };
-    let (ob, nb) = match (physical(old), physical(new)) {
+    let (ob, nb) = match (board_extent(old), board_extent(new)) {
         (Some(o), Some(n)) => (o, n),
         // One or both sides have no physical geometry — nothing to compare on.
         _ => return Ok(()),

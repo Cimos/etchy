@@ -56,7 +56,8 @@ pub use imagediff::{
     ImageDiffStats, PairSizing, SIZE_TOLERANCE_PX,
 };
 pub use model::{
-    pair_layers, same_board_guard, Board, DrillKind, FilePolarity, Layer, LayerKind, LayerPairing,
+    board_extent, pair_layers, same_board_guard, Board, DrillKind, FilePolarity, Layer, LayerKind,
+    LayerPairing,
 };
 pub use naming::{
     classify, drill_kind, file_function, file_polarity, looks_like_gerber, reconcile_kind,

@@ -31,11 +31,14 @@ mod loader;
 mod lod;
 mod measure;
 mod opening;
+mod packsets;
 mod panels;
 // Without the `pdf` feature the view model can't be constructed, so most of the
 // module is (deliberately) dead — the pure helpers stay compiled + unit-tested.
 #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
 mod pdfview;
+#[cfg(not(target_arch = "wasm32"))]
+mod release;
 mod settings;
 #[cfg(not(target_arch = "wasm32"))]
 mod sheetview;
