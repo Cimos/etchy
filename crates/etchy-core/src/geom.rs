@@ -173,10 +173,12 @@ fn arc_points_with(
 
 /// How far apart an arc's start and end radii may be (nm) before the arc is
 /// inconsistent. End points and offsets are rounded to the file's coordinate
-/// grid, so allow a few grid steps, or 0.1% of the radius if that is more.
+/// grid, or cut off at it as JLC's tool does. Cut off, start, end and offset together
+/// can shift the end point by 2 steps on each axis and the start radius by 1, which is
+/// 3 * sqrt(2) steps. Allow that, or 0.1% of the radius if that is more.
 /// `grid_step_nm` is 0 when the format is unknown.
 pub(crate) fn arc_radius_tolerance(r_start: f64, grid_step_nm: f64) -> f64 {
-    (r_start * 1e-3).max(grid_step_nm * 3.0).max(2.0)
+    (r_start * 1e-3).max(grid_step_nm * 4.25).max(2.0)
 }
 
 /// Resolve the arc centre for **G74 single-quadrant** mode. The `i`/`j` offsets

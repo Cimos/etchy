@@ -86,6 +86,9 @@ struct Placement {
 /// for the KiCad `.pos` banner or a CSV/columned header naming a reference and a
 /// position column.
 pub fn looks_like_placement(bytes: &[u8]) -> bool {
+    if is_binary(bytes) {
+        return false;
+    }
     let text = String::from_utf8_lossy(bytes);
     let lower = text.to_ascii_lowercase();
     if lower.contains("%fs") || lower.contains("%mo") || text.lines().any(|l| l.trim() == "M48") {
@@ -106,6 +109,13 @@ pub fn looks_like_placement(bytes: &[u8]) -> bool {
             || l.contains("ref-x");
         has_ref && has_pos
     })
+}
+
+/// Whether this is no text at all. Altium's `.PCBDwf` drawing has a readable list of parts
+/// between compressed data. A stray control character in a text file is not enough.
+fn is_binary(bytes: &[u8]) -> bool {
+    let is_odd = |b: &&u8| b.is_ascii_control() && !b"\t\n\x0b\x0c\r\x1a".contains(*b);
+    bytes.iter().filter(is_odd).count() > bytes.len() / 100
 }
 
 /// Parse + render a P&P file into placement-marker geometry.
@@ -235,6 +245,7 @@ fn bracket_suffix(col: &str) -> Option<&str> {
 fn parse_whitespace(text: &str) -> Result<Vec<Placement>> {
     let mut out = Vec::new();
     let mut bad = BadRows::default();
+    let mut columns = None;
     for (idx, raw) in text.lines().enumerate() {
         let mut line = raw.trim();
         if line.is_empty() {
@@ -243,6 +254,7 @@ fn parse_whitespace(text: &str) -> Result<Vec<Placement>> {
         // KiCad's header is a `# Ref … PosX …` comment: it still marks data start.
         if is_header_line(line) {
             bad.anchored = true;
+            columns = Columns::of(raw);
             continue;
         }
         if line.starts_with('#') {
@@ -277,6 +289,8 @@ fn parse_whitespace(text: &str) -> Result<Vec<Placement>> {
         } else {
             None
         };
+        // Altium also writes the position before the layer and the footprint.
+        let parsed = parsed.or_else(|| columns.as_ref()?.read(raw));
         match parsed {
             Some(p) => {
                 bad.anchored = true;
@@ -289,6 +303,67 @@ fn parse_whitespace(text: &str) -> Result<Vec<Placement>> {
     }
     bad.check()?;
     Ok(out)
+}
+
+/// Where the columns of a table are that is lined up with spaces, in characters.
+struct Columns {
+    x: (usize, usize),
+    y: (usize, usize),
+    rot: (usize, usize),
+}
+
+impl Columns {
+    fn of(header: &str) -> Option<Self> {
+        let low = header.to_lowercase();
+        let mut starts: Vec<(usize, String)> = Vec::new();
+        let mut was_space = true;
+        for (at, c) in low.chars().enumerate() {
+            if !c.is_whitespace() {
+                if was_space {
+                    starts.push((at, String::new()));
+                }
+                starts.last_mut()?.1.push(c);
+            }
+            was_space = c.is_whitespace();
+        }
+        let find = |keys: &[&str]| {
+            let at = starts
+                .iter()
+                .position(|(_, name)| keys.iter().any(|k| name.contains(k)))?;
+            let end = starts.get(at + 1).map_or(usize::MAX, |(start, _)| *start);
+            Some((starts[at].0, end))
+        };
+        Some(Self {
+            x: find(X_COL_KEYS)?,
+            y: find(Y_COL_KEYS)?,
+            rot: find(&["rotation"])?,
+        })
+    }
+
+    /// Nothing unless each value stands alone in its column, so a row that is not lined up
+    /// is never read wrongly.
+    fn read(&self, row: &str) -> Option<Placement> {
+        let chars: Vec<char> = row.chars().collect();
+        let value = |(start, end): (usize, usize)| -> Option<f64> {
+            let end = end.min(chars.len());
+            let is_edge = |at: usize| at == 0 || at >= chars.len() || chars[at - 1].is_whitespace();
+            if start >= end || !is_edge(start) || !is_edge(end) {
+                return None;
+            }
+            chars[start..end]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .parse()
+                .ok()
+        };
+        Some(Placement {
+            reference: row.split_whitespace().next()?.to_string(),
+            x_mm: value(self.x)?,
+            y_mm: value(self.y)?,
+            rot_deg: value(self.rot)?,
+        })
+    }
 }
 
 /// True for the header line naming the reference + X-position columns.
@@ -342,9 +417,12 @@ impl BadRows {
 /// Comma-separated centroid CSV. Locate the reference / X / Y / rotation columns
 /// from the header by name (tolerant of Altium/JLC/generic wording), then read rows.
 fn parse_csv(text: &str) -> Result<Vec<Placement>> {
+    // Altium puts a title and the units above the header.
+    let above = text.lines().position(is_header_line).unwrap_or(0);
     let mut lines = text
         .lines()
         .enumerate()
+        .skip(above)
         .map(|(i, l)| (i + 1, l.trim()))
         .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'));
     let (_, header) = lines
@@ -628,10 +706,17 @@ SW1          FPF1320        BottomLayer FPF1320     29.9516      38.9507      27
     // #320: an UNQUOTED multi-word description shifts the right-anchored numerics,
     // so the row used to vanish silently from the diff.
     #[test]
-    fn whitespace_unquoted_multiword_description_fails_loud() {
-        let text = ALTIUM_POS.to_string()
-            + "R2           1K             TopLayer    0402-RES    21.0         44.0         0        RES 1K\r\n";
-        assert_bad_rows(&text, 1, "line 10: `R2");
+    // Lined up with the header it can be read; otherwise it fails loud.
+    fn whitespace_unquoted_multiword_description_is_read_by_column_or_fails_loud() {
+        let row = "R2           1K             TopLayer    0402-RES    21.0         44.0         0        RES 1K\r\n";
+        let got = parse_placements(&format!("{ALTIUM_POS}{row}")).unwrap();
+        let r2 = got.last().unwrap();
+        assert_eq!(
+            (r2.reference.as_str(), r2.x_mm, r2.y_mm, r2.rot_deg),
+            ("R2", 21.0, 44.0, 0.0)
+        );
+        let shifted = row.replace("1K             TopLayer", "1K           TopLayer");
+        assert_bad_rows(&format!("{ALTIUM_POS}{shifted}"), 1, "line 10: `R2");
     }
 
     #[test]
@@ -737,5 +822,57 @@ C1,10.0,20.0,90,
             }
         }
         assert!(seen > 0, "no placement oracles found under {root}");
+    }
+
+    /// Altium's text report with the layer and footprint after the position.
+    #[test]
+    fn position_columns_in_the_middle_are_read_by_the_header() {
+        let text = "Altium Designer Pick and Place Locations\nUnits used: mm\n\n\
+            Designator Comment    Center-X(mm) Center-Y(mm) Rotation Layer       Footprint\n\
+            R1         10k 1% µ   40.0500      66.2500      180      TopLayer    R0603\n\
+            U2         MCU        1.5          -2.0         90.00    BottomLayer 0805 x\n";
+        assert!(looks_like_placement(text.as_bytes()));
+        let got = parse_placements(text).unwrap();
+        let got: Vec<_> = got
+            .iter()
+            .map(|p| (p.reference.as_str(), p.x_mm, p.y_mm, p.rot_deg))
+            .collect();
+        assert_eq!(got, [("R1", 40.05, 66.25, 180.0), ("U2", 1.5, -2.0, 90.0)]);
+        // A row that is not lined up is still an error, and never half a number.
+        for row in [
+            "C1         x        40.0500      66.2500      180      TopLayer    R0603",
+            "C1         x          40.0500      far          180      TopLayer    R0603",
+        ] {
+            assert!(
+                parse_placements(&format!("{text}{row}\n")).is_err(),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_csv_with_a_title_above_its_header_is_read() {
+        let text = "Altium Designer Pick and Place Locations\nC:\\x, y\\P.csv\n\n\
+            ====\nUnits used: mil\n\n\
+            \"Designator\",\"Comment\",\"Layer\",\"Center-X(mil)\",\"Center-Y(mil)\",\"Rotation\"\n\
+            \"R1\",\"1k\",\"TopLayer\",\"1000\",\"2000\",\"90\"\n";
+        assert_eq!(nm(text), [(25_400_000, 50_800_000)]);
+        let error = parse_placements(
+            &(text.to_string() + "\"R2\",\"1k\",\"TopLayer\",\"x\",\"1\",\"0\"\n"),
+        );
+        assert!(error.unwrap_err().to_string().contains("line 9"));
+    }
+
+    #[test]
+    fn a_binary_file_with_a_list_of_parts_is_no_placement_file() {
+        let header = b"Designator,Center-X(mm),Center-Y(mm),Rotation\n";
+        let mut file = header.to_vec();
+        file.extend((0..2000_u32).map(|n| (n * 37 % 251) as u8));
+        assert!(!looks_like_placement(&file));
+        // One stray character does not make a file unreadable.
+        let mut text = header.to_vec();
+        text.extend(b"R1,1,2,90\n".repeat(20));
+        text.push(1);
+        assert!(looks_like_placement(&text));
     }
 }
