@@ -374,7 +374,9 @@ impl ReleaseView {
             for b in 0..n.facts.len() {
                 let (x, y) = (area(&o.facts[a]), area(&n.facts[b]));
                 // A panel is larger than its board.
-                let can_be = x > 0 && y > 0 && x.max(y) * 2 >= x.min(y) * 3;
+                let is_larger = x > 0 && y > 0 && x.max(y) * 2 >= x.min(y) * 3;
+                let smaller = if x < y { &o.facts[a] } else { &n.facts[b] };
+                let can_be = is_larger && !smaller.is_panel;
                 if can_be && seen.insert((say(&o, a), say(&n, b))) {
                     pairs.push((a, b));
                 }
@@ -419,19 +421,30 @@ impl ReleaseView {
         };
         // The cut is tried on a panel of the single board's own release.
         let (side, own) = of_single;
-        let check = (0..side.facts.len()).find(|at| *at != own && side.facts[*at].is_panel);
-        let check = check.and_then(|at| side.boards[at]);
+        let check: Vec<&etchy_core::Board> = (0..side.facts.len())
+            .filter(|at| *at != own && side.facts[*at].is_panel)
+            .filter_map(|at| side.boards[at])
+            .collect();
         let request = etchy_core::panel::Request {
             single,
             panel,
             single_is_old,
             is_named,
-            check,
+            check: &check,
             grid_nm: o.grid(a).max(n.grid(b)),
         };
-        let got = match etchy_core::panel::compare_on_panel(&request)? {
+        // A comparison that fails is one more reason. What is missing can still be read.
+        let got = match etchy_core::panel::compare_on_panel(&request) {
+            Ok(got) => got,
+            Err(e) => Err(e.to_string()),
+        };
+        let got = match got {
             Ok(got) => got,
             Err(why) => {
+                // Another pair can still be picked.
+                if pairs.iter().any(|p| *p != pair) {
+                    self.fits = pairs;
+                }
                 let before = self.why.take().unwrap_or_default();
                 self.why = Some(format!(
                     "{before} etchy also looked for the single board on the panel, but {why}."

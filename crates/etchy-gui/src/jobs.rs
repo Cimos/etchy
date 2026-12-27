@@ -1442,6 +1442,51 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_is_not_taken_for_the_single_board() {
+        let p = Packs::new("release-larger-panel", &[]);
+        let grid = |columns: i64, rows: i64| -> Vec<(i64, i64)> {
+            (0..rows)
+                .flat_map(|y| (0..columns).map(move |x| (5 + 45 * x, 5 + 25 * y)))
+                .collect()
+        };
+        let mut old = on_places("a/b", &[(0, 0)], None);
+        old.extend(on_places("p/b_Panel", &grid(2, 2), None));
+        let new = on_places("p/b_Panel", &grid(3, 3), Some((390, 190)));
+        let app = compared(&p, &files(&old), &files(&new));
+        let line = app.release.as_ref().unwrap().line();
+        assert!(line.contains("with one of 9 on the panel"), "{line}");
+        assert_eq!(app.diff.report.totals.layers_changed, 1);
+    }
+
+    #[test]
+    fn another_pair_can_be_picked_after_one_that_does_not_fit() {
+        let p = Packs::new("release-other-pair", &[]);
+        let mut old = on_places("Red/b", &[(0, 0)], None);
+        let mut other = on_places("Blue/b", &[(0, 0)], None);
+        // The large holes have another size.
+        other[2].1 = other[2].1.replace("T2C0.900", "T2C0.800");
+        old.extend(other);
+        let new = on_places("p/b_Panel", &[(5, 5), (50, 5)], None);
+        let mut app = compared(&p, &files(&old), &files(&new));
+        let pick = |app: &mut ViewApp, name: &str| {
+            let req = app.picked_request((name.into(), "p".into())).unwrap();
+            app.run_now(req);
+        };
+        pick(&mut app, "Blue");
+        let view = &app.release_box.as_ref().unwrap().view;
+        assert_eq!(view.fits.len(), 2);
+        assert!(view.why.as_ref().unwrap().contains("is not on the panel"));
+        draw(&mut app);
+        pick(&mut app, "Red");
+        assert!(app
+            .release
+            .as_ref()
+            .unwrap()
+            .line()
+            .contains("one of 2 on the panel"));
+    }
+
+    #[test]
     fn two_boards_that_can_be_on_the_panel_are_asked_for() {
         let p = Packs::new("release-two-on-panel", &[]);
         let mut old = on_places("Red/b", &[(0, 0)], None);

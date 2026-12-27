@@ -70,7 +70,7 @@ and asks for an export as today. The user can't override this.
 6. **The edge.** The outline on the panel is looked at around the place. Tabs and routed gaps leave holes in it, so it is not used to cut, but it
    has to agree: where the panel has a line inside the old edge, or none within 0.05 mm of the edge for more than 10 mm, the edge
    may have changed. The line says for how many mm, and that part is marked on the canvas. Copper there can be the panel's.
-7. **Beside the board.** This is what repeats with every board outside the edge, halfway to the next board and at most 20 mm. It is looked for on
+7. **Beside the board.** This is what repeats with every board outside the edge, up to the next board and at most 20 mm. It is looked for on
    *every* layer. If the old release has a panel, what is beside each board there too is taken off. The rest is said by layer: "outline 13 mm
    further up, 2 holes, copper on both sides". It is not compared, and the line says so. If only one board is found nothing repeats, and the line
    says that the surroundings were not judged.

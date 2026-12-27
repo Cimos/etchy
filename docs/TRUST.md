@@ -105,16 +105,19 @@ etchy deliberately does **not** do.
 This is the only case where etchy moves a board. It does so with proof, or not at all:
 
 - At least 20 round holes of 2 sizes, 95 % of them on the panel within 5 um and with the same size, and at least 5 points more than any
-  place that overlaps it. A board that looks the same upside down is refused. So is one that is there only once, unless the files say panel.
+  place that overlaps it. No two places with 95 % can overlap. A board that looks the same upside down is refused. So is one that is there only once, unless the files say panel.
 - All boards on the panel are compared with each other, and one of the largest group that is the same is used. The others are named.
-- If the single board's release has a panel as well, the same cut is tried on that. A hole or 1 % of a layer that differs is a reason to stop.
+- If the single board's release has a panel with that board as well, the same cut is tried on that. A hole or 1 % of a layer that differs is a reason to stop.
 
 What it leaves out, and says:
 
-- Differences nowhere wider than 2 to 5 um, which come from moving the board. This goes by width, so a small pad is never among them.
+- Differences nowhere wider than 2 to 5 um, and holes that moved or changed their size by 5 um or less, which come from moving the board.
+  This goes by width, so a small pad is never among them.
 - What is past the edge of the single board. If the board has grown, etchy says what is beside every board, and does not compare it.
-- Outline, mechanical layers and placement files. etchy checks the edge against the outline on the panel, and warns.
-- Copper under a wide outline, and plating if the two releases split their drill files differently.
+- Outline, mechanical layers and placement files. etchy checks the edge and the cutouts against the outline on the
+  panel, by the middle of the drawn line to 0.05 mm, and warns. Less than 5 mm of edge or 0.3 mm of other lines is not said.
+- Copper under a wide outline, and plating or depth if the two releases split their drill files differently.
+- Another board beside each one can look like the board has grown. The warning names both.
 - Turns other than quarters, mirrored boards, and a panel with several kinds of board.
 
 ## Schematics
