@@ -1,6 +1,6 @@
 # Comparing a board with one on a panel
 
-Status: draft, waiting for approval by the owner. Date: 2026-12-27.
+Status: approved by the owner on 2026-12-27.
 Second step after `2026-12-27-release-zips-design.md`.
 
 ## Why
