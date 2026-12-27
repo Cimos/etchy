@@ -114,6 +114,7 @@ below is owner-locked; the shell merged to `main` 2026-07-07 (PR chain
 | GUI-15 | **Two KiCad boards open on the canvas** (native only), with KiCad's version and the layers left out in the warnings chip. A zone with no saved copper stops the load, with "Open anyway" for that load only. A board with Gerbers beside it offers those. The board, its project and its design rules are watched for changes. | owner 2026-12-23 | ✅ |
 | GUI-16 | **A change is shown on its sheet** (native only): clicking a row of a KiCad or Altium schematic opens the sheet beside the list, old beside new, drawn by the user's own KiCad or altium_monkey. Pins that a net lost or gained get a ring, but only where wires and names prove their place; otherwise the part gets a frame and a line says so. A sheet that does not agree with the nets has no marks. | owner 2026-12-26 | ✅ |
 | GUI-17 | **Release zips are matched** (native only): sets of Gerbers in one zip are never put together. The two that pass the same-board check are compared, single boards before panels, and the viewer always says which. It lists what one release has and the other does not, by kind and number of files. | owner 2026-12-27 | ✅ |
+| GUI-18 | **A single board is compared with one on a panel** (native only) if no two sets of two releases fit. It is found by its holes, with proof or not at all, and cut out along its edge. What the cut can't show is said. Two single boards are never moved. | owner 2026-12-27 | ✅ |
 
 ## 7. GUI — viewer behaviour
 

@@ -377,6 +377,8 @@ pub(crate) struct ReadSet {
     pub is_panel: bool,
     /// Width and height in nm.
     pub size: Option<(i64, i64)>,
+    /// The same for two sets that differ in their placement files only.
+    pub layers: u64,
     /// The board, or why it could not be read.
     pub board: std::result::Result<Read3, String>,
 }
@@ -452,7 +454,7 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
             own.0
                 .layers
                 .retain(|l| layers.iter().any(|(name, _)| *name == l.label));
-            known.push((layers, own));
+            known.push((layers.clone(), own));
         }
         let board = match board {
             // There is nothing else to show.
@@ -474,6 +476,7 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
                 .iter()
                 .any(|name| name.contains("panel")),
             size: extent.map(|e| (e[2] - e[0], e[3] - e[1])),
+            layers: crate::packsets::hash(&layers),
             set,
             board,
         });

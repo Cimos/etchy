@@ -26,6 +26,7 @@ pub mod model;
 pub mod naming;
 pub mod native;
 pub mod pagealign;
+pub mod panel;
 pub mod placement;
 pub mod report;
 pub mod view;
@@ -108,7 +109,20 @@ pub fn compare_detailed(old: &Board, new: &Board) -> Result<BoardDiff> {
         return Err(EngineError::NoLayers);
     }
     same_board_guard(old, new)?;
+    compare_layers(old, new, None).map(|(diff, _)| diff)
+}
 
+/// [`compare_detailed`] for a board that was moved here, whose place is proven already. Also
+/// gives how many differences were left out because they are nowhere wider than `rim`.
+pub(crate) fn compare_without_rims(
+    old: &Board,
+    new: &Board,
+    rim: i64,
+) -> Result<(BoardDiff, usize)> {
+    compare_layers(old, new, Some(rim))
+}
+
+fn compare_layers(old: &Board, new: &Board, rim: Option<i64>) -> Result<(BoardDiff, usize)> {
     let pairings = pair_layers(old, new);
     // The expensive part — the boolean diff per layer — is independent across layers,
     // so we map each pairing to its (report, view) and run the map in parallel on
@@ -118,28 +132,31 @@ pub fn compare_detailed(old: &Board, new: &Board) -> Result<BoardDiff> {
     // holds refcount handles, not per-layer deep copies (no 16x memory spike).
     // A pairing can fail (a negative layer against a positive one, #317); the
     // first error wins and aborts the whole compare — never a partial report.
-    let pairs: Vec<(LayerReport, LayerView)> = {
+    let pairs: Vec<(LayerReport, LayerView, usize)> = {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use rayon::prelude::*;
             pairings
                 .into_par_iter()
-                .map(diff_one_layer)
+                .map(|pair| diff_one_layer(pair, rim))
                 .collect::<Result<Vec<_>>>()?
         }
         #[cfg(target_arch = "wasm32")]
         {
             pairings
                 .into_iter()
-                .map(diff_one_layer)
+                .map(|pair| diff_one_layer(pair, rim))
                 .collect::<Result<Vec<_>>>()?
         }
     };
-    let (reports, views): (Vec<LayerReport>, Vec<LayerView>) = pairs.into_iter().unzip();
-    Ok(BoardDiff {
+    let rims = pairs.iter().map(|p| p.2).sum();
+    let pairs = pairs.into_iter().map(|(report, view, _)| (report, view));
+    let (reports, views): (Vec<LayerReport>, Vec<LayerView>) = pairs.unzip();
+    let diff = BoardDiff {
         report: DiffReport::new(reports, Vec::new()),
         layers: views,
-    })
+    };
+    Ok((diff, rims))
 }
 
 /// One revision on its own, with no second revision to compare (#466): every
@@ -194,7 +211,10 @@ pub fn view_single(board: &Board) -> Result<BoardDiff> {
 /// Errors only on a polarity mismatch: a `%TF.FilePolarity,Negative` layer paired
 /// with a positive one describes the *complement* of the other's image, so any
 /// diff between them is a full-layer lie — refused loud (#317).
-fn diff_one_layer(pairing: LayerPairing) -> Result<(LayerReport, LayerView)> {
+fn diff_one_layer(
+    pairing: LayerPairing,
+    rim: Option<i64>,
+) -> Result<(LayerReport, LayerView, usize)> {
     // `a`/`b` are `Arc<PolygonSet>` handles shared with the source Board, so the
     // per-layer `.clone()`s below are refcount bumps, not deep copies — the parallel
     // fan-out doesn't multiply peak memory (#81). `empty` is the shared placeholder
@@ -263,6 +283,14 @@ fn diff_one_layer(pairing: LayerPairing) -> Result<(LayerReport, LayerView)> {
     };
 
     let mut d = diff_layer(&a, &b); // removed = a−b, added = b−a
+    let mut rims = 0;
+    if let Some(width) = rim {
+        for set in [&mut d.added, &mut d.removed] {
+            let before = set.shapes.len();
+            set.shapes.retain(|shape| !panel::is_rim(shape, width));
+            rims += before - set.shapes.len();
+        }
+    }
     if negative {
         // Both revisions are negative images: the drawn objects are clearances, so
         // geometry that appears in `b` is material that *went away*. Swap so
@@ -318,7 +346,7 @@ fn diff_one_layer(pairing: LayerPairing) -> Result<(LayerReport, LayerView)> {
         removed: d.removed,
         change,
     };
-    Ok((report, view))
+    Ok((report, view, rims))
 }
 
 const MAX_LABELS_PER_KIND: usize = 20;

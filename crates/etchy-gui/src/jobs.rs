@@ -1032,7 +1032,8 @@ mod tests {
             open.view.why.as_deref().unwrap(),
             "These releases have no Gerbers that can be compared. Old has a single board, 66 x 26 mm \
              and a panel, 367 x 192 mm. New has a panel, 367 x 276 mm. Export the single board of the \
-             new one to compare."
+             new one to compare. etchy also looked for the single board on the panel, but the \
+             single board has no closed outline to cut along."
         );
         // What is missing is there all the same.
         assert!(open
@@ -1289,6 +1290,220 @@ mod tests {
             .map(|s| s.board.as_ref().unwrap().0.layers.len())
             .collect();
         assert_eq!(counts, [3, 3]);
+    }
+
+    /// Copper, outline and drill file of 40 x 20 mm boards at these places, in mm. `pad` is one
+    /// more flash on each board.
+    fn on_places(
+        name: &str,
+        places: &[(i64, i64)],
+        pad: Option<(i64, i64)>,
+    ) -> Vec<(String, String)> {
+        // Places that repeat nowhere, in tenths of a millimetre.
+        let holes: Vec<(i64, i64)> = (0..30_i64)
+            .map(|n| {
+                (
+                    20 + (n % 10) * 36 + (n * n * 7) % 11,
+                    20 + (n / 10) * 60 + (n * n * 5) % 13,
+                )
+            })
+            .collect();
+        let head = "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.8*%\n%ADD11C,0.05*%\nG01*\n";
+        let (mut copper, mut edge) = (format!("{head}D10*\n"), format!("{head}D11*\n"));
+        let mut drill = String::from("M48\nMETRIC,TZ\nT1C0.300\nT2C0.900\n%\n");
+        for (x, y) in places {
+            for (h, v) in holes.iter().chain(&pad) {
+                let at = |mm: i64, tenth: i64| mm * 1_000_000 + tenth * 100_000;
+                copper += &format!("X{}Y{}D03*\n", at(*x, *h), at(*y, *v));
+            }
+            let corner =
+                |a: i64, b: i64| format!("X{}Y{}", (x + a) * 1_000_000, (y + b) * 1_000_000);
+            edge += &format!("{}D02*\n", corner(0, 0));
+            for (a, b) in [(40, 0), (40, 20), (0, 20), (0, 0)] {
+                edge += &format!("{}D01*\n", corner(a, b));
+            }
+        }
+        for (tool, big) in [("T1", false), ("T2", true)] {
+            drill += &format!("{tool}\n");
+            for (x, y) in places {
+                for (_, (h, v)) in holes
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, _)| (n % 5 == 0) == big)
+                {
+                    // No decimal point, so the format is assumed, with a warning.
+                    let at = |mm: i64, tenth: i64| (mm * 10 + tenth) * 100;
+                    drill += &format!("X{}Y{}\n", at(*x, *h), at(*y, *v));
+                }
+            }
+        }
+        copper += "M02*\n";
+        edge += "M02*\n";
+        drill += "M30\n";
+        [("GTL", copper), ("GKO", edge), ("TXT", drill)]
+            .map(|(end, text)| (format!("{name}.{end}"), text))
+            .into()
+    }
+
+    fn files(all: &[(String, String)]) -> Vec<(&str, String)> {
+        all.iter()
+            .map(|(name, text)| (name.as_str(), text.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_single_board_is_compared_with_one_on_a_panel() {
+        let p = Packs::new("release-on-panel", &[]);
+        let near = [(5, 5), (50, 5), (5, 30), (50, 30)];
+        let far = [(5, 5), (50, 5), (5, 45), (50, 45)];
+        let mut old = on_places("a/b", &[(0, 0)], None);
+        old.extend(on_places("p/b_Panel", &near, None));
+        let new = on_places("p/b_Panel", &far, Some((390, 190)));
+        let mut app = compared(&p, &files(&old), &files(&new));
+        assert!(
+            app.release_box.is_none(),
+            "{:?}",
+            app.release_box.as_ref().unwrap().view.why
+        );
+        let view = app.release.as_ref().unwrap();
+        assert_eq!(
+            view.line(),
+            "Comparing: Single board, 40 x 20 mm with one of 4 on the panel (85 x 60 mm)"
+        );
+        let notes = view.panel.as_ref().unwrap();
+        assert!(
+            notes.evidence.iter().any(|e| e.starts_with("Check: ")),
+            "{:?}",
+            notes.evidence
+        );
+        let totals = &app.diff.report.totals;
+        assert_eq!((totals.layers_changed, totals.added_regions), (1, 1));
+        // What was said when the files were read is still there.
+        let warnings = &app.diff.report.warnings;
+        assert!(
+            warnings[0].starts_with("old b.TXT: no digit format"),
+            "{warnings:?}"
+        );
+        // An exported report says it too.
+        assert!(app
+            .diff
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.contains("cut out of the panel")));
+        draw(&mut app);
+        app.release_box = Some(releaseview::ReleaseBox {
+            why: releaseview::BoxFor::Look,
+            view: app.release.clone().unwrap(),
+            reload: false,
+        });
+        draw(&mut app);
+        app.release_box = None;
+
+        // The other way round, and with the files read again.
+        app.run_now(app.swap_request());
+        let line = app.release.as_ref().unwrap().line();
+        assert!(
+            line.starts_with("Comparing: one of 4 on the panel (85 x 60 mm) with Single"),
+            "{line}"
+        );
+        assert_eq!(app.diff.report.totals.removed_regions, 1);
+        let mut req = app.load_request(app.origin_old.clone(), None);
+        req.reload = true;
+        req.show.as_mut().unwrap().pick = app.pick.clone();
+        app.run_now(req);
+        assert!(
+            app.release.as_ref().unwrap().panel.is_some(),
+            "{:?}",
+            app.load_error
+        );
+    }
+
+    #[test]
+    fn a_board_that_is_not_on_the_panel_says_so() {
+        let p = Packs::new("release-not-on-panel", &[]);
+        let old = on_places("a/b", &[(0, 0)], None);
+        let mut new = on_places("p/b_Panel", &[(5, 5), (50, 5)], None);
+        // Every hole somewhere else.
+        new[2].1 = new[2].1.replace('Y', "Y1");
+        let mut app = compared(&p, &files(&old), &files(&new));
+        let why = app.release_box.as_ref().unwrap().view.why.clone().unwrap();
+        assert!(
+            why.contains("Export the single board of the new one"),
+            "{why}"
+        );
+        assert!(
+            why.contains(
+                "looked for the single board on the panel, but the single board is not on"
+            ),
+            "{why}"
+        );
+        draw(&mut app);
+    }
+
+    #[test]
+    fn a_panel_is_not_taken_for_the_single_board() {
+        let p = Packs::new("release-larger-panel", &[]);
+        let grid = |columns: i64, rows: i64| -> Vec<(i64, i64)> {
+            (0..rows)
+                .flat_map(|y| (0..columns).map(move |x| (5 + 45 * x, 5 + 25 * y)))
+                .collect()
+        };
+        let mut old = on_places("a/b", &[(0, 0)], None);
+        old.extend(on_places("p/b_Panel", &grid(2, 2), None));
+        let new = on_places("p/b_Panel", &grid(3, 3), Some((390, 190)));
+        let app = compared(&p, &files(&old), &files(&new));
+        let line = app.release.as_ref().unwrap().line();
+        assert!(line.contains("with one of 9 on the panel"), "{line}");
+        assert_eq!(app.diff.report.totals.layers_changed, 1);
+    }
+
+    #[test]
+    fn another_pair_can_be_picked_after_one_that_does_not_fit() {
+        let p = Packs::new("release-other-pair", &[]);
+        let mut old = on_places("Red/b", &[(0, 0)], None);
+        let mut other = on_places("Blue/b", &[(0, 0)], None);
+        // The large holes have another size.
+        other[2].1 = other[2].1.replace("T2C0.900", "T2C0.800");
+        old.extend(other);
+        let new = on_places("p/b_Panel", &[(5, 5), (50, 5)], None);
+        let mut app = compared(&p, &files(&old), &files(&new));
+        let pick = |app: &mut ViewApp, name: &str| {
+            let req = app.picked_request((name.into(), "p".into())).unwrap();
+            app.run_now(req);
+        };
+        pick(&mut app, "Blue");
+        let view = &app.release_box.as_ref().unwrap().view;
+        assert_eq!(view.fits.len(), 2);
+        assert!(view.why.as_ref().unwrap().contains("is not on the panel"));
+        draw(&mut app);
+        pick(&mut app, "Red");
+        assert!(app
+            .release
+            .as_ref()
+            .unwrap()
+            .line()
+            .contains("one of 2 on the panel"));
+    }
+
+    #[test]
+    fn two_boards_that_can_be_on_the_panel_are_asked_for() {
+        let p = Packs::new("release-two-on-panel", &[]);
+        let mut old = on_places("Red/b", &[(0, 0)], None);
+        old.extend(on_places("Blue/b", &[(0, 0)], Some((390, 190))));
+        let new = on_places("p/b_Panel", &[(5, 5), (50, 5)], Some((390, 190)));
+        let mut app = compared(&p, &files(&old), &files(&new));
+        let view = &app.release_box.as_ref().unwrap().view;
+        assert_eq!((view.fits.len(), view.picked), (2, None));
+        draw(&mut app);
+        for (name, changes) in [("Red", 1), ("Blue", 0)] {
+            let pick = (name.to_string(), "p".to_string());
+            let req = app.picked_request(pick.clone()).unwrap();
+            app.run_now(req);
+            assert_eq!(app.pick, Some(pick));
+            assert_eq!(app.diff.report.totals.layers_changed, changes);
+            assert!(app.release.as_ref().unwrap().line().contains(name));
+        }
     }
 
     #[test]

@@ -9,6 +9,11 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- Viewer: if one release has a single board and the other only a panel, etchy finds the board on the panel by its
+  holes, cuts it out along the board's edge and compares the two. It shows why that is the board, and refuses if it is not sure.
+  It says if the boards on the panel differ, and if the board seems to have grown, shrunk or changed its edge.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

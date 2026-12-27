@@ -227,6 +227,9 @@ and no splash. The logo and version sit at the top.
   one release has and the other does not. etchy asks only if several pairs are as good, if the single boards
   differ but the panels fit, or if nothing fits. "Same kinds and numbers of files" is all that is checked for
   other files. The web build refuses such a zip and names its sets.
+- **A board on a panel** (native): if no two sets fit, a single board of one release is looked for on a panel of the other. The
+  line says `one of 25 on the panel`, `How` opens the evidence and what to look out for, and the most important warning is
+  under the line. Rules and limits are in `docs/TRUST.md`. There is no way to compare against a refusal.
 - **Compare** (or Enter) starts the diff. Filling both slots does not.
 - **Recent** (native): pairs compared before, newest first, eight kept and four
   shown. A click loads and compares. If a path is gone, the message names it and

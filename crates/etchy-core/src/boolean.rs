@@ -59,6 +59,11 @@ pub(crate) fn overlaps(a: &[Contour], b: &[Contour]) -> bool {
         .is_empty()
 }
 
+/// What is in both `a` and `b`.
+pub(crate) fn intersect(a: &[Contour], b: &[Contour]) -> PolygonSet {
+    overlay(a, b, OverlayRule::Intersect)
+}
+
 /// Triangulate every shape in the set (each outer ring with its holes
 /// subtracted) into one flat triangle list (nm), for filled rendering.
 pub(crate) fn triangulate_set(ps: &PolygonSet) -> Vec<[Pt; 3]> {

@@ -239,16 +239,23 @@ pub(crate) fn compute_diff(
         };
         let mut diff = None;
         if let (None, Some((o, n))) = (&view.why, view.picked) {
-            let found = diff_from_sources(&board(old, o)?, &board(new, n)?)?;
-            for layer in &found.report.layers {
-                use etchy_core::LayerStatus::{AddedLayer, RemovedLayer};
-                match (&layer.status, &layer.label_old, &layer.label_new) {
-                    (RemovedLayer, Some(label), _) => view.layers[0].push(label.clone()),
-                    (AddedLayer, _, Some(label)) => view.layers[1].push(label.clone()),
-                    _ => {}
-                }
+            diff = Some(diff_from_sources(&board(old, o)?, &board(new, n)?)?);
+        } else if let Some(mut found) = view.compare_on_panel(old, new, pick)? {
+            if let Some((o, n)) = view.picked {
+                add_load_warnings(&mut found, &board(old, o)?, &board(new, n)?);
+            }
+            for warning in &mut found.report.warnings {
+                *warning = etchy_circuit::clean(warning);
             }
             diff = Some(found);
+        }
+        for layer in diff.iter().flat_map(|d| &d.report.layers) {
+            use etchy_core::LayerStatus::{AddedLayer, RemovedLayer};
+            match (&layer.status, &layer.label_old, &layer.label_new) {
+                (RemovedLayer, Some(label), _) => view.layers[0].push(label.clone()),
+                (AddedLayer, _, Some(label)) => view.layers[1].push(label.clone()),
+                _ => {}
+            }
         }
         return Ok(ComputedDiff::Release(Box::new(view), diff));
     }
@@ -367,10 +374,7 @@ pub(crate) fn layer_new_areas(diff: &BoardDiff) -> Vec<f64> {
 
 /// Build a `BoardDiff` from two loaded source boards, carrying the coordinate
 /// mismatch warning if the formats disagree (same as the CLI startup path).
-pub(crate) fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<BoardDiff> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let (old, new) = &with_matching_drills(old, new)?;
-    let mut d = etchy_core::compare_detailed(&old.board, &new.board)?;
+fn add_load_warnings(d: &mut BoardDiff, old: &LoadedBoard, new: &LoadedBoard) {
     // Load notices first, old then new, prefixed like the CLI does (#449).
     let loaded = old.warnings.iter().map(|w| format!("old {w}"));
     let loaded = loaded.chain(new.warnings.iter().map(|w| format!("new {w}")));
@@ -380,6 +384,13 @@ pub(crate) fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow:
             d.report.warnings.push(w);
         }
     }
+}
+
+pub(crate) fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<BoardDiff> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (old, new) = &with_matching_drills(old, new)?;
+    let mut d = etchy_core::compare_detailed(&old.board, &new.board)?;
+    add_load_warnings(&mut d, old, new);
     #[cfg(not(target_arch = "wasm32"))]
     if let (Some(o), Some(n)) = (&old.native, &new.native) {
         // What can hide a change comes first.
