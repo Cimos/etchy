@@ -91,7 +91,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.5.2 — fix | ✅ done | The icon on the Windows taskbar stays after an upgrade; released 2026-12-27 |
 | 0.6.0 — changes on the sheet | ✅ done | Changed parts and nets shown on the drawn schematic sheet, beside the list, for KiCad and Altium; released 2026-12-27 |
 | 0.7.0 — release zips | ✅ done | Two release zips are matched, compared and checked for what is missing; the viewer starts small; released 2026-12-27 |
-| One board out of a panel | 🔜 next | A release that has only the panel is compared with a single board |
+| 0.8.0 — one board out of a panel | ✅ done | A single board is found on a panel by its holes, cut out and compared, with the evidence for it; released 2026-12-28 |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the
