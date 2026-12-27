@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
 ### Added
 - Viewer: open two release zips, such as those Altium writes with every variant, the board and its panel. etchy
   reads each different set of Gerbers once, compares the two that belong together and says which they are.
@@ -584,7 +586,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Cimos/etchy/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Cimos/etchy/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Cimos/etchy/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Cimos/etchy/compare/v0.5.0...v0.5.1
