@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
 ### Added
 - Viewer: if one release has a single board and the other only a panel, etchy finds the board on the panel by its
   holes, cuts it out along the board's edge and compares the two. It shows why that is the board, and refuses if it is not sure.
@@ -591,7 +593,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Cimos/etchy/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Cimos/etchy/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Cimos/etchy/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Cimos/etchy/compare/v0.5.1...v0.5.2

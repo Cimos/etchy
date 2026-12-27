@@ -21,7 +21,7 @@ etchy-diff:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes: ["fab/**/*"]
   variables:
-    ETCHY_VERSION: v0.7.0
+    ETCHY_VERSION: v0.8.0
     OLD_DIR: fab/rev-a
     NEW_DIR: fab/rev-b
   script:
