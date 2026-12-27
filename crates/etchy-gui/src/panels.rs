@@ -1741,7 +1741,7 @@ impl ViewApp {
         // The selected page's world bboxes (nm, via DPI). `bb` is what Fit frames
         // (the union of the two sides); each side also draws at its OWN size, so a
         // resized sheet (#262) is never stretched onto the other side's frame.
-        let (sel, bb, bb_old, bb_new, dpi) = {
+        let (sel, bb, bb_old, bb_new) = {
             let pv = self.pdf.as_ref().expect("pdf mode");
             let row = &pv.rows[pv.selected];
             (
@@ -1749,10 +1749,8 @@ impl ViewApp {
                 row.fit_bbox(pv.dpi),
                 row.old_bbox(pv.dpi),
                 row.new_bbox(pv.dpi),
-                pv.dpi,
             )
         };
-        let _ = dpi;
         let bb_old = bb_old.unwrap_or(bb);
         let bb_new = bb_new.unwrap_or(bb);
         if !self.cam.fitted {

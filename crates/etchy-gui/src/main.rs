@@ -646,7 +646,7 @@ struct ViewApp {
     /// button pans the canvas. Persisted via #52.
     input_preset: InputPreset,
     /// Swipe/curtain divider position, normalized 0..1 across the canvas width
-    /// (#61). Clamped to [0.1, 0.9] on use; persisted via #52.
+    /// (#61). Clamped to [0, 1] on use, so it reaches both edges; persisted via #52.
     swipe_frac: f32,
     /// Transient: the swipe divider is being dragged (#61). Not persisted — it only
     /// holds the grab across frames so leaving the handle mid-drag keeps it.
