@@ -205,10 +205,9 @@ above applies unchanged except:
 With nothing loaded, the whole window is the picker: no rail, bars or canvas,
 and no splash. The logo and version sit at the top.
 
-- **Size**: 600 x 460, centred. Once a comparison or single set is on screen the
+- **Size**: 720 x 400, centred, also with paths on the command line. Once a comparison or single set is on screen the
   window grows around its centre to 1100 x 760, or to the size (or maximized
-  state) the viewer last had, never over 90% of the screen. With paths on the
-  command line it opens at the viewer's size.
+  state) the viewer last had, never over 90% of the screen.
 - **Slots**: Old and New, each with one `Browse...` button. System dialogs pick
   either files or folders, never both, so it picks a file: a `.zip` or `.pdf`
   opens itself, any other file opens the folder it is in. The dialog title says
@@ -222,6 +221,12 @@ and no splash. The logo and version sit at the top.
   three of the same sort from the same place are offered for the empty side,
   nearest in name order first. A folder is offered only if it holds a file named
   like a board layer.
+- **Release zips** (native): a zip with several sets of Gerbers shows how many and their sizes. All different sets are
+  read, and one that can't be read is named and stops nothing. Compare takes the two that pass the check for the
+  same board, single boards before panels. A line under the title says which they are, with `Change` for others and `Show` for what
+  one release has and the other does not. etchy asks only if several pairs are as good, if the single boards
+  differ but the panels fit, or if nothing fits. "Same kinds and numbers of files" is all that is checked for
+  other files. The web build refuses such a zip and names its sets.
 - **Compare** (or Enter) starts the diff. Filling both slots does not.
 - **Recent** (native): pairs compared before, newest first, eight kept and four
   shown. A click loads and compares. If a path is gone, the message names it and

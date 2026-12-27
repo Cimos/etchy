@@ -47,6 +47,35 @@ pub(crate) enum LoadedSource {
     Pdf(LoadedPdf),
     #[cfg(not(target_arch = "wasm32"))]
     Schematic(LoadedSchematic),
+    /// A zip, with one set of Gerbers or several.
+    #[cfg(not(target_arch = "wasm32"))]
+    Release(LoadedRelease),
+}
+
+/// A zip with every set of Gerbers in it read.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct LoadedRelease {
+    pub(crate) label: String,
+    pub(crate) zip: std::sync::Arc<loader::ReadZip>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LoadedRelease {
+    /// One of its sets as a board of its own.
+    pub(crate) fn board(&self, at: usize) -> anyhow::Result<LoadedBoard> {
+        let (board, fmt, warnings) = match &self.zip.sets[at].board {
+            Ok(board) => board.clone(),
+            Err(e) => anyhow::bail!("{}: {e}", self.label),
+        };
+        Ok(LoadedBoard {
+            label: self.label.clone(),
+            board,
+            fmt,
+            warnings,
+            native: None,
+        })
+    }
 }
 
 /// One schematic revision, read and checked by the user's KiCad or altium_monkey.
@@ -64,6 +93,8 @@ impl LoadedSource {
             LoadedSource::Pdf(p) => &p.label,
             #[cfg(not(target_arch = "wasm32"))]
             LoadedSource::Schematic(s) => &s.label,
+            #[cfg(not(target_arch = "wasm32"))]
+            LoadedSource::Release(r) => &r.label,
         }
     }
 }
@@ -185,6 +216,9 @@ pub(crate) enum ComputedDiff {
     Pdf(PdfView),
     #[cfg(not(target_arch = "wasm32"))]
     Circuit(Box<circuitview::CircuitView>),
+    /// Two sides of which one is a zip. Without a diff the user has to choose first.
+    #[cfg(not(target_arch = "wasm32"))]
+    Release(Box<releaseview::ReleaseView>, Option<BoardDiff>),
 }
 
 /// Diff two loaded sources. Both Gerber → the geometry diff; both PDF → the
@@ -194,7 +228,30 @@ pub(crate) fn compute_diff(
     old: &LoadedSource,
     new: &LoadedSource,
     pdf_dpi: f32,
+    #[cfg(not(target_arch = "wasm32"))] pick: Option<&releaseview::Pick>,
 ) -> anyhow::Result<ComputedDiff> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(mut view) = releaseview::ReleaseView::new(old, new, pick) {
+        let board = |source: &LoadedSource, at: usize| match source {
+            LoadedSource::Release(r) => r.board(at),
+            LoadedSource::Board(b) => Ok(b.clone()),
+            _ => unreachable!("only these two have sets of Gerbers"),
+        };
+        let mut diff = None;
+        if let (None, Some((o, n))) = (&view.why, view.picked) {
+            let found = diff_from_sources(&board(old, o)?, &board(new, n)?)?;
+            for layer in &found.report.layers {
+                use etchy_core::LayerStatus::{AddedLayer, RemovedLayer};
+                match (&layer.status, &layer.label_old, &layer.label_new) {
+                    (RemovedLayer, Some(label), _) => view.layers[0].push(label.clone()),
+                    (AddedLayer, _, Some(label)) => view.layers[1].push(label.clone()),
+                    _ => {}
+                }
+            }
+            diff = Some(found);
+        }
+        return Ok(ComputedDiff::Release(Box::new(view), diff));
+    }
     match (old, new) {
         (LoadedSource::Board(o), LoadedSource::Board(n)) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -217,6 +274,16 @@ pub(crate) fn compute_diff(
                 s.label,
                 other.label()
             )
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        (LoadedSource::Board(b), LoadedSource::Release(r)) => {
+            check_same_kind(b, &r.board(0)?)?;
+            anyhow::bail!("{} can't be compared with {}", b.label, r.label)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        (LoadedSource::Release(r), LoadedSource::Board(b)) => {
+            check_same_kind(&r.board(0)?, b)?;
+            anyhow::bail!("{} can't be compared with {}", r.label, b.label)
         }
         _ => anyhow::bail!(
             "cannot compare a PDF with Gerber input — load two schematic PDFs \
@@ -380,6 +447,12 @@ pub(crate) fn single_from_source(src: &LoadedSource) -> anyhow::Result<BoardDiff
             "{} is a schematic; a schematic can only be compared, so open two of them",
             s.label
         ),
+        #[cfg(not(target_arch = "wasm32"))]
+        LoadedSource::Release(r) => {
+            // Which one is asked before this.
+            let first = r.zip.sets.iter().position(|s| s.board.is_ok());
+            single_from_source(&LoadedSource::Board(r.board(first.unwrap_or(0))?))
+        }
         LoadedSource::Pdf(p) => anyhow::bail!(
             "{} is a schematic PDF; a PDF can only be compared, so open two of them",
             p.label
@@ -815,6 +888,21 @@ pub(crate) fn load_source_any(
     if is_pdf_input(path) {
         let bytes = read_pdf_bytes(path)?;
         return Ok(LoadedSource::Pdf(LoadedPdf { label, bytes }));
+    }
+    if path.is_file()
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        let zip = std::sync::Arc::new(loader::read_release(path)?);
+        if zip.sets.iter().all(|s| s.board.is_err()) {
+            let error = zip.sets.iter().find_map(|s| s.board.as_ref().err());
+            anyhow::bail!(
+                "{}",
+                error.map_or("there are no Gerbers in it", String::as_str)
+            );
+        }
+        return Ok(LoadedSource::Release(LoadedRelease { label, zip }));
     }
     let (board, fmt, warnings) = loader::load_source(path)?;
     Ok(LoadedSource::Board(LoadedBoard {

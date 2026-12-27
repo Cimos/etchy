@@ -9,6 +9,21 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- Viewer: open two release zips, such as those Altium writes with every variant, the board and its panel. etchy
+  reads each different set of Gerbers once, compares the two that belong together and says which they are.
+  Before, all of them were put into one board, or the zip failed to open.
+- Viewer: a list of what one release has and the other does not: Gerbers, drill files, BOM, schematic, drawings,
+  3D models, variants. It looks at which files are there, not at what is in them.
+
+### Changed
+- The viewer always starts in a small window, also with files to open, and grows when there is something to show.
+
+### Fixed
+- Altium placement reports with a title above the header, or with the layer after the position, are read.
+- Altium's `.PCBDwf` drawing is no longer taken for a placement file.
+- Arcs from JLC's tool, which cuts digits off instead of rounding them, are read.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

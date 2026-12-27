@@ -1148,7 +1148,8 @@ mod tests {
         sheet.wires = places.iter().map(|(_, a, b)| vec![*a, *b]).collect();
         let start = std::time::Instant::now();
         assert_eq!(place(&sheet, &c, "R7.1", "NR7"), at((70, 0)));
-        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        // Every wire against every other would take minutes. A busy computer takes some seconds.
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     proptest! {

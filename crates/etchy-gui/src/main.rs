@@ -31,11 +31,16 @@ mod loader;
 mod lod;
 mod measure;
 mod opening;
+mod packsets;
 mod panels;
 // Without the `pdf` feature the view model can't be constructed, so most of the
 // module is (deliberately) dead — the pure helpers stay compiled + unit-tested.
 #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
 mod pdfview;
+#[cfg(not(target_arch = "wasm32"))]
+mod release;
+#[cfg(not(target_arch = "wasm32"))]
+mod releaseview;
 mod settings;
 #[cfg(not(target_arch = "wasm32"))]
 mod sheetview;
@@ -126,18 +131,14 @@ mod native {
                 return ExitCode::from(2);
             }
         };
-        let picker = matches!(start, Start::Picker);
         // OS-level window icon (#271): the etchy app mark in the title bar,
         // taskbar, alt-tab and dock. This is a different job from the in-app
         // wordmark (#18) — that stays the on-screen brand; this is the binary's
         // identity at the desktop level. A decode failure falls back to no icon
         // (the OS default) rather than panicking — see `window_icon`.
         let mut viewport = egui::ViewportBuilder::default()
-            .with_inner_size(if picker {
-                opening::COMPACT_SIZE
-            } else {
-                opening::VIEWER_SIZE
-            })
+            // Also with files to open: it grows when there is something to show.
+            .with_inner_size(opening::COMPACT_SIZE)
             .with_title("etchy — PCB diff viewer");
         if let Some(icon) = window_icon() {
             viewport = viewport.with_icon(icon);
@@ -257,7 +258,7 @@ mod native {
     /// command line named.
     fn build_app(cc: &eframe::CreationContext<'_>, start: Start) -> ViewApp {
         let mut app = ViewApp::from_cc(cc, empty_diff(), String::new(), String::new());
-        app.full_size_start = !matches!(start, Start::Picker);
+        app.from_command_line = !matches!(start, Start::Picker);
         match start {
             Start::Picker => {}
             Start::Single(path) => app.open_single(path, &cc.egui_ctx),
@@ -690,9 +691,20 @@ struct ViewApp {
     /// Loads on their own threads.
     #[cfg(not(target_arch = "wasm32"))]
     jobs: Vec<jobs::Job>,
-    /// The window opened at the viewer's size (paths on the command line).
+    /// It was started with paths, so an error is also said in the terminal.
     #[cfg(not(target_arch = "wasm32"))]
-    full_size_start: bool,
+    from_command_line: bool,
+    /// The two releases on screen, if a zip is compared.
+    #[cfg(not(target_arch = "wasm32"))]
+    release: Option<releaseview::ReleaseView>,
+    #[cfg(not(target_arch = "wasm32"))]
+    release_box: Option<releaseview::ReleaseBox>,
+    /// The Gerbers on screen, to find them again after a file change.
+    #[cfg(not(target_arch = "wasm32"))]
+    pick: Option<releaseview::Pick>,
+    /// What was read for a comparison that waits for the user's choice.
+    #[cfg(not(target_arch = "wasm32"))]
+    held: (Option<jobs::Fetched>, Option<jobs::Fetched>),
     /// The viewer has set its window size this run.
     #[cfg(not(target_arch = "wasm32"))]
     window_sized: bool,
@@ -863,7 +875,15 @@ impl ViewApp {
             #[cfg(not(target_arch = "wasm32"))]
             jobs: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
-            full_size_start: false,
+            from_command_line: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            release: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            release_box: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pick: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            held: (None, None),
             #[cfg(not(target_arch = "wasm32"))]
             window_sized: false,
             viewer_size: None,
@@ -1420,6 +1440,10 @@ impl ViewApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.circuit = None;
+            self.release = None;
+            self.release_box = None;
+            self.held = (None, None);
+            self.pick = None;
         }
         #[cfg(feature = "gpu-transform")]
         {
@@ -1523,6 +1547,9 @@ impl ViewApp {
             (Some(s @ LoadedSource::Board(_)), None) | (None, Some(s @ LoadedSource::Board(_))) => {
                 Some(s)
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            (Some(s @ LoadedSource::Release(_)), None)
+            | (None, Some(s @ LoadedSource::Release(_))) => Some(s),
             _ => None,
         }
     }
@@ -1530,10 +1557,27 @@ impl ViewApp {
     /// Open the one loaded set on its own (#466). A failure fails loud and
     /// leaves the loaded side where it was.
     fn view_alone(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let pick = self.pick.take();
         let Some(src) = self.lone_board_source() else {
             return;
         };
-        match single_from_source(src) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let found = match jobs::single_of(src, pick.as_ref()) {
+            Ok(Err(view)) => {
+                self.release_box = Some(releaseview::ReleaseBox {
+                    why: releaseview::BoxFor::Ask,
+                    view: *view,
+                    reload: false,
+                });
+                return;
+            }
+            Ok(Ok(view)) => Ok(view),
+            Err(e) => Err(e),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let found = single_from_source(src);
+        match found {
             Ok(view) => {
                 // The set becomes the new side; its origin, pending baseline
                 // and running watcher move with it, so the reload watcher
@@ -1551,6 +1595,10 @@ impl ViewApp {
                 let src = self.src_old.take().or_else(|| self.src_new.take());
                 if let Some(src) = src {
                     self.adopt_single(view, src);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.pick = pick;
+                    }
                 }
             }
             Err(e) => self.load_error = Some(format!("{e:#}")),
@@ -1664,11 +1712,20 @@ impl ViewApp {
             return;
         };
         let (ol, nl) = (o.label().to_string(), n.label().to_string());
-        match compute_diff(o, n, self.pdf_dpi) {
+        let computed = compute_diff(
+            o,
+            n,
+            self.pdf_dpi,
+            #[cfg(not(target_arch = "wasm32"))]
+            self.pick.as_ref(),
+        );
+        match computed {
             Ok(ComputedDiff::Board(diff)) => self.adopt_diff(diff, ol, nl),
             Ok(ComputedDiff::Pdf(view)) => self.adopt_pdf(view, ol, nl),
             #[cfg(not(target_arch = "wasm32"))]
             Ok(ComputedDiff::Circuit(view)) => self.adopt_circuit(view, ol, nl),
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(ComputedDiff::Release(view, diff)) => self.adopt_release(*view, diff, ol, nl),
             Err(e) => self.load_error = Some(format!("{e:#}")),
         }
     }
@@ -1848,7 +1905,8 @@ impl ViewApp {
             // The design tool takes a second or more, so this one can't run here.
             let slow = [&self.src_old, &self.src_new];
             if slow.iter().any(|s| match s {
-                Some(LoadedSource::Schematic(_)) => true,
+                // A zip can have hundreds of megabytes.
+                Some(LoadedSource::Schematic(_) | LoadedSource::Release(_)) => true,
                 Some(LoadedSource::Board(b)) => b.native.is_some(),
                 _ => false,
             }) {
@@ -2222,7 +2280,7 @@ impl eframe::App for ViewApp {
                 let now = ui.ctx().input(|i| i.time);
                 self.poll_watchers(ui.ctx(), now);
             }
-            if self.full_size_start || !self.picking() {
+            if !self.picking() {
                 self.size_viewer_window(ui.ctx());
             }
         }
@@ -2458,6 +2516,8 @@ impl eframe::App for ViewApp {
             self.applied_theme = Some(self.theme);
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        self.release_box_ui(ui.ctx());
         // Nothing to show yet: the picker is the whole window (#389). Returning
         // here skips the bars, layer list and canvas, which assume content.
         if self.picking() {
@@ -2566,6 +2626,8 @@ impl eframe::App for ViewApp {
                     }
                 });
             });
+            #[cfg(not(target_arch = "wasm32"))]
+            self.release_line_ui(ui);
             ui.add_space(4.0);
             // Controls row (#57): ONE non-wrapping row. Left = the segmented mode
             // picker (never collapses); right = the reduced action cluster — Open ·
