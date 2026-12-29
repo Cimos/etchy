@@ -12,6 +12,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ### Added
 - The web viewer is online: https://cimos.github.io/etchy/online.html. It compares two boards in the browser, and the files stay
   on the computer.
+- `etchy log v1.0..HEAD hardware/board.kicad_pcb` lists what each commit changed on a KiCad board: its layers, footprints, pads,
+  tracks, vias and zones.
 
 ### Fixed
 - Web viewer: Open also offers KiCad boards, drill files and inner layers.
