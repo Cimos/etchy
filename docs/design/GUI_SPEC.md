@@ -347,7 +347,9 @@ Two `.kicad_sch` or `.kicad_pro` files are read with the user's own KiCad, or tw
 ## KiCad boards (native, 0.5.0)
 
 Two `.kicad_pcb` files are plotted by the user's own KiCad and shown on the canvas like
-any fab pack, so every tool works on them.
+any fab pack, so every tool works on them. Without KiCad, or if it is older than the board,
+etchy reads them by itself. If it had to do that for one, it does so for both. A KiCad that
+was chosen in the settings or with `ETCHY_KICAD_CLI` is used, or the load fails.
 
 - **Opening:** Browse, drops, recent pairs, Swap and "View this set alone" work as for a
   fab pack. A picked board opens itself and not its folder. If there are Gerbers in the
@@ -364,4 +366,9 @@ any fab pack, so every tool works on them.
   different KiCad versions.
 - **Reload:** the board, its project and its design rules are watched, also if one of them
   is not there yet. KiCad runs in the background, and Cancel stops it.
-- **Web:** a dropped board says that it needs the desktop viewer or the command line.
+- **Objects:** a panel of the rail that is only there for two KiCad boards. It lists the
+  footprints, pads, tracks, vias and zones that changed, by kind, with new, gone and changed
+  ones in the colours of the diff. Search finds a part, a net or an ID and never changes the
+  totals. A click marks the object where it was and where it is, and selects its layer. The
+  view only moves with a double click or "Show on the board".
+- **Web:** boards are read by etchy itself. One or two can be dropped.

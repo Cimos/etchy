@@ -28,6 +28,8 @@ pub(crate) enum Reader {
     BuiltIn,
 }
 
+const NO_LIST: &str = "the list of changed objects can't be made";
+
 /// How two boards were read, for every output.
 #[derive(Serialize)]
 pub(crate) struct Native {
@@ -61,6 +63,11 @@ impl Native {
     /// How many objects changed on the board. `None` if there is no list.
     pub(crate) fn object_changes(&self) -> Option<usize> {
         self.objects.as_ref().map(ObjectChanges::on_the_board)
+    }
+
+    pub(crate) fn why_no_list(&self) -> String {
+        let own = self.warnings.iter().find(|w| w.starts_with(NO_LIST));
+        own.cloned().unwrap_or_else(|| NO_LIST.into())
     }
 
     fn has_object_changes(&self) -> bool {
@@ -307,102 +314,67 @@ fn list_objects(cli: &Cli) -> (Option<ObjectChanges>, Option<String>) {
         etchy_kicad::objects(&board).map_err(|e| anyhow::anyhow!("{e}"))
     };
     let (old, new) = both(|| read(&cli.old), || read(&cli.new));
+    compare_lists(old, new)
+}
+
+fn compare_lists<E: std::fmt::Display>(
+    old: Result<Vec<etchy_kicad::Object>, E>,
+    new: Result<Vec<etchy_kicad::Object>, E>,
+) -> (Option<ObjectChanges>, Option<String>) {
     match (old, new) {
         (Ok(old), Ok(new)) => (Some(etchy_kicad::compare_objects(&old, &new)), None),
-        (Err(e), _) | (_, Err(e)) => (
-            None,
-            Some(format!("the list of changed objects can't be made: {e}")),
-        ),
+        (Err(e), _) | (_, Err(e)) => (None, Some(format!("{NO_LIST}: {e}"))),
     }
 }
 
 /// Reads both boards with etchy's own reader. `why` is what is wrong with the KiCad that was looked
 /// for.
 fn load_built_in(cli: &Cli, why: Option<anyhow::Error>) -> Result<(Loaded, Loaded, Native)> {
-    let read = |path: &Path| -> Result<(etchy_kicad::Drawn, String)> {
+    let read = |path: &Path| -> Result<etchy_kicad::LoadedBoard> {
         let bytes = std::fs::read(path)?;
-        let fail = |e: etchy_kicad::Error| {
-            let but = why
-                .as_ref()
-                .map(|why| format!(". KiCad could read it, but: {why}"));
-            anyhow::anyhow!("etchy's own reader: {e}{}", but.unwrap_or_default())
-        };
-        let board = etchy_kicad::parse(&bytes).map_err(fail)?;
-        let version = etchy_kicad::version_profile(&board)
-            .map_err(fail)?
-            .producer_major;
-        Ok((
-            etchy_kicad::draw(&board).map_err(fail)?,
-            version.to_string(),
-        ))
+        etchy_kicad::load(&bytes, cli.allow_unfilled_zones).map_err(|e| {
+            if let etchy_kicad::LoadError::Unfilled(_) = e {
+                return anyhow::anyhow!(
+                    "{e}, or use --allow-unfilled-zones to compare without them"
+                );
+            }
+            let but = why.as_ref();
+            let but = but.map(|why| format!(". KiCad could read it, but: {why}"));
+            anyhow::anyhow!("{e}{}", but.unwrap_or_default())
+        })
     };
     let in_old = || format!("loading old revision {}", cli.old.display());
     let in_new = || format!("loading new revision {}", cli.new.display());
     // One after the other: each is drawn on all cores already.
-    let (old, old_version) = read(&cli.old).with_context(in_old)?;
-    let (new, new_version) = read(&cli.new).with_context(in_new)?;
-
-    let mut said = [Vec::new(), Vec::new()];
-    for (drawn, said) in [&old, &new].into_iter().zip(&mut said) {
-        for gap in &drawn.not_drawn {
-            let on = gap
-                .layer
-                .as_ref()
-                .map(|l| format!(" on {l}"))
-                .unwrap_or_default();
-            if gap.reason == etchy_kicad::UNFILLED && !cli.allow_unfilled_zones {
-                anyhow::bail!(
-                    "a zone was never filled{on}. Fill all zones in KiCad (B) and save, or use \
-                     --allow-unfilled-zones to compare without them"
-                );
-            }
-            said.push(format!(
-                "not drawn: {} x {}{on}: {}",
-                gap.count, gap.record, gap.reason
-            ));
-        }
-        if let Some(at) = drawn.open_ends.first() {
-            said.push(format!(
-                "the outline of the board has {} open ends, the first at {}, {}",
-                drawn.open_ends.len(),
-                etchy_kicad::millimetres(at.x),
-                etchy_kicad::millimetres(-at.y),
-            ));
-        }
-    }
-    let [mut old_said, mut new_said] = said;
-    let (mut a, mut b) = (etchy_kicad::as_board(&old), etchy_kicad::as_board(&new));
-    drop((old, new));
-    let left_out = [&mut a, &mut b].map(etchy_kicad::without_drawings);
-    // What is missing on a layer that is not compared does not matter.
-    for (said, left_out) in [&mut old_said, &mut new_said].into_iter().zip(&left_out) {
-        said.retain(|s| !left_out.iter().any(|l| s.contains(&format!(" on {l}: "))));
-    }
-    let [old_left_out, new_left_out] = left_out;
-    etchy_kicad::match_layers(&mut a, &mut b);
-    let (objects, no_list) = list_objects(cli);
-    let versions = match old_version == new_version {
-        true => format!("KiCad {old_version}"),
-        false => format!("KiCad {old_version} and {new_version}"),
+    let mut old = read(&cli.old).with_context(in_old)?;
+    let mut new = read(&cli.new).with_context(in_new)?;
+    etchy_kicad::match_layers(&mut old.board, &mut new.board);
+    let (objects, no_list) = match cli.no_objects {
+        true => (None, None),
+        false => compare_lists(old.objects, new.objects),
+    };
+    let versions = match old.saved_by == new.saved_by {
+        true => format!("KiCad {}", old.saved_by),
+        false => format!("KiCad {} and {}", old.saved_by, new.saved_by),
     };
     let native = Native {
-        read_with: format!("etchy's own reader, as boards of {versions}"),
+        read_with: format!("{}, as boards of {versions}", etchy_kicad::READER),
         old: Side {
-            left_out: old_left_out,
+            left_out: old.left_out,
         },
         new: Side {
-            left_out: new_left_out,
+            left_out: new.left_out,
         },
         stale_fills: Vec::new(),
-        unchecked_fills: vec![
-            "etchy's own reader can't check if the copper fill is up to date. Fill all zones in \
-             KiCad (B) before you save"
-                .into(),
-        ],
+        unchecked_fills: vec![etchy_kicad::FILL_NOT_CHECKED.into()],
         objects,
         warnings: no_list.into_iter().collect(),
     };
-    Ok(((a, None, old_said), (b, None, new_said), native))
+    let (old, new) = (
+        (old.board, None, old.warnings),
+        (new.board, None, new.warnings),
+    );
+    Ok((old, new, native))
 }
 
 #[cfg(test)]

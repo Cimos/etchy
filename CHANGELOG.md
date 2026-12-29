@@ -16,6 +16,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   the layers that use it. `--board-reader kicad` and `built-in` choose one (#122).
 - A list of what changed on a KiCad board: footprints, pads, tracks, vias, zones and keepouts, with what is different about
   each. `--no-objects` leaves it out.
+- Viewer: KiCad boards open without KiCad too, also in the web viewer. A new Objects panel lists what changed. Click a row to
+  mark it on the board, or double-click to go there.
 
 ### Changed
 - **Checks of KiCad boards can fail now where they passed before.** A change in that list is a difference (exit 1) even if no

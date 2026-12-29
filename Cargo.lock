@@ -1020,6 +1020,7 @@ dependencies = [
  "etchy-circuit",
  "etchy-convert",
  "etchy-core",
+ "etchy-kicad",
  "etchy-pdf",
  "image",
  "include_dir",

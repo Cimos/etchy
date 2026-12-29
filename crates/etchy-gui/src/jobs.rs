@@ -428,7 +428,7 @@ impl ViewApp {
                 // user keeps their place.
                 let kept = (done.swap || done.reload).then(|| self.keep_view());
                 match diff {
-                    ComputedDiff::Board(d) => self.adopt_diff(d, ol, nl),
+                    ComputedDiff::Board(d, list) => self.adopt_board(d, list, ol, nl),
                     ComputedDiff::Pdf(v) => self.adopt_pdf(v, ol, nl),
                     ComputedDiff::Circuit(v) => self.adopt_circuit(v, ol, nl),
                     ComputedDiff::Release(v, d) => self.adopt_release(*v, d, ol, nl),
@@ -1640,11 +1640,13 @@ mod tests {
         let files = layers.iter().map(|(n, b)| (n.to_string(), b.to_vec()));
         let (board, fmt, warnings) = etchy_core::board_from_bytes(files).unwrap();
         LoadedSource::Board(LoadedBoard {
+            kicad: None,
             label: label.into(),
             board,
             fmt,
             warnings,
             native: Some(std::sync::Arc::new(NativeInfo {
+                file: Default::default(),
                 read_with: read_with.into(),
                 left_out: vec!["F.Fab".into()],
                 folders: vec![std::path::PathBuf::from("/b").join(label)],
@@ -1717,6 +1719,7 @@ mod tests {
 
         if let Some(LoadedSource::Board(b)) = &mut app.src_new {
             let info = NativeInfo {
+                file: Default::default(),
                 read_with: "KiCad 10.0.9".into(),
                 left_out: vec![],
                 folders: vec![],

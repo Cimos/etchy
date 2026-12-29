@@ -925,10 +925,10 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // A pad on another net looks the same on every layer. Gates are about the layers only.
     let objects = native.as_ref().and_then(|n| n.object_changes());
     if let Some(most) = cli.fail_on_objects {
-        let changed = objects.context(
-            "--fail-on-objects needs the list of changed objects, which can't be made: see the \
-             warnings",
-        )?;
+        let changed = objects.with_context(|| {
+            let why = native.as_ref().map(|n| n.why_no_list()).unwrap_or_default();
+            format!("--fail-on-objects can't be checked: {why}")
+        })?;
         verdict.configured = true;
         verdict.objects = (changed > most).then_some(changed);
         verdict.passed &= changed <= most;

@@ -257,6 +257,7 @@ fn load_warnings_reach_the_diff_report() {
         )])
         .unwrap();
         LoadedBoard {
+            kicad: None,
             label: "x".into(),
             board,
             fmt,
@@ -275,6 +276,7 @@ fn compute_diff_refuses_a_mixed_pair() {
         crate::loader::board_from_bytes(vec![("board-F_Cu.gtl".to_string(), MIN_GERBER.to_vec())])
             .unwrap();
     let gerber = LoadedSource::Board(LoadedBoard {
+        kicad: None,
         label: "a".into(),
         board,
         fmt,
@@ -309,6 +311,7 @@ fn set_side_restores_the_previous_source_when_the_rediff_fails() {
         )])
         .unwrap();
         LoadedSource::Board(LoadedBoard {
+            kicad: None,
             label: label.into(),
             board,
             fmt,
@@ -573,6 +576,7 @@ fn single_board(label: &str, warnings: Vec<String>) -> super::LoadedSource {
         crate::loader::board_from_bytes(vec![("board-F_Cu.gtl".to_string(), MIN_GERBER.to_vec())])
             .unwrap();
     super::LoadedSource::Board(super::LoadedBoard {
+        kicad: None,
         label: label.into(),
         board,
         fmt,
@@ -1128,7 +1132,7 @@ fn bench_real_pair() {
     let diff = match best("compare", || {
         super::compute_diff(&o, &n, 200.0, None).unwrap()
     }) {
-        super::ComputedDiff::Board(d) => d,
+        super::ComputedDiff::Board(d, _) => d,
         _ => panic!("needs a Gerber pair"),
     };
     let all: Vec<usize> = (0..diff.layers.len()).collect();
@@ -2196,7 +2200,8 @@ fn toggle_panel_opens_switches_and_collapses() {
         Some(PanelTab::Layers)
     );
     // Measure is NOT a tab (#211) — the rail's tab set is Layers + Export.
-    assert_eq!(PanelTab::ALL, [PanelTab::Layers, PanelTab::Export]);
+    let all = [PanelTab::Layers, PanelTab::Objects, PanelTab::Export];
+    assert_eq!(PanelTab::ALL, all);
     // The rail's bottom gear drives Settings through the same semantics (#199).
     assert_eq!(
         toggle_panel(Some(PanelTab::Layers), PanelTab::Settings),

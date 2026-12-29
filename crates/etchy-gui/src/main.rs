@@ -30,6 +30,7 @@ mod layers;
 mod loader;
 mod lod;
 mod measure;
+mod objects;
 mod opening;
 mod packsets;
 mod panels;
@@ -400,6 +401,7 @@ fn demo_seed() -> (LoadedBoard, LoadedBoard, BoardDiff) {
     // Derive the demo labels through the same helper native uses (#177), from the
     // board's release layout, so web and native present the same old->new text.
     let old = LoadedBoard {
+        kicad: None,
         label: derive_label(std::path::Path::new("Mad_RP2040/v0.0.0")),
         board: ob,
         fmt: of,
@@ -408,6 +410,7 @@ fn demo_seed() -> (LoadedBoard, LoadedBoard, BoardDiff) {
         native: None,
     };
     let new = LoadedBoard {
+        kicad: None,
         label: derive_label(std::path::Path::new("Mad_RP2040/v0.0.1")),
         board: nb,
         fmt: nf,
@@ -474,6 +477,8 @@ enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PanelTab {
     Layers,
+    /// Only for two KiCad boards.
+    Objects,
     Export,
     Settings,
 }
@@ -484,11 +489,12 @@ impl PanelTab {
     /// tab has a full body: Layers (`layers_panel_ui`), Export
     /// (`export_panel_ui`), Settings (`settings_panel_ui`). Measure is NOT a tab
     /// (#211): its rail ruler icon is a plain tool toggle that opens no panel.
-    const ALL: [PanelTab; 2] = [PanelTab::Layers, PanelTab::Export];
+    const ALL: [PanelTab; 3] = [PanelTab::Layers, PanelTab::Objects, PanelTab::Export];
 
     fn label(self) -> &'static str {
         match self {
             PanelTab::Layers => "Layers",
+            PanelTab::Objects => "Objects",
             PanelTab::Export => "Export",
             PanelTab::Settings => "Settings",
         }
@@ -604,6 +610,8 @@ struct ViewApp {
     cam: Camera,
     change_cursor: usize,
     navigating_change: bool,
+    /// Set for two KiCad boards.
+    objects: Option<Box<objects::ObjectList>>,
     pending_change_frame: bool,
     /// Current theme (dark/light) and the one last applied to egui, so a change
     /// re-applies the visuals (the old code applied once and never updated).
@@ -835,6 +843,7 @@ impl ViewApp {
             cam: Camera::default(),
             change_cursor: 0,
             navigating_change: false,
+            objects: None,
             pending_change_frame: false,
             theme: Theme::Dark,
             applied_theme: None,
@@ -1437,6 +1446,7 @@ impl ViewApp {
         // A board load leaves PDF mode (#63): the page rasters/textures are
         // per-pair state and must never linger behind a board diff.
         self.pdf = None;
+        self.objects = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.circuit = None;
@@ -1450,6 +1460,17 @@ impl ViewApp {
             self.gpu_hash = None;
             self.gpu_has_tris = false;
         }
+    }
+
+    fn adopt_board(
+        &mut self,
+        diff: BoardDiff,
+        list: Option<Box<objects::ObjectList>>,
+        old_label: String,
+        new_label: String,
+    ) {
+        self.adopt_diff(diff, old_label, new_label);
+        self.objects = list;
     }
 
     /// Enter PDF mode (#63): the same full reset as `adopt_diff` (camera,
@@ -1720,7 +1741,7 @@ impl ViewApp {
             self.pick.as_ref(),
         );
         match computed {
-            Ok(ComputedDiff::Board(diff)) => self.adopt_diff(diff, ol, nl),
+            Ok(ComputedDiff::Board(diff, list)) => self.adopt_board(diff, list, ol, nl),
             Ok(ComputedDiff::Pdf(view)) => self.adopt_pdf(view, ol, nl),
             #[cfg(not(target_arch = "wasm32"))]
             Ok(ComputedDiff::Circuit(view)) => self.adopt_circuit(view, ol, nl),
@@ -2887,6 +2908,9 @@ impl eframe::App for ViewApp {
                     ui.vertical_centered(|ui| {
                         ui.add_space(8.0);
                         for &tab in tabs {
+                            if tab == PanelTab::Objects && self.objects.is_none() {
+                                continue;
+                            }
                             let active = self.active_panel == Some(tab);
                             if rail_button(ui, active, |p, r, c| draw_panel_icon(tab, p, r, c))
                                 .on_hover_text(tab.label())
@@ -2936,6 +2960,7 @@ impl eframe::App for ViewApp {
                     PanelTab::Layers if self.pdf.is_some() => self.pdf_pages_panel_ui(ui),
                     PanelTab::Export if self.pdf.is_some() => self.pdf_export_panel_ui(ui),
                     PanelTab::Layers => self.layers_panel_ui(ui),
+                    PanelTab::Objects => self.objects_panel_ui(ui),
                     PanelTab::Export => self.export_panel_ui(ui),
                     PanelTab::Settings => self.settings_panel_ui(ui),
                 });

@@ -258,6 +258,7 @@ pub(crate) fn rail_button(
 pub(crate) fn draw_panel_icon(tab: PanelTab, p: &egui::Painter, r: Rect, col: Color32) {
     match tab {
         PanelTab::Layers => draw_layers_icon(p, r, col),
+        PanelTab::Objects => draw_objects_icon(p, r, col),
         PanelTab::Export => draw_export_icon(p, r, col),
         PanelTab::Settings => draw_cog_icon(p, r, col),
     }
@@ -289,6 +290,19 @@ pub(crate) fn draw_measure_icon(p: &egui::Painter, r: Rect, col: Color32) {
             ],
             Stroke::new(1.2_f32, col),
         );
+    }
+}
+
+/// Objects icon: a part with two pads on each side.
+pub(crate) fn draw_objects_icon(p: &egui::Painter, r: Rect, col: Color32) {
+    let body = Rect::from_center_size(r.center(), r.size() * egui::vec2(0.5, 0.8));
+    p.rect_stroke(body, 1.0, Stroke::new(1.6_f32, col), StrokeKind::Inside);
+    let size = egui::vec2(r.width() * 0.2, r.height() * 0.14);
+    for x in [r.min.x + size.x / 2.0, r.max.x - size.x / 2.0] {
+        for y in [-0.2, 0.2] {
+            let middle = egui::pos2(x, r.center().y + r.height() * y);
+            p.rect_filled(Rect::from_center_size(middle, size), 0.0, col);
+        }
     }
 }
 

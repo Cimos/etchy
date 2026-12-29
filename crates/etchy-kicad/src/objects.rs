@@ -72,6 +72,8 @@ pub struct Object {
     pub id: String,
     /// Where it is in nm, if it is at one point.
     pub at: Option<(i64, i64)>,
+    /// The box around it in nm, with Y pointing up as on the drawn layers.
+    pub bounds: Option<[i64; 4]>,
     /// What can change, by a name for each.
     fields: BTreeMap<&'static str, String>,
     pads: Vec<Object>,
@@ -88,6 +90,9 @@ pub struct Change {
     pub net: String,
     /// In nm, as KiCad shows it. Where it is now, or was if it is gone.
     pub at: Option<(i64, i64)>,
+    /// The boxes around the old and the new one, in nm and with Y pointing up.
+    #[serde(skip)]
+    pub bounds: [Option<[i64; 4]>; 2],
     pub old_id: Option<String>,
     pub new_id: Option<String>,
     /// What is different, before and after. Empty if the object is new or gone.
@@ -257,6 +262,29 @@ fn point(node: &Node, name: &str) -> Result<(i64, i64), Error> {
     Ok((parse_mm_nm(value(own, 1)?)?, parse_mm_nm(value(own, 2)?)?))
 }
 
+/// The box around points of KiCad, `more` wider on each side.
+fn around(points: impl IntoIterator<Item = (i64, i64)>, more: i64) -> Option<[i64; 4]> {
+    let boxes = points.into_iter().map(|(x, y)| {
+        let y = y.saturating_neg();
+        [
+            x.saturating_sub(more),
+            y.saturating_sub(more),
+            x.saturating_add(more),
+            y.saturating_add(more),
+        ]
+    });
+    boxes.reduce(both)
+}
+
+fn both(a: [i64; 4], b: [i64; 4]) -> [i64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
 fn place((x, y): (i64, i64)) -> String {
     format!("{}, {}", millimetres(x), millimetres(y))
 }
@@ -316,6 +344,7 @@ fn footprint(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error>
         kind: ObjectKind::Footprint,
         id: id(node),
         at: Some(at),
+        bounds: around([at], 0),
         fields: BTreeMap::from([
             ("reference", name.clone()),
             ("footprint", word(node, 1).to_owned()),
@@ -329,7 +358,22 @@ fn footprint(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error>
         name,
     };
     for own in items(node).iter().filter(|n| list_name(n) == Some("pad")) {
-        out.pads.push(pad(own, &out.name, own_turn, nets)?);
+        let mut pad = pad(own, &out.name, own_turn, nets)?;
+        // Its place is given from the middle of the part, which can be turned.
+        let (x, y) = point(own, "at")?;
+        let size = need(own, "size")?;
+        let (w, h) = (parse_mm_nm(value(size, 1)?)?, parse_mm_nm(value(size, 2)?)?);
+        let (sin, cos) = own_turn.to_radians().sin_cos();
+        let (x, y) = (x as f64, y as f64);
+        let middle = (
+            at.0.saturating_add((x * cos + y * sin) as i64),
+            at.1.saturating_add((y * cos - x * sin) as i64),
+        );
+        // Turned in any way it fits in this.
+        let half = (w as f64).hypot(h as f64) / 2.0;
+        pad.bounds = around([middle], half as i64);
+        out.bounds = [out.bounds, pad.bounds].into_iter().flatten().reduce(both);
+        out.pads.push(pad);
     }
     Ok(out)
 }
@@ -389,6 +433,7 @@ fn pad(
         },
         id: id(node),
         at: None,
+        bounds: None,
         fields,
         pads: Vec::new(),
     })
@@ -490,14 +535,19 @@ fn line(node: &Node, kind: ObjectKind, nets: &BTreeMap<i64, String>) -> Result<O
         ("net", net(node, nets)?),
         ("locked", yes_or_no(is_locked(node))),
     ]);
+    let mut points = vec![from, to];
     if kind == ObjectKind::Arc {
-        fields.insert("middle", place(point(node, "mid")?));
+        let middle = point(node, "mid")?;
+        fields.insert("middle", place(middle));
+        points.push(middle);
     }
+    let bounds = around(points, parse_mm_nm(value(need(node, "width")?, 1)?)? / 2);
     Ok(Object {
         kind,
         name: String::new(),
         id: id(node),
         at: Some(from),
+        bounds,
         fields,
         pads: Vec::new(),
     })
@@ -547,6 +597,7 @@ fn via(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         name: String::new(),
         id: id(node),
         at: Some(at),
+        bounds: around([at], parse_mm_nm(value(need(node, "size")?, 1)?)? / 2),
         fields,
         pads: Vec::new(),
     })
@@ -557,6 +608,7 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
     let layer = field(node, "layer").map(|_| "layer").unwrap_or("layers");
     let name = |name: &str| field(node, name).map(written).unwrap_or_default();
     let mut corner = None;
+    let mut bounds = None;
     let mut border = Written::default();
     // The border and the fill are long, so they are told by a sum over them.
     let mut fill = Written::default();
@@ -569,6 +621,10 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
                     corner = first
                         .map(|n| Ok((parse_mm_nm(value(n, 1)?)?, parse_mm_nm(value(n, 2)?)?)))
                         .transpose()?;
+                }
+                for own in points.iter().filter(|n| list_name(n) == Some("xy")) {
+                    let at = (parse_mm_nm(value(own, 1)?)?, parse_mm_nm(value(own, 2)?)?);
+                    bounds = [bounds, around([at], 0)].into_iter().flatten().reduce(both);
                 }
                 border.add(own);
             }
@@ -614,6 +670,7 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         name: String::new(),
         id: id(node),
         at: corner,
+        bounds,
         fields,
         pads: Vec::new(),
     })
@@ -737,6 +794,10 @@ fn pair_up(old: &[&Object], new: &[&Object], out: &mut ObjectChanges) {
         layers: layers_of(o),
         net: o.fields.get("net").cloned().unwrap_or_default(),
         at: o.at,
+        bounds: match status {
+            Status::Added => [None, o.bounds],
+            _ => [o.bounds, None],
+        },
         old_id: known(o.id.clone()).filter(|_| status == Status::Removed),
         new_id: known(o.id.clone()).filter(|_| status == Status::Added),
         fields: Vec::new(),
@@ -786,6 +847,7 @@ fn differ(old: &Object, new: &Object, out: &mut ObjectChanges) {
             layers: layers_of(new),
             net: new.fields.get("net").cloned().unwrap_or_default(),
             at: new.at,
+            bounds: [old.bounds, new.bounds],
             old_id: id(old),
             new_id: id(new),
             fields,
