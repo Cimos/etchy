@@ -690,10 +690,6 @@ impl Sheet<'_> {
         let layer = record.layer()?;
         let is_cut_out = record.need("layer")?.as_list().is_some_and(|l| l.len() > 2)
             || record.get("knockout")?.is_some_and(is_yes);
-        if is_cut_out {
-            self.skip(name, Some(layer), "text that is cut out of an area");
-            return Ok(());
-        }
         let font = effects.need("font")?;
         let known = [
             "size",
@@ -722,10 +718,7 @@ impl Sheet<'_> {
             node: font,
             name: "font",
         };
-        if font.get("face")?.is_some() {
-            self.skip(name, Some(layer), "a font that is not KiCad's own");
-            return Ok(());
-        }
+        let has_own_font = font.get("face")?.is_some();
         let size = font.need("size")?;
         let (height, width) = (length_at(size, 1)?, length_at(size, 2)?);
         let pen = font.get("thickness")?.map(length).transpose()?;
@@ -793,7 +786,28 @@ impl Sheet<'_> {
         let own = Place::new(place.on_board(point(at, 1)?), turn);
         // A letter has at most a few dozen lines, so this counts before they are made.
         self.spend(said.len().saturating_mul(geom::CIRCLE_SEGMENTS), node.span)?;
-        let paths = match text::lines(&text::without_names(&said), &style) {
+        let said = text::without_names(&said);
+        let mut shapes: Vec<Contour> = Vec::new();
+        if has_own_font {
+            // KiCad saves the shapes of the letters, as not every computer has the font.
+            let Some(areas) = saved_letters(&record, &said, turn)? else {
+                let why =
+                    "a font that is not KiCad's own, and its letters are not saved in the board";
+                self.skip(name, Some(layer), why);
+                return Ok(());
+            };
+            for area in areas {
+                // KiCad also saves outlines of one point, with nothing in them.
+                let count = area.need("pts")?.as_list().map_or(0, <[Node]>::len) - 1;
+                if count < 3 {
+                    continue;
+                }
+                let points = area.points(0.0, self.points_left)?;
+                shapes.extend(self.area(&points, node.span)?);
+            }
+            return self.text_shapes(layer, shapes, is_cut_out, &style, turn, node.span);
+        }
+        let paths = match text::lines(&said, &style) {
             Ok(paths) => paths,
             Err(char) => {
                 let why = format!(
@@ -810,9 +824,48 @@ impl Sheet<'_> {
                 .map(|(x, y)| own.on_board((x * side, *y)))
                 .collect();
             self.spend(path.len().saturating_mul(geom::CIRCLE_SEGMENTS), node.span)?;
-            self.add(layer, line(&path, style.pen).collect(), node.span)?;
+            shapes.extend(line(&path, style.pen));
         }
-        Ok(())
+        self.text_shapes(layer, shapes, is_cut_out, &style, turn, node.span)
+    }
+
+    /// Adds the letters, or an area around them without them.
+    fn text_shapes(
+        &mut self,
+        layer: &str,
+        shapes: Vec<Contour>,
+        is_cut_out: bool,
+        style: &Style,
+        turn: f64,
+        span: Span,
+    ) -> Result<(), Error> {
+        if !is_cut_out || shapes.is_empty() {
+            return self.add(layer, shapes, span);
+        }
+        // The area goes by the text before it is turned.
+        let origin = (0.0, 0.0);
+        let (upright, back) = (Place::new(origin, -turn), Place::new(origin, turn));
+        let points = shapes.iter().flatten();
+        let points = points.map(|p| upright.on_board((p.x as f64, p.y as f64)));
+        let far = f64::INFINITY;
+        let (mut low, mut high) = ((far, far), (-far, -far));
+        for (x, y) in points {
+            low = (low.0.min(x), low.1.min(y));
+            high = (high.0.max(x), high.1.max(y));
+        }
+        // Measured in what these versions plot.
+        let part = if self.producer < 9 { 7.0 } else { 9.0 };
+        let by = (style.pen / 2.0).max(style.height / part);
+        let corners = [
+            (low.0 - by, low.1 - by),
+            (high.0 + by, low.1 - by),
+            (high.0 + by, high.1 + by),
+            (low.0 - by, high.1 + by),
+        ];
+        let corners = corners.map(|p| back.on_board(p));
+        let mut area = vec![corners.map(|p| Pt::new(p.0 as i64, p.1 as i64)).to_vec()];
+        area.extend(etchy_core::merge(&shapes).shapes.into_iter().flatten());
+        self.add(layer, etchy_core::fill(&area), span)
     }
 
     /// The fill that was saved. etchy never fills a zone itself, and never takes its border for
@@ -1413,6 +1466,27 @@ fn crossings(area: &[Pt], most: usize, looks: &mut usize) -> Option<usize> {
         }
     }
     Some(found)
+}
+
+/// The outlines of the letters that KiCad has saved with a text in another font. `None` if there are
+/// none, or they are those of another text or turn, which KiCad does not use either.
+fn saved_letters<'a>(
+    text: &Record<'a>,
+    said: &str,
+    turn: f64,
+) -> Result<Option<Vec<Record<'a>>>, Error> {
+    let Some(saved) = text.get("render_cache")? else {
+        return Ok(None);
+    };
+    let items = saved.as_list().unwrap_or_default();
+    let own_turn = parse_f64(value(saved, 2)?)?;
+    let is_turned = ((own_turn - turn + 180.0).rem_euclid(360.0) - 180.0).abs() > 1e-3;
+    if value(saved, 1)?.text() != Some(said) || is_turned {
+        return Ok(None);
+    }
+    let areas = items.iter().skip(3);
+    let areas = areas.map(|n| Record::new(n, "polygon", &["pts"], 0));
+    areas.collect::<Result<_, _>>().map(Some)
 }
 
 /// How far two lines of an outline may be apart and still meet, in nm. KiCad takes 0.01 mm.

@@ -14,14 +14,14 @@ reader itself still needs no other program.
 rectangles, polygons, curves, tracks, pads, vias, saved zones and holes are drawn, and match KiCad 7 and 9 on
 the test boards to 3 um, or to 8 um where KiCad writes a round pad as a polygon. The copper, holes, mask and
 paste of both Mad_RP2040 boards match their released files. Text is drawn with KiCad's own font, and all
-characters match. Still to do: text boxes, dimensions, other fonts, zones in footprints, pads and vias with
+characters match. Still to do: text boxes, dimensions, zones in footprints, pads and vias with
 copper only on the layers that use it. The board's outline is checked for gaps, and comparing both Mad_RP2040
 board files gives the changes of their Gerbers. The list of changed footprints, pads, tracks, vias and zones
 is there too. Its rows are only paired by reference, by ID, or by the same shape in the same place; the search
 for near ones in NCAD-OBJ-3 and 4 is left out, as it guesses. The command line, the
 viewer and the web viewer use it if there is no suitable KiCad. All 25 demo boards of KiCad 7 and 10 that are in the format of KiCad 7 or 9 and below 6 MB
 were compared with the Gerbers of those versions, with `examples/against_gerbers.rs`: every file is the same,
-apart from dimensions, fonts of their own and text that is cut out, which etchy says it did not draw. Boards
+apart from dimensions, which etchy says it did not draw. Boards
 of KiCad 7, 9 and 10 are read. For KiCad 6 and 8 a real board and its export are still needed.
 
 ## Release proposal

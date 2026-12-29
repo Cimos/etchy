@@ -427,6 +427,54 @@ oracle_commands = ["kicad-cli pcb export gerbers --precision 6 and pcb export dr
 expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0 }
 differences = []
 
+[[fixtures]]
+id = "kicad7-cut-out"
+status = "present"
+path = "fixtures/kicad7/cut_out.kicad_pcb"
+sha256 = "a1af0f4f07c9043c533326fbceb2d353feb9b6f60286a001ee45a1be1fdf7f84"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Text that is cut out of an area, on the board and in footprints on both sides."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.SilkS,B.SilkS --precision 6 --output oracles/kicad7_cut_out/gerbers/ fixtures/kicad7/cut_out.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 2, pads = 0, vias = 0, zones = 0, texts = 12 }
+differences = []
+
+[[fixtures]]
+id = "kicad9-cut-out"
+status = "present"
+path = "fixtures/kicad9/cut_out.kicad_pcb"
+sha256 = "acca45d89225d1a075a04c62990ece7a74c49b0d6935eaedcbe684eaf4cfd5fb"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 9.0.7."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "Text that is cut out of an area, on the board and in footprints on both sides."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.SilkS,B.SilkS --precision 6 --output oracles/kicad9_cut_out/gerbers/ fixtures/kicad9/cut_out.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 2, pads = 0, vias = 0, zones = 0, texts = 12 }
+differences = []
+
+[[fixtures]]
+id = "kicad9-letters"
+status = "present"
+path = "fixtures/kicad9/letters.kicad_pcb"
+sha256 = "ed5ccbaa5f376999fa29a88312c834a72954879137240dace86eb6b39d0c8772"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Made up for etchy and saved by KiCad 9.0.7, which adds the outlines of the letters of DejaVu Sans, a free font."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "Text in a font that is not that of KiCad, also cut out of an area."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.SilkS --precision 6 --output oracles/kicad9_letters/gerbers/ fixtures/kicad9/letters.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 0, vias = 0, zones = 0, texts = 10 }
+differences = []
+
 [[slots]]
 id = "kicad6"
 status = "pending"

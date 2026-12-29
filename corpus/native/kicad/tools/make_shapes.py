@@ -220,6 +220,25 @@ def font_board() -> str:
     return "\n".join(parts) + "\n)\n"
 
 
+def cut_out_board() -> str:
+    """Text that is cut out of an area, on the board and in footprints on both sides."""
+    parts = [HEAD]
+    texts = [("Ag8", 0, "2 2", 0.2, ""), ("Ag8", 30, "2 2", 0.2, ""), ("Ag8", 0, "1 2", 0.2, ""), ("Ag8", 0, "2 1", 0.24, ""),
+             ("Ag8", 0, "1 1", 0.25, "left bottom"), ("Ag8", -77, "2 2", 0.5, "right mirror"), ("two\\nlines", 45, "1.5 1.5", 0.2, ""),
+             ("a~{BAR}_{x}", 0, "1.5 1.5", 0.2, ""), ("...", 0, "2 2", 0.1, ""), ("Ag8", 180, "2 2", 0.2, "top")]
+    for n, (text, turn, size, pen, across) in enumerate(texts):
+        across = f" (justify {across})" if across else ""
+        effects = f"(effects (font (size {size}) (thickness {pen})){across})"
+        at = f"(at {20 + n % 4 * 20} {20 + n // 4 * 15} {turn})"
+        parts.append(f'  (gr_text "{text}" {at} (layer "F.SilkS" knockout) {uid()} {effects})')
+    for name, side, at in [("front", "F", "20 70 33"), ("back", "B", "60 70 200")]:
+        mirror = " (justify mirror)" if side == "B" else ""
+        text = (f'(fp_text user "Ag8" (at 3 2 80) (layer "{side}.SilkS" knockout) {uid()} '
+                f'(effects (font (size 2 2) (thickness 0.3)){mirror}))')
+        parts.append(f'  (footprint "etchy:{name}" (layer "{side}.Cu") {uid()} (at {at})\n    {text}\n  )')
+    return "\n".join(parts) + "\n)\n"
+
+
 def text_board() -> str:
     parts = [HEAD]
     for n, layer in enumerate(["F.SilkS", "B.SilkS"]):
@@ -296,7 +315,8 @@ if __name__ == "__main__":
     (folder / "kicad7/curves.kicad_pcb").write_text(curves(), encoding="utf-8")
     (folder / "kicad7/pads.kicad_pcb").write_text(pad_board(), encoding="utf-8")
     (folder / "kicad9").mkdir(exist_ok=True)
-    for name, board in [("openings", opening_board()), ("webs", web_board()), ("texts", text_board()), ("font", font_board())]:
+    for name, board in [("openings", opening_board()), ("webs", web_board()), ("texts", text_board()), ("font", font_board()),
+                        ("cut_out", cut_out_board())]:
         (folder / f"kicad7/{name}.kicad_pcb").write_text(board, encoding="utf-8")
         newer = kicad9(board)
         if name == "openings":

@@ -796,3 +796,46 @@ fn a_tangle_of_lines_is_refused() {
     let _ = on(&many);
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
+
+/// Text that is cut out of an area, and letters of a font that KiCad saves with the board.
+#[test]
+fn cut_out_text_and_other_fonts_are_as_kicad_plots_them() {
+    for (kicad, name) in [
+        ("kicad7", "cut_out"),
+        ("kicad9", "cut_out"),
+        ("kicad9", "letters"),
+    ] {
+        let board = format!("fixtures/{kicad}/{name}.kicad_pcb");
+        let areas = check(&board, &format!("oracles/{kicad}_{name}"), 8_000);
+        assert!(areas["F.SilkS"] > 20.0, "{board}: {areas:?}");
+        assert!(drawn(&board).not_drawn.is_empty(), "{board}");
+    }
+}
+
+#[test]
+fn letters_that_are_not_saved_are_said() {
+    let text = |cache: &str| {
+        let font = "(font (face \"Some Font\") (size 1 1) (thickness 0.1))";
+        on(&format!(
+            "(gr_text \"A\" (at 5 5 90) (layer \"F.Cu\") (effects {font}) {cache})"
+        ))
+        .unwrap()
+    };
+    let letter = "(polygon (pts (xy 1 1) (xy 3 1) (xy 3 3))) (polygon (pts (xy 1 1)))";
+    let saved = text(&format!("(render_cache \"A\" 90 {letter})"));
+    assert!(saved.not_drawn.is_empty());
+    assert_eq!(saved.layers[0].geometry.area_mm2(), 2.0);
+    // They are for another text or turn, or there are none.
+    for cache in [
+        format!("(render_cache \"B\" 90 {letter})"),
+        format!("(render_cache \"A\" 0 {letter})"),
+        String::new(),
+    ] {
+        let drawn = text(&cache);
+        assert!(
+            drawn.not_drawn[0].reason.contains("not saved in the board"),
+            "{cache}"
+        );
+        assert!(drawn.layers[0].geometry.is_empty());
+    }
+}
