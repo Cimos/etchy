@@ -9,6 +9,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Fixed
+- A small file with thousands of lines across each other could take all the memory. Such a file is refused now, for Gerber,
+  drill and KiCad files. Boards that people draw are far from the limit.
+
 ## [0.9.2] - 2026-12-30
 
 ### Added

@@ -137,7 +137,7 @@ impl Joint {
 
 /// The layers of each joint, without those that nothing uses. `None` if that takes more than
 /// `looks`.
-pub(crate) fn used(joints: &[Joint], looks: &mut usize) -> Option<Vec<u64>> {
+pub(crate) fn used(joints: &[Joint], looks: &mut u64) -> Option<Vec<u64>> {
     let mut out: Vec<u64> = joints.iter().map(|j| j.always & j.on).collect();
     let boxes: Vec<[f64; 4]> = joints.iter().map(Joint::around).collect();
     let mut asked: Vec<usize> = (0..joints.len())
@@ -159,7 +159,7 @@ pub(crate) fn used(joints: &[Joint], looks: &mut usize) -> Option<Vec<u64>> {
             if *n == m || is_far {
                 continue;
             }
-            *looks = looks.checked_sub(joints[*n].sides().saturating_mul(other.sides()))?;
+            *looks = looks.checked_sub(joints[*n].sides() as u64 * other.sides() as u64)?;
             if joints[*n].meets(other) {
                 out[*n] |= joints[*n].on & other.on;
             }

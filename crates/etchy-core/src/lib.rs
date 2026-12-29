@@ -29,6 +29,7 @@ pub mod pagealign;
 pub mod panel;
 pub mod placement;
 pub mod report;
+mod tangle;
 pub mod view;
 pub mod waiver;
 
@@ -93,6 +94,18 @@ pub fn version() -> &'static str {
 /// convenience the CLI/GUI call per file.
 pub fn polygonize_gerber(bytes: &[u8]) -> Result<PolygonSet> {
     resolve_layer(bytes)
+}
+
+/// An error if merging these would take minutes and all the memory, as each place where two lines
+/// cross becomes a corner.
+pub fn check_tangle(contours: &[Contour]) -> Result<()> {
+    tangle::check(&[contours])
+}
+
+/// How often the sides of these contours cross each other, about. Takes what it needs from
+/// `looks`, and gives `None` if that is not enough or there are more than `most`.
+pub fn crossings(contours: &[Contour], most: usize, looks: &mut u64) -> Option<usize> {
+    tangle::crossings(&[contours], most, looks)
 }
 
 /// Everything that is inside at least one of these contours. Outer ones go counter-clockwise.
