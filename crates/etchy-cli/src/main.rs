@@ -1168,7 +1168,8 @@ fn load_board_git(
     }
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let bytes = git_bytes(&["show", &format!("{gitref}:{path}")])
+        // The list has them from the current folder.
+        let bytes = board::git_file(&format!("{gitref}:./{path}"))
             .with_context(|| format!("reading {gitref}:{path}"))?;
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
         files.push((name, bytes));

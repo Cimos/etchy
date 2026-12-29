@@ -698,3 +698,67 @@ purpose = "Vias and pads that are only on the copper layers that use them, with 
 oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad10_unused_layers/gerbers/ fixtures/kicad10/unused_layers.kicad_pcb"]
 expected_inventory = { segments = 23, arcs = 1, footprints = 2, pads = 10, vias = 56, zones = 0 }
 differences = []
+
+[[fixtures]]
+id = "kicad7-pad-nets"
+status = "present"
+path = "fixtures/kicad7/pad_nets.kicad_pcb"
+sha256 = "2e92a7154ea187501abbcad0e76da3ad74d208cfd731741aa83c56f164992af1"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by hand for etchy; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Vias and pads that are only on the layers that use them, beside tracks, vias and pads of the same net, another and none."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad7_pad_nets/gerbers/ fixtures/kicad7/pad_nets.kicad_pcb"]
+expected_inventory = { segments = 15, arcs = 0, footprints = 54, pads = 54, vias = 36, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad7-pad-openings"
+status = "present"
+path = "fixtures/kicad7/pad_openings.kicad_pcb"
+sha256 = "d126c0f837393297608cb09a290fb07b970dfb17b418c24b1515de25458fe65b"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by hand for etchy; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Openings in the mask over pads that have no copper on that side, on a board with a least width for the mask."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad7_pad_openings/gerbers/ fixtures/kicad7/pad_openings.kicad_pcb"]
+expected_inventory = { segments = 2, arcs = 0, footprints = 11, pads = 11, vias = 1, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad7-text-lines"
+status = "present"
+path = "fixtures/kicad7/text_lines.kicad_pcb"
+sha256 = "b683b837572f02fec8250bb9c6e1efee40dc20144d4239042ea0856a301a0f1e"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by hand for etchy; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Text of any thickness, and with a space between lines that KiCad saves and does not use."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad7_text_lines/gerbers/ fixtures/kicad7/text_lines.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 0, vias = 0, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad7-text-in-parts"
+status = "present"
+path = "fixtures/kicad7/text_in_parts.kicad_pcb"
+sha256 = "c1d2002f0ff292774c9be9c6584306cf7f5558e1e16d50d139b9708b96a39498"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by hand for etchy; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Text in footprints without a thickness, with none and with too much, also cut out of an area."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad7_text_in_parts/gerbers/ fixtures/kicad7/text_in_parts.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 60, pads = 0, vias = 0, zones = 0 }
+differences = []

@@ -218,22 +218,7 @@ impl Source {
     fn board(&self) -> Result<Vec<u8>> {
         match self {
             Self::File(path) => Ok(std::fs::read(path)?),
-            Self::Git(gitref, path) => {
-                let spec = git_spec(gitref, path)?;
-                let bytes = super::git_bytes(&["show", "--end-of-options", &spec])?;
-                if !bytes.starts_with(LFS) {
-                    return Ok(bytes);
-                }
-                // Git LFS has the board, and gives it out as for a checkout.
-                let bytes = super::git_bytes(&["cat-file", "--filters", &spec])?;
-                if bytes.starts_with(LFS) {
-                    anyhow::bail!(
-                        "the board is in Git LFS, which is not set up here; run `git lfs install` \
-                         and `git lfs fetch --all`"
-                    );
-                }
-                Ok(bytes)
-            }
+            Self::Git(gitref, path) => git_file(&git_spec(gitref, path)?),
         }
     }
 
@@ -243,17 +228,39 @@ impl Source {
             Self::File(path) => std::fs::read(path.with_extension("kicad_dru")).ok()?,
             Self::Git(gitref, path) => {
                 let spec = git_spec(gitref, &path.with_extension("kicad_dru")).ok()?;
-                super::git_bytes(&["show", "--end-of-options", &spec]).ok()?
+                git_file(&spec).ok()?
             }
         };
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
-/// A board at a git ref, also if a zone of it has no copper yet.
-pub(crate) fn load_from_git(gitref: &str, path: &Path) -> Result<etchy_kicad::LoadedBoard> {
-    let bytes = Source::Git(gitref.into(), path.into()).board()?;
-    etchy_kicad::load(&bytes, true).map_err(|e| anyhow::anyhow!("{e}"))
+/// A file as it is at `<ref>:<path>`, also if git only has the note of Git LFS that stands for it.
+/// That is not the file, so it is never taken for one.
+pub(crate) fn git_file(spec: &str) -> Result<Vec<u8>> {
+    let bytes = super::git_bytes(&["show", "--end-of-options", spec])?;
+    if !bytes.starts_with(LFS) {
+        return Ok(bytes);
+    }
+    // Git LFS gives it out as for a checkout.
+    let bytes = super::git_bytes(&["cat-file", "--filters", spec])?;
+    if bytes.starts_with(LFS) {
+        anyhow::bail!(
+            "{spec} is in Git LFS, which is not set up here; run `git lfs install` and \
+             `git lfs fetch --all`"
+        );
+    }
+    Ok(bytes)
+}
+
+/// A board at a git ref, also if a zone of it has no copper yet, and the design rules beside it.
+pub(crate) fn load_from_git(
+    gitref: &str,
+    path: &Path,
+) -> Result<(etchy_kicad::LoadedBoard, Option<String>)> {
+    let source = Source::Git(gitref.into(), path.into());
+    let board = etchy_kicad::load(&source.board()?, true).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((board, source.rules()))
 }
 
 /// A file at a ref, from the current folder.

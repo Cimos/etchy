@@ -957,3 +957,52 @@ fn a_ring_that_is_no_larger_than_its_hole_is_no_copper() {
     );
     assert!(areas["F.Cu"] > 1.0, "{areas:?}");
 }
+
+/// Found in a review: each of these was drawn in another way than KiCad does.
+#[test]
+fn pads_and_texts_of_the_second_review_are_as_kicad_plots_them() {
+    for (name, layers, width) in [
+        ("pad_nets", 4, 2_000),
+        ("pad_openings", 4, 45_000),
+        ("text_lines", 1, 2_000),
+        ("text_in_parts", 1, POLYGONS),
+    ] {
+        let board = format!("fixtures/kicad7/{name}.kicad_pcb");
+        let areas = check(&board, &format!("oracles/kicad7_{name}"), width);
+        assert_eq!(areas.len(), layers, "{name}: {areas:?}");
+        assert!(areas.values().all(|area| *area > 1.0), "{name}: {areas:?}");
+        assert!(drawn(&board).not_drawn.is_empty(), "{name}");
+    }
+}
+
+/// KiCad 9 leaves out a slant of nothing.
+#[test]
+fn a_trapezoid_without_a_slant_is_a_rectangle() {
+    let pad = |more: &str| {
+        let pad = format!("(pad \"1\" smd trapezoid (at 5 5) (size 2 1) {more} (layers \"F.Cu\"))");
+        let body = format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") {pad})");
+        on(&body).unwrap().layers[0].geometry.area_mm2()
+    };
+    assert_eq!(pad(""), 2.0);
+    assert_eq!(pad("(rect_delta 0 0)"), 2.0);
+}
+
+/// Two pads whose sides cross, while no corner of one is in the other.
+#[test]
+fn pads_that_cross_touch_each_other() {
+    let pad = |size: &str, more: &str| {
+        let hole = "(drill 0.2) (layers \"*.Cu\")";
+        format!("(pad \"1\" thru_hole rect (at 5 5) (size {size}) {hole} {more})")
+    };
+    let keep = "(remove_unused_layers) (keep_end_layers)";
+    let body = format!(
+        "(footprint \"a\" (at 0 0) (layer \"F.Cu\") {} {})",
+        pad("4 1", keep),
+        pad("1 4", "").replace("(at 5 5)", "(at 5.5 5)")
+    );
+    let text = String::from_utf8(board(&body)).unwrap();
+    let text = text.replace("(31 \"B.Cu\"", "(1 \"In1.Cu\" signal) (31 \"B.Cu\"");
+    let drawn = draw(&parse(text.as_bytes()).unwrap()).unwrap();
+    // Both of them, and not only the upright one.
+    assert!((drawn.layers[1].geometry.area_mm2() - 7.0).abs() < 1e-6);
+}

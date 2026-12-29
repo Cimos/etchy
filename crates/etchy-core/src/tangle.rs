@@ -397,4 +397,42 @@ mod tests {
         let nested: Vec<Contour> = (0..6_000).map(nested).collect();
         assert!(check(&[&nested]).is_err());
     }
+
+    /// Lines beside each other are fine, and so are others beside each other, but not both.
+    #[test]
+    fn two_sides_that_cross_each_other_are_refused() {
+        let bars = |is_level: bool| -> crate::geo::PolygonSet {
+            let bar = |n: i64| {
+                let (at, far) = (n * 30_000, 89_980_000);
+                let points = [(0, at), (far, at), (far, at + 10_000), (0, at + 10_000)];
+                let turn = |(x, y)| {
+                    if is_level {
+                        Pt::new(x, y)
+                    } else {
+                        Pt::new(y, x)
+                    }
+                };
+                let mut bar: Contour = points.into_iter().map(turn).collect();
+                if !is_level {
+                    bar.reverse();
+                }
+                vec![bar]
+            };
+            crate::geo::PolygonSet::new((0..3_000).map(bar).collect())
+        };
+        let board = |geometry| crate::Board {
+            layers: vec![crate::Layer {
+                kind: crate::LayerKind::TopCopper,
+                label: "top".into(),
+                geometry: std::sync::Arc::new(geometry),
+                negative: false,
+                x2_objects: None,
+                drill_tools: None,
+            }],
+        };
+        let (a, b) = (board(bars(true)), board(bars(false)));
+        assert!(crate::compare(&a, &a).is_ok());
+        let error = crate::compare(&a, &b).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("crossings"), "{error}");
+    }
 }

@@ -118,6 +118,8 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
         crossings_left: MOST_CROSSINGS,
         looks_left: MOST_LOOKS,
         joints: has_unused_layers(&board.root).then(Vec::new),
+        later: Vec::new(),
+        closes_gaps: (tables.setup.solder_mask_min_width_nm).is_some_and(|w| w > 0),
     };
     for node in board.root.as_list().unwrap_or_default().iter().skip(1) {
         let Some(name) = list_name(node) else {
@@ -469,6 +471,11 @@ struct Sheet<'a> {
     /// What tracks, vias and pads touch, with the copper of each. Only kept if a via or pad is only
     /// on the layers that use it.
     joints: Option<Vec<(Joint, Vec<Contour>, Span)>>,
+    /// Openings that are only there if their pad has copper on that side: which of the joints it
+    /// is, the bit of that copper layer, the layer of the opening, and its shape.
+    later: Vec<(usize, u64, &'static str, Vec<Contour>)>,
+    /// Whether KiCad closes narrow gaps in the mask. It plots openings in another way then.
+    closes_gaps: bool,
 }
 
 impl Sheet<'_> {
@@ -516,6 +523,8 @@ impl Sheet<'_> {
                     round: width / 2.0,
                 }],
                 hole: None,
+                is_pad: false,
+                net: record.net()?,
             };
             joints.push((joint, Vec::new(), node.span));
         }
@@ -548,6 +557,8 @@ impl Sheet<'_> {
                 always,
                 copper,
                 hole,
+                is_pad: record.name == "pad",
+                net: record.net()?,
             };
             joints.push((own, contours.clone(), span));
         }
@@ -565,6 +576,11 @@ impl Sheet<'_> {
         let (own, rest): (Vec<Joint>, Vec<_>) =
             joints.iter().map(|(j, c, s)| (j.clone(), (c, *s))).unzip();
         let used = joints::used(&own, &mut self.looks_left).ok_or_else(|| too_much(*span))?;
+        for (at, bit, layer, contours) in std::mem::take(&mut self.later) {
+            if used[at] & bit != 0 {
+                self.add(layer, contours, *span)?;
+            }
+        }
         for ((joint, used), (contours, span)) in own.iter().zip(used).zip(rest) {
             let more = used & !joint.always;
             for depth in (0..self.stack.len()).filter(|n| more >> n & 1 == 1) {
@@ -784,6 +800,7 @@ impl Sheet<'_> {
             "face",
             "bold",
             "italic",
+            // Saved for all, and only used for other fonts.
             "line_spacing",
             "color",
         ];
@@ -814,24 +831,27 @@ impl Sheet<'_> {
         }
         let is_bold = old.contains(&"bold") || font.get("bold")?.is_some_and(is_yes);
         // One that is not given, or is none, goes by the width of the letters. In a footprint it is
-        // always 0.15 mm up to KiCad 9.
+        // 0.15 mm up to KiCad 9 if it is not given.
+        let is_small = pen.is_none() && self.producer < 10 && !name.starts_with("gr_");
+        let written = pen.unwrap_or(if is_small { 150_000.0 } else { 0.0 });
         let pen = pen.filter(|pen| *pen > 0.0);
         let pen = pen.unwrap_or(match is_bold {
-            _ if self.producer < 10 && !name.starts_with("gr_") => 150_000.0,
+            _ if is_small => 150_000.0,
             true => width / 5.0,
             false => width / 8.0,
         });
-        let line_spacing = font.get("line_spacing")?.map(|n| parse_f64(value(n, 1)?));
+        // KiCad draws no line wider than a quarter of the letters.
+        let pen = pen.min(height.min(width) / 4.0);
         let mut style = Style {
             height,
             width,
-            // KiCad draws no line wider than a quarter of the letters.
-            pen: pen.min(height.min(width) / 4.0),
+            pen,
+            // Text that is cut out is placed by what the file says, and other text by what is drawn.
+            placed_by: if is_cut_out { written } else { pen },
             is_italic: old.contains(&"italic") || font.get("italic")?.is_some_and(is_yes),
             across: 0,
             down: 0,
             producer: self.producer,
-            line_spacing: line_spacing.transpose()?.unwrap_or(1.0).clamp(0.0, 100.0),
         };
         let mut is_mirrored = false;
         if let Some(justify) = effects.get("justify")? {
@@ -1288,6 +1308,12 @@ impl Sheet<'_> {
         };
         openings.sort_unstable();
         openings.dedup();
+        let depends = self.closes_gaps
+            && is_plated
+            && copper.contains(&true)
+            && self.producer > 6
+            && record.leaves_out_layers()?;
+        let mut later = Vec::new();
         for layer in openings.into_iter().filter(|l| !l.is_empty()) {
             if !self.on.contains_key(layer) {
                 continue;
@@ -1296,8 +1322,18 @@ impl Sheet<'_> {
                 true => margins.mask(size),
                 false => margins.paste(size),
             };
+            // KiCad has no opening then where a pad has no copper.
+            let outer = match layer {
+                "F.Mask" => Some(("F.Mask", 1)),
+                "B.Mask" => Some(("B.Mask", 1 << (self.stack.len() - 1))),
+                _ => None,
+            };
+            let outer = outer.filter(|_| depends);
             match self.pad_shape(&record, shape, size, offset, &place, by)? {
-                Ok(contours) => self.add(layer, contours, node.span)?,
+                Ok(contours) => match outer {
+                    Some((layer, bit)) => later.push((bit, layer, contours)),
+                    None => self.add(layer, contours, node.span)?,
+                },
                 Err(reason) => self.skip("pad", Some(layer), reason),
             }
         }
@@ -1348,6 +1384,11 @@ impl Sheet<'_> {
                 round: w.min(h) / 2.0,
             }
         });
+        // It is the next one.
+        let at = self.joints.as_ref().map_or(0, Vec::len);
+        let later = later.into_iter();
+        self.later
+            .extend(later.map(|(bit, layer, contours)| (at, bit, layer, contours)));
         self.add_copper(&record, on, contours, shapes, hole)
     }
 
@@ -1441,11 +1482,12 @@ impl Sheet<'_> {
                 corners(size, round, ratio("chamfer_ratio")?, cut)
             }
             "trapezoid" => {
-                let delta = record.need("rect_delta")?;
-                let (dx, dy) = point(delta, 1)?;
+                // KiCad 9 leaves it out if there is no slant.
+                let delta = record.get("rect_delta")?;
+                let (dx, dy) = delta.map(|n| point(n, 1)).transpose()?.unwrap_or_default();
                 let (w, h, dx, dy) = (size.0 / 2.0, size.1 / 2.0, dx / 2.0, -dy / 2.0);
                 if dx.abs() > h || dy.abs() > w {
-                    return Err(invalid("rect_delta", delta.span));
+                    return Err(invalid("rect_delta", span));
                 }
                 vec![
                     (-w - dy, -h - dx),
@@ -1789,6 +1831,12 @@ impl<'a> Record<'a> {
             let depth = depth.ok_or_else(|| invalid("zone_layer_connections", zones.span))?;
             Ok(on | 1 << depth)
         })
+    }
+
+    /// The number or name of the net as it is written, and empty for none.
+    fn net(&self) -> Result<String, Error> {
+        let word = self.get("net")?.and_then(|n| n.as_list()?.get(1)?.text());
+        Ok(word.filter(|w| *w != "0").unwrap_or_default().to_owned())
     }
 
     fn get(&self, field: &str) -> Result<Option<&'a Node>, Error> {

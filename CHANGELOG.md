@@ -12,13 +12,29 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ### Added
 - The web viewer is online: https://cimos.github.io/etchy/online.html. It compares two boards in the browser, and the files stay
   on the computer.
+
+### Fixed
+- Web viewer: Open also offers KiCad boards, drill files and inner layers.
+
+## [0.9.3] - 2026-12-30
+
+### Added
 - `etchy log v1.0..HEAD hardware/board.kicad_pcb` lists what each commit changed on a KiCad board: its layers, footprints, pads,
   tracks, vias and zones.
 
 ### Fixed
-- Web viewer: Open also offers KiCad boards, drill files and inner layers.
 - A small file with thousands of lines across each other could take all the memory. Such a file is refused now, for Gerber,
   drill and KiCad files. Boards that people draw are far from the limit.
+- **The GitHub Action with `path` could compare the wrong commits.** It showed no change with `pull_request_target` and the
+  usual checkout, only looked at the last commit of a new branch, and could include changes that were already on the main
+  branch. It now compares with the right commit, or fails and says what to do. A branch or tag as `old` works with the usual
+  checkout, and a board that is new or gone is reported as a change.
+- Gerber and drill files in Git LFS were left out without a word when comparing git commits. They are compared now, and it is
+  an error if Git LFS is not set up. Comparing git commits from a folder inside the repository works too.
+- Without KiCad, these are drawn as KiCad does: pads that only have copper on the layers that use them, if they overlap
+  another pad or touch something of another net; openings in the mask over such pads, if the board has a least width for the
+  mask; text of unusual thickness; and text with a space between lines.
+- A KiCad 9 board with a trapezoid pad that has no slant was refused.
 
 ## [0.9.2] - 2026-12-30
 
@@ -647,7 +663,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/Cimos/etchy/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/Cimos/etchy/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Cimos/etchy/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Cimos/etchy/compare/v0.8.0...v0.9.0
