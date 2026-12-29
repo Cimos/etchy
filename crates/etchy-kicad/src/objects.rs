@@ -448,13 +448,22 @@ fn via(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         ("locked", yes_or_no(is_locked(node))),
     ]);
     for (name, field_name) in [
-        ("tenting", "tenting"),
+        ("covered by the mask", "tenting"),
+        ("covered", "covering"),
+        ("plugged", "plugging"),
+        ("capped", "capping"),
+        ("filled", "filling"),
         ("unused layers removed", "remove_unused_layers"),
         ("end layers kept", "keep_end_layers"),
         ("layers with another shape", "padstack"),
     ] {
         if let Some(own) = field(node, field_name) {
-            fields.insert(name, written(own));
+            let own = written(own);
+            // KiCad 10 writes these out for every via, and none is the same as nothing.
+            let is_nothing = |w: &str| matches!(w, "no" | "none" | "(front" | "(back");
+            if !own.replace(')', "").split(' ').all(is_nothing) {
+                fields.insert(name, own);
+            }
         }
     }
     Ok(Object {

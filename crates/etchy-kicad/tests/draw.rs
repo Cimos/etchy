@@ -178,6 +178,29 @@ fn every_pad_and_via_is_as_kicad_plots_it() {
     );
 }
 
+/// The same board as KiCad 10 saves and plots it.
+#[test]
+fn a_board_of_kicad_10_is_as_it_plots_it() {
+    let board = "fixtures/kicad10/pads.kicad_pcb";
+    // Its polygons are a little further inside the round shape than those of KiCad 7.
+    let areas = check(board, "oracles/kicad10_pads", 11_000);
+    assert!(
+        areas.len() == 4 && areas.values().all(|a| *a > 10.0),
+        "{areas:?}"
+    );
+    let file = "oracles/kicad10_pads/drill/pads-";
+    check_holes(
+        board,
+        &[
+            (true, "F.Cu", "B.Cu", &format!("{file}PTH.drl")),
+            (false, "F.Cu", "B.Cu", &format!("{file}NPTH.drl")),
+            (true, "F.Cu", "In1.Cu", &format!("{file}front-in1.drl")),
+            (true, "In2.Cu", "B.Cu", &format!("{file}back-in2.drl")),
+        ],
+    );
+    assert!(drawn(board).not_drawn.is_empty());
+}
+
 /// Both revisions of a real board with all their zones, against the Gerbers of their releases.
 #[test]
 fn the_copper_and_holes_of_a_real_board_are_as_released() {
@@ -239,7 +262,7 @@ fn the_copper_and_holes_of_a_real_board_are_as_released() {
 /// and gaps that are too narrow to stay.
 #[test]
 fn openings_in_mask_and_paste_are_as_kicad_plots_them() {
-    for kicad in ["kicad7", "kicad9"] {
+    for kicad in ["kicad7", "kicad9", "kicad10"] {
         // KiCad moves the sides of its polygons, and a round corner is off by a little twice then.
         // Where two round pads almost touch, it fills up to 0.05 mm less of the wedge.
         for (name, width) in [("openings", 14_000), ("webs", 45_000)] {
@@ -265,7 +288,7 @@ fn every_character_is_as_kicad_plots_it() {
 /// Every way that a text can be held, sized, turned and written, on both sides.
 #[test]
 fn text_is_as_kicad_plots_it() {
-    for kicad in ["kicad7", "kicad9"] {
+    for kicad in ["kicad7", "kicad9", "kicad10"] {
         let board = format!("fixtures/{kicad}/texts.kicad_pcb");
         let areas = check(&board, &format!("oracles/{kicad}_texts"), 2_000);
         for layer in ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS"] {

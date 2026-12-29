@@ -99,7 +99,7 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
     let mut sheet = Sheet {
         producer,
         board: Margins::of(setup, &BOARD_MARGINS, producer)?,
-        covers_vias: covers(setup)?.unwrap_or((true, true)),
+        covers_vias: covers(setup).map(|(a, b)| (a.unwrap_or(true), b.unwrap_or(true)))?,
         on: tables
             .layers
             .iter()
@@ -353,21 +353,39 @@ impl Margins {
     }
 }
 
-/// Whether vias are covered in front and on the back, if this says so.
-fn covers(items: &[Node]) -> Result<Option<(bool, bool)>, Error> {
+/// Whether vias are covered in front and on the back. `None` is what the board says.
+fn covers(items: &[Node]) -> Result<(Option<bool>, Option<bool>), Error> {
     let Some(node) = crate::optional_node(items, "tenting")? else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    let mut out = (false, false);
+    let wrong = |n: &Node| invalid("tenting", n.span);
+    let mut out = (None, None);
     for word in node.as_list().unwrap_or_default().iter().skip(1) {
-        match word.as_atom() {
-            Some("front") => out.0 = true,
-            Some("back") => out.1 = true,
-            Some("none") => {}
-            _ => return Err(invalid("tenting", word.span)),
+        // KiCad 10 has an answer for each side, and `none` is no answer.
+        if let Some(side) = list_name(word) {
+            let answer = match value(word, 1)?.text() {
+                Some("yes") => Some(true),
+                Some("no") => Some(false),
+                Some("none") => None,
+                _ => return Err(wrong(word)),
+            };
+            match side {
+                "front" => out.0 = answer,
+                "back" => out.1 = answer,
+                _ => return Err(wrong(word)),
+            }
+            continue;
         }
+        // KiCad 9 names the sides that are covered, and the others are not.
+        let (front, back) = (out.0.unwrap_or(false), out.1.unwrap_or(false));
+        out = match word.as_atom() {
+            Some("front") => (Some(true), Some(back)),
+            Some("back") => (Some(front), Some(true)),
+            Some("none") => (Some(false), Some(false)),
+            _ => return Err(wrong(word)),
+        };
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 type P = (f64, f64);
@@ -698,17 +716,19 @@ impl Sheet<'_> {
         }
         let size = font.need("size")?;
         let (height, width) = (length_at(size, 1)?, length_at(size, 2)?);
-        let Some(pen) = font.get("thickness")?.map(length).transpose()? else {
-            self.skip(
-                name,
-                Some(layer),
-                "text that does not say how wide its lines are",
-            );
-            return Ok(());
-        };
-        if height == 0.0 || width == 0.0 || pen == 0.0 {
+        let pen = font.get("thickness")?.map(length).transpose()?;
+        if height == 0.0 || width == 0.0 {
             return Err(invalid("font", font.node.span));
         }
+        let is_bold = old.contains(&"bold") || font.get("bold")?.is_some_and(is_yes);
+        // One that is not given, or is none, goes by the width of the letters. In a footprint it is
+        // always 0.15 mm up to KiCad 9.
+        let pen = pen.filter(|pen| *pen > 0.0);
+        let pen = pen.unwrap_or(match is_bold {
+            _ if self.producer < 10 && !name.starts_with("gr_") => 150_000.0,
+            true => width / 5.0,
+            false => width / 8.0,
+        });
         let line_spacing = font.get("line_spacing")?.map(|n| parse_f64(value(n, 1)?));
         let mut style = Style {
             height,
@@ -841,13 +861,14 @@ impl Sheet<'_> {
                 _ => return Err(invalid("layers of a zone", names.span)),
             }
         }
-        // Fills of KiCad 5 have a line around them that is not in the polygon.
+        // Fills of KiCad 5 have a line around them that is not in the polygon. KiCad 7 and 9 say
+        // that theirs do not, and KiCad 10 can't have them any more.
         let border = record.get("filled_areas_thickness")?;
         let border = border
             .map(|n| value(n, 1))
             .transpose()?
             .and_then(Node::text);
-        if !parts.is_empty() && border != Some("no") {
+        if !parts.is_empty() && self.producer < 10 && border != Some("no") {
             self.skip(
                 "zone",
                 None,
@@ -891,6 +912,10 @@ impl Sheet<'_> {
             "teardrops",
             "tenting",
             "padstack",
+            "covering",
+            "plugging",
+            "capping",
+            "filling",
         ];
         let words = node.as_list().unwrap_or_default().iter().skip(1);
         let words = words.take_while(|n| matches!(n.as_atom(), Some("blind" | "micro")));
@@ -910,7 +935,11 @@ impl Sheet<'_> {
         }
         let hole = dot(at, drill);
         self.hole((from, to, true), hole, (drill, drill), node.span)?;
-        let own = covers(node.as_list().unwrap_or_default())?.unwrap_or(self.covers_vias);
+        let own = covers(node.as_list().unwrap_or_default())?;
+        let own = (
+            own.0.unwrap_or(self.covers_vias.0),
+            own.1.unwrap_or(self.covers_vias.1),
+        );
         let open = size + 2.0 * self.board.mask.unwrap_or(0.0);
         for (layer, is_covered, is_there) in [
             ("F.Mask", own.0, from == 0),
@@ -1063,6 +1092,9 @@ impl Sheet<'_> {
             }
         }
         let shape = value(node, 3)?.text().unwrap_or_default();
+        if covers(node.as_list().unwrap_or_default())? != (None, None) {
+            self.skip("pad", None, "it says that the mask covers it, or does not");
+        }
         if record.get("padstack")?.is_some() {
             self.skip("pad", None, LAYERED);
             return Ok(());
@@ -1203,12 +1235,14 @@ impl Sheet<'_> {
                         cut[which.ok_or_else(|| invalid("chamfer", chamfer.span))?] = true;
                     }
                 }
-                corners(
-                    size,
-                    ratio("roundrect_rratio")?,
-                    ratio("chamfer_ratio")?,
-                    cut,
-                )
+                // Of a larger or smaller opening. KiCad 10 moves the round corners out or in like
+                // the sides if these all move by the same, and the ratio stays the same if not.
+                let mut round = ratio("roundrect_rratio")?;
+                if self.producer >= 10 && !is_cut && by.0 == by.1 {
+                    let own = round * (least - 2.0 * by.0) / least;
+                    round = (own + by.0).clamp(0.0, least / 2.0);
+                }
+                corners(size, round, ratio("chamfer_ratio")?, cut)
             }
             "trapezoid" => {
                 let delta = record.need("rect_delta")?;
@@ -1427,6 +1461,10 @@ const FOOTPRINT_DATA: &[&str] = &[
     "zone_connect",
     "thermal_width",
     "thermal_gap",
+    // New in KiCad 10: the units of a part, and points to hold it at.
+    "units",
+    "point",
+    "duplicate_pad_numbers_are_jumpers",
 ];
 
 /// One record, whose fields are all known.

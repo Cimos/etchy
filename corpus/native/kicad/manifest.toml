@@ -303,7 +303,7 @@ differences = ["KiCad fills up to 0.05 mm less into the wedge between two round 
 id = "kicad7-texts"
 status = "present"
 path = "fixtures/kicad7/texts.kicad_pcb"
-sha256 = "e35e0f8bc4289be0e372e5fc6afe62d0799039d115d24404ba358dc1f406dc37"
+sha256 = "d890a3ea301d330db304180d755b5339984c0f71b45aac8925d7f3c553860351"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"
@@ -312,14 +312,14 @@ header_version = "20221018"
 generator = "pcbnew"
 purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
 oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,B.Cu,F.SilkS,B.SilkS --precision 6 --output oracles/kicad7_texts/gerbers/ fixtures/kicad7/texts.kicad_pcb"]
-expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 165 }
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 175 }
 differences = []
 
 [[fixtures]]
 id = "kicad7-font"
 status = "present"
 path = "fixtures/kicad7/font.kicad_pcb"
-sha256 = "663fb2102506b6dea1a81ceebb532f5e17c085bdf04a8b87cf692e997cb5866e"
+sha256 = "2d12503a7a2f7ddb4579d3b7887dbf39199349f281fdcaefdd0d138e9e2d8659"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"
@@ -335,7 +335,7 @@ differences = []
 id = "kicad9-texts"
 status = "present"
 path = "fixtures/kicad9/texts.kicad_pcb"
-sha256 = "d470f917c5e509984c2181a56cf4febb2add54ca285c27bc384537ded7e77b77"
+sha256 = "b485c8a5d098ab841e5b2fa58434d0430e572f5730a3ab84c7872e46e8dfdf73"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"
@@ -344,14 +344,14 @@ header_version = "20241229"
 generator = "pcbnew"
 purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
 oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,B.Cu,F.SilkS,B.SilkS --precision 6 --output oracles/kicad9_texts/gerbers/ fixtures/kicad9/texts.kicad_pcb"]
-expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 165 }
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 175 }
 differences = []
 
 [[fixtures]]
 id = "kicad9-font"
 status = "present"
 path = "fixtures/kicad9/font.kicad_pcb"
-sha256 = "87aa0db98f1cf151a7a829830f18cf312772017e6a6f402d1bc19ffc9bf5fe02"
+sha256 = "bafa86a192da4899953be6c14882d49d0cfa5d986d287fd70212479d96f553b3"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"
@@ -363,6 +363,70 @@ oracle_commands = ["kicad-cli pcb export gerbers --layers F.SilkS --precision 6 
 expected_inventory = { segments = 0, arcs = 0, footprints = 0, pads = 0, vias = 0, zones = 0, texts = 40 }
 differences = []
 
+[[fixtures]]
+id = "kicad10-pads"
+status = "present"
+path = "fixtures/kicad10/pads.kicad_pcb"
+sha256 = "0f701f75d38bd74f34a7357bfac31d19f55917883cc984de2e080fdd924efa1e"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 10.0.5 from fixtures/kicad7/pads.kicad_pcb with kicad-cli pcb upgrade --force."
+header_version = "20260206"
+generator = "pcbnew"
+purpose = "The same board in the format of KiCad 10."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 and pcb export drill --format excellon --excellon-units mm --excellon-separate-th, of KiCad 10.0.5"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 57, vias = 3, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad10-openings"
+status = "present"
+path = "fixtures/kicad10/openings.kicad_pcb"
+sha256 = "5dc095dd7bab2c28d354920b51bb99ca71e5bf4ee54e7bbcb459772e5a39888f"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 10.0.5 from fixtures/kicad9/openings.kicad_pcb with kicad-cli pcb upgrade --force."
+header_version = "20260206"
+generator = "pcbnew"
+purpose = "The same board in the format of KiCad 10."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 and pcb export drill --format excellon --excellon-units mm --excellon-separate-th, of KiCad 10.0.5"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 63, vias = 5, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad10-webs"
+status = "present"
+path = "fixtures/kicad10/webs.kicad_pcb"
+sha256 = "ca81576f6ee726af1559339c985f125649d334fb973930da1dbe1778ca10f284"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 10.0.5 from fixtures/kicad9/webs.kicad_pcb with kicad-cli pcb upgrade --force."
+header_version = "20260206"
+generator = "pcbnew"
+purpose = "The same board in the format of KiCad 10."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 and pcb export drill --format excellon --excellon-units mm --excellon-separate-th, of KiCad 10.0.5"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 11, vias = 0, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad10-texts"
+status = "present"
+path = "fixtures/kicad10/texts.kicad_pcb"
+sha256 = "6ef3e288842b3be90521fd09923c124dfb8faedd6ce8fea4c4149b3409ecdecc"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 10.0.5 from fixtures/kicad9/texts.kicad_pcb with kicad-cli pcb upgrade --force."
+header_version = "20260206"
+generator = "pcbnew"
+purpose = "The same board in the format of KiCad 10."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 and pcb export drill --format excellon --excellon-units mm --excellon-separate-th, of KiCad 10.0.5"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0 }
+differences = []
+
 [[slots]]
 id = "kicad6"
 status = "pending"
@@ -372,9 +436,4 @@ needed = "A licence-compatible board actually saved by KiCad 6, its exact file h
 id = "kicad8"
 status = "pending"
 needed = "A licence-compatible board actually saved by KiCad 8, its exact file hash and producer evidence, plus an oracle exported by that pinned producer."
-
-[[slots]]
-id = "kicad10"
-status = "pending"
-needed = "A licence-compatible board actually saved by KiCad 10, its exact file hash and producer evidence, plus an oracle exported by that pinned producer."
 

@@ -21,7 +21,8 @@ is there too. Its rows are only paired by reference, by ID, or by the same shape
 for near ones in NCAD-OBJ-3 and 4 is left out, as it guesses. Nothing is wired into the command line or the
 viewer until then. All 25 demo boards of KiCad 7 and 10 that are in the format of KiCad 7 or 9 and below 6 MB
 were compared with the Gerbers of those versions, with `examples/against_gerbers.rs`: every file is the same,
-apart from dimensions, fonts of their own and text that is cut out, which etchy says it did not draw.
+apart from dimensions, fonts of their own and text that is cut out, which etchy says it did not draw. Boards
+of KiCad 7, 9 and 10 are read. For KiCad 6 and 8 a real board and its export are still needed.
 
 ## Release proposal
 

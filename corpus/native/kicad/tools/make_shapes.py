@@ -163,7 +163,8 @@ def texts(prefix: str, layer: str, x: float, y: float) -> list[str]:
             font: str = "", justify: str = "") -> None:
         justify = f"{justify} {mirror}".strip()
         justify = f" (justify {justify})" if justify else ""
-        effects = f"(effects (font (size {size}) (thickness {pen}){font}){justify})"
+        thickness = f" (thickness {pen})" if pen else ""
+        effects = f"(effects (font (size {size}){thickness}{font}){justify})"
         head = f"({prefix}_text {'user ' if prefix == 'fp' else ''}"
         # KiCad 7 writes the word after the angle.
         free = " unlocked" if prefix == "fp" and dy == 8 else ""
@@ -184,6 +185,8 @@ def texts(prefix: str, layer: str, x: float, y: float) -> list[str]:
     add("thick", 0, 38, pen="0.9")
     add("a{slash}b{lt}c", 8, 38)
     add("up_{side~{X}}", 18, 38, font=" italic")
+    add("own", 34, 26, pen="")
+    add("own", 34, 30, size="1 2", pen="", font=" bold")
     add("turned", 0, 27, turn=30)
     add("over", 8, 27, turn=135, justify="left")
     add("around", 14, 27, turn=-90)
