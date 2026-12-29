@@ -465,7 +465,12 @@ fn pad(
         ("delay in the part", "die_delay"),
     ] {
         if let Some(own) = field(node, field_name) {
-            fields.insert(name, written(own));
+            let own = written(own);
+            // Without a slant KiCad 9 leaves it out.
+            if field_name == "rect_delta" && own == "0 0" {
+                continue;
+            }
+            fields.insert(name, own);
         }
     }
     let number = &short(word(node, 1), node)?[..];

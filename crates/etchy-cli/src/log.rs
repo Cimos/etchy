@@ -95,6 +95,9 @@ struct CommitEntry {
     /// a change too.
     #[serde(skip_serializing_if = "Option::is_none")]
     layers_not_compared: Option<String>,
+    /// Drawings of a KiCad board with something on them that are not compared.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<String>,
 }
 
 impl CommitEntry {
@@ -138,6 +141,23 @@ struct Loaded {
     format: Option<GerberFormat>,
     warnings: Vec<String>,
     objects: Option<Vec<Object>>,
+    /// The design rules beside a KiCad board.
+    rules: Option<String>,
+    /// Drawings of a KiCad board that are not compared.
+    left_out: Vec<String>,
+}
+
+impl Loaded {
+    fn of_gerbers((board, format, warnings): super::board::Loaded) -> Self {
+        Self {
+            board,
+            format,
+            warnings,
+            objects: None,
+            rules: None,
+            left_out: Vec::new(),
+        }
+    }
 }
 
 /// Entry point for `etchy log …`; owns the 0/1/2 exit contract like `main`.
@@ -218,9 +238,21 @@ fn run(cli: &LogCli) -> Result<bool> {
 /// than `max` is an error, never a silent truncation.
 fn commits_in_range(range: &str, subdir: &str, max: u32) -> Result<Vec<String>> {
     let limit = format!("--max-count={}", u64::from(max) + 1);
-    let listing = git_stdout(&["rev-list", "--first-parent", &limit, range, "--", subdir])
+    // The design rules beside a KiCad board belong to it.
+    let rules = rules_beside(subdir);
+    let paths = [Some(subdir), rules.as_deref()];
+    let paths: Vec<&str> = paths.into_iter().flatten().collect();
+    let args = ["rev-list", "--first-parent", &limit, range, "--"];
+    let listing = git_stdout(&[&args[..], &paths].concat())
         .with_context(|| format!("listing commits in {range} touching {subdir}"))?;
     let commits: Vec<String> = listing.split_whitespace().map(str::to_string).collect();
+    if commits.is_empty() && subdir != "." {
+        // Nothing changed, or the path is wrong. That must not look the same.
+        let everywhere = ["rev-list", "--max-count=1", "HEAD", "--all", "--", subdir];
+        if git_stdout(&everywhere)?.trim().is_empty() {
+            anyhow::bail!("no commit has {subdir}; check the path");
+        }
+    }
     if commits.len() > max as usize {
         anyhow::bail!(
             "{range} has more than {max} commits touching {subdir}; narrow the range or \
@@ -258,13 +290,7 @@ fn diff_commit(
         (true, true) => PackChange::Present,
         (false, false) => PackChange::Absent,
     };
-    let (board, format, warnings) = BoardBuilder::new().finish();
-    let empty = Rc::new(Loaded {
-        board,
-        format,
-        warnings,
-        objects: None,
-    });
+    let empty = Rc::new(Loaded::of_gerbers(BoardBuilder::new().finish()));
     // A board that is new or gone is not worth a row for each of its parts.
     let objects = match (&old, &new) {
         (Some(old), Some(new)) => old.objects.as_ref().zip(new.objects.as_ref()),
@@ -274,15 +300,17 @@ fn diff_commit(
     let old = old.unwrap_or_else(|| empty.clone());
     let new = new.unwrap_or(empty);
 
-    let mut layers_not_compared = None;
-    let report = if pack == PackChange::Absent {
-        // No layers on either side: nothing to compare (`compare_detailed`
-        // would fail with NoLayers). Keep any load warnings; not a difference.
-        let warnings = [("old", &old.warnings), ("new", &new.warnings)]
+    let of_both = || -> Vec<String> {
+        [("old", &old.warnings), ("new", &new.warnings)]
             .into_iter()
             .flat_map(|(rev, ws)| ws.iter().map(move |w| format!("{rev} {w}")))
-            .collect();
-        DiffReport::new(Vec::new(), warnings)
+            .collect()
+    };
+    let mut layers_not_compared = None;
+    let mut report = if pack == PackChange::Absent {
+        // No layers on either side: nothing to compare (`compare_detailed`
+        // would fail with NoLayers). Keep any load warnings; not a difference.
+        DiffReport::new(Vec::new(), of_both())
     } else {
         let (mut a, mut b) = (old.board.clone(), new.board.clone());
         if objects.is_some() {
@@ -299,12 +327,18 @@ fn diff_commit(
             // Boards grow while they are designed. The objects still tell what changed.
             Err(e @ EngineError::BoardMismatch { .. }) if objects.is_some() => {
                 layers_not_compared = Some(e.to_string());
-                DiffReport::new(Vec::new(), Vec::new())
+                DiffReport::new(Vec::new(), of_both())
             }
             Err(e) => return Err(e).context("comparing with the first parent"),
         }
     };
+    let rules = etchy_kicad::rules_warning(old.rules.as_deref(), new.rules.as_deref());
+    report.warnings.extend(rules);
+    let mut left_out = [&old.left_out[..], &new.left_out].concat();
+    left_out.sort();
+    left_out.dedup();
     Ok(CommitEntry {
+        left_out,
         commit: sha.to_string(),
         parent,
         subject,
@@ -328,7 +362,11 @@ fn load_side(
     if listing.is_empty() {
         return Ok(None);
     }
-    let key = String::from_utf8_lossy(&listing).into_owned();
+    let mut key = String::from_utf8_lossy(&listing).into_owned();
+    if let Some(rules) = rules_beside(subdir) {
+        let own = git_bytes(&["ls-tree", "-r", "-z", rev, "--", &rules])?;
+        key.push_str(&String::from_utf8_lossy(&own));
+    }
     if let Some((k, board)) = cache.as_ref() {
         if *k == key {
             return Ok(Some(board.clone()));
@@ -336,26 +374,38 @@ fn load_side(
     }
     let board = Rc::new(match board::is_board(Path::new(subdir)) {
         true => {
-            let own = board::load_from_git(rev, Path::new(subdir))?;
+            let (own, rules) = board::load_from_git(rev, Path::new(subdir))?;
             Loaded {
                 board: own.board,
                 format: None,
                 warnings: own.warnings,
                 objects: Some(own.objects.map_err(|e| anyhow::anyhow!("{e}"))?),
+                rules,
+                left_out: own.left_out,
             }
         }
-        false => {
-            let (board, format, warnings) = load_board_git(rev, subdir)?;
-            Loaded {
-                board,
-                format,
-                warnings,
-                objects: None,
-            }
-        }
+        false => Loaded::of_gerbers(load_board_git(rev, subdir)?),
     });
     *cache = Some((key, board.clone()));
     Ok(Some(board))
+}
+
+/// The file with the design rules of a KiCad board. A folder of Gerbers has none.
+fn rules_beside(subdir: &str) -> Option<String> {
+    let path = Path::new(subdir);
+    let rules = board::is_board(path).then(|| path.with_extension("kicad_dru"))?;
+    rules.to_str().map(Into::into)
+}
+
+/// One line with the drawings that are left out in any commit.
+fn left_out(log: &LogReport) -> Option<String> {
+    let mut all: Vec<&str> = (log.commits.iter())
+        .flat_map(|e| e.left_out.iter().map(String::as_str))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    let line = format!("layers left out: {}", all.join(", "));
+    (!all.is_empty()).then(|| etchy_circuit::clean(&line))
 }
 
 fn short(sha: &str) -> &str {
@@ -436,6 +486,9 @@ fn format_summary(log: &LogReport) -> String {
         log.range,
         changed
     );
+    if let Some(line) = left_out(log) {
+        let _ = writeln!(s, "{line}");
+    }
     s.push_str(if log.any_changes {
         "result: differences found"
     } else {
@@ -540,6 +593,9 @@ fn format_markdown(log: &LogReport) -> String {
             let _ = writeln!(s, "- and {more} more");
         }
     }
+    if let Some(line) = left_out(log) {
+        let _ = writeln!(s, "\n{}", md_code_span(&line));
+    }
     let warnings: Vec<_> = log
         .commits
         .iter()
@@ -583,6 +639,7 @@ mod tests {
                 report: DiffReport::new(Vec::new(), Vec::new()),
                 objects: None,
                 layers_not_compared: None,
+                left_out: Vec::new(),
             }],
         };
         let md = format_markdown(&log);

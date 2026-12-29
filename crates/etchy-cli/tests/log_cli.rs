@@ -377,3 +377,91 @@ fn log_lists_the_changes_of_a_kicad_board() {
         "{markdown}"
     );
 }
+
+/// Without Git LFS set up there is only a note that stands for the file. That is no empty layer.
+#[test]
+fn files_in_git_lfs_are_never_left_out() {
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    git(repo, &["init", "-q"]);
+    copy_pack(&demo("old"), &repo.join("fab"));
+    for (n, tag) in ["l1", "l2"].into_iter().enumerate() {
+        let note = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{n}\nsize 9\n");
+        fs::write(repo.join("fab/Mad_RP2040.gtl"), note).unwrap();
+        commit(repo, tag, tag);
+    }
+    for args in [&["l1", "l2", "fab"][..], &["log", "l1..l2", "fab"]] {
+        let out = etchy(repo).args(args).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {said}");
+        assert!(said.contains("Git LFS"), "{args:?}: {said}");
+    }
+    // The list of files is from the current folder.
+    let sub = repo.join("fab");
+    let out = etchy(&sub).args(["l1", "l1", "."]).output().unwrap();
+    assert!(String::from_utf8(out.stderr).unwrap().contains("Git LFS"));
+}
+
+#[test]
+fn log_of_a_path_that_never_was_is_an_error() {
+    let repo = history("nopath");
+    for path in ["no/such.kicad_pcb", "Fab"] {
+        let out = etchy(&repo).args(["log", "t1..t5", path]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{path}: {out:?}");
+        assert!(String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("check the path"));
+    }
+    // It is there, but not in this range.
+    let out = etchy(&repo)
+        .args(["log", "t2..t3", "fab"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+/// What `etchy REF REF` warns about, `etchy log` does too.
+#[test]
+fn log_of_a_kicad_board_keeps_the_warnings() {
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    git(repo, &["init", "-q"]);
+    let board = |size: u32, more: &str| {
+        let text = format!(
+            "(kicad_pcb (version 20221018) (generator pcbnew) (general (thickness 1.6))\n\
+             (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user) \
+             (49 \"F.Fab\" user)) (setup) (net 0 \"\")\n\
+             (gr_rect (start 0 0) (end {size} {size}) (stroke (width 0.1) (type solid)) \
+             (fill none) (layer \"Edge.Cuts\") (tstamp e))\n{more})"
+        );
+        fs::write(repo.join("main.kicad_pcb"), text).unwrap();
+    };
+    let rule = |by: &str| {
+        let text = format!("(rule m (constraint solder_mask_expansion (opt {by}mm)))\n");
+        fs::write(repo.join("main.kicad_dru"), text).unwrap();
+    };
+    let line = |layer: &str, sort: &str| {
+        format!(
+            "(gr_line (start 1 1) (end 9 1) (stroke (width 1) (type {sort})) (layer \"{layer}\"))"
+        )
+    };
+    board(50, "");
+    rule("0.05");
+    commit(repo, "first", "w1");
+    rule("0.5");
+    commit(repo, "only the rules", "w2");
+    board(80, &(line("F.Cu", "dash") + &line("F.Fab", "solid")));
+    commit(repo, "larger, with a dashed line", "w3");
+    let args = ["log", "w1..w3", "main.kicad_pcb"];
+    let out = etchy(repo).args(args).output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("2 commit(s)"), "{text}");
+    assert!(
+        said.contains("they are different for the two boards"),
+        "{said}"
+    );
+    assert!(said.contains("a dashed or dotted line"), "{said}");
+    assert!(text.contains("layers left out: F.Fab"), "{text}");
+}

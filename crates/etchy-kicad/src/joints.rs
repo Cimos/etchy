@@ -2,7 +2,11 @@
 //!
 //! KiCad 7, 9 and 10 go by this: it is on the layers that it shares with a track, a via or a pad
 //! that it touches, and on those where its fill of a zone is saved to reach it. Where it has no
-//! copper by itself only its hole counts. Nets do not matter.
+//! copper by itself only its hole counts.
+//!
+//! Tracks and vias take over the net of a pad that they touch, whatever the file says, so nets only
+//! matter for pads: two of them connect if they have the same net, and one without a net only
+//! connects to what has none either.
 
 type P = (f64, f64);
 
@@ -23,6 +27,9 @@ pub(crate) struct Joint {
     pub always: u64,
     pub copper: Vec<Shape>,
     pub hole: Option<Shape>,
+    pub is_pad: bool,
+    /// The number or name of its net as in the file, and empty if it has none.
+    pub net: String,
 }
 
 impl Shape {
@@ -74,7 +81,8 @@ impl Shape {
 fn apart((a, b): (P, P), (c, d): (P, P)) -> f64 {
     let turn = |a: P, b: P, c: P| (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
     if turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0 {
-        return 0.0;
+        // Less than the reach of two areas, which is nothing.
+        return -1.0;
     }
     let to_line = |p: P, a: P, b: P| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -120,6 +128,11 @@ impl Joint {
 
     /// Whether the two meet on a layer that both are on.
     fn meets(&self, other: &Self) -> bool {
+        let is_open = |a: &Self, b: &Self| a.is_pad && a.net.is_empty() && !b.net.is_empty();
+        let other_net = self.is_pad && other.is_pad && self.net != other.net;
+        if other_net || is_open(self, other) || is_open(other, self) {
+            return false;
+        }
         let both = self.on & other.on;
         [(true, true), (true, false), (false, true), (false, false)]
             .into_iter()
@@ -185,6 +198,8 @@ mod tests {
             always: 0,
             copper: Vec::new(),
             hole: Some(hole),
+            is_pad: true,
+            net: String::new(),
         };
         let far = |n: u32| (100.0 * f64::from(n).cos(), 100.0 * f64::from(n).sin());
         let large = Joint {
@@ -196,6 +211,8 @@ mod tests {
                 round: 1.0,
             }],
             hole: None,
+            is_pad: false,
+            net: String::new(),
         };
         let mut joints = vec![bare; 100];
         joints.push(large);

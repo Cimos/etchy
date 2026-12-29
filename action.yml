@@ -16,8 +16,9 @@ inputs:
   path:
     description: >-
       A KiCad board (.kicad_pcb) or a folder of Gerber/Excellon files in your
-      repository. etchy compares the pull request with the branch it goes into,
-      or a push with what was there before. No KiCad is needed.
+      repository. etchy compares a pull request with the branch it goes into, a
+      push with what was there before, and a new branch with where it started.
+      No KiCad is needed.
     required: false
     default: ""
   old:
@@ -107,31 +108,26 @@ runs:
         NEW_DIR: ${{ inputs.new }}
         IN_REPO: ${{ inputs.path }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
         BEFORE: ${{ github.event.before }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         name="$OLD_DIR|$NEW_DIR"
         if [ -n "$IN_REPO" ]; then
           # The comment stays the same one when the commits change.
           name="path|$IN_REPO|$name"
-          NEW_DIR="${NEW_DIR:-HEAD}"
-          # A new branch has no commit before it, which GitHub writes as zeros.
-          if [ -z "${BEFORE//0/}" ]; then BEFORE=""; fi
-          OLD_DIR="${OLD_DIR:-${PR_BASE:-${BEFORE:-HEAD^}}}"
+          commits="$(OLD="$OLD_DIR" NEW="$NEW_DIR" bash "$GITHUB_ACTION_PATH/scripts/action/refs.sh")" || exit 2
+          OLD_DIR="$(sed -n 1p <<<"$commits")"
+          NEW_DIR="$(sed -n 2p <<<"$commits")"
+          echo "etchy: comparing $IN_REPO at $OLD_DIR and $NEW_DIR"
         elif [ -z "$OLD_DIR" ] || [ -z "$NEW_DIR" ]; then
           echo "::error::give either path, or old and new" >&2; exit 2
         fi
         # Reject dash-leading paths so a value can't be smuggled in as an etchy flag.
         case "$OLD_DIR" in -*) echo "invalid old dir: $OLD_DIR" >&2; exit 2;; esac
         case "$NEW_DIR" in -*) echo "invalid new dir: $NEW_DIR" >&2; exit 2;; esac
-        if [ -n "$IN_REPO" ]; then
-          # The usual checkout has one commit only, so get the other one.
-          for ref in "$OLD_DIR" "$NEW_DIR"; do
-            git cat-file -e "$ref^{commit}" 2>/dev/null \
-              || git fetch --quiet --no-tags --depth=1 origin "$ref" \
-              || { echo "::error::commit $ref is not here; use fetch-depth: 0 for actions/checkout" >&2; exit 2; }
-          done
-        fi
         # One key per input pair: it names the report folder, the artifact and
         # the sticky comment marker, so two etchy steps in one job don't collide.
         if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash="shasum -a 256"; fi
@@ -139,8 +135,25 @@ runs:
         out="$RUNNER_TEMP/etchy-report-$key"
         rm -rf "$out"
         mkdir -p "$out"
+        # A board that is new or gone has nothing to be compared with. That is a change.
+        only=""
+        if [ -n "$IN_REPO" ]; then
+          there() { git cat-file -e "$1:./${IN_REPO%/}" 2>/dev/null; }
+          if ! there "$OLD_DIR" && ! there "$NEW_DIR"; then
+            echo "::error::etchy: $IN_REPO is in neither commit; check the path" >&2; exit 2
+          elif ! there "$OLD_DIR"; then only=new
+          elif ! there "$NEW_DIR"; then only=removed
+          fi
+        fi
         set +e
-        "$ETCHY" --format md --svg "$out/svg" --html "$out/report.html" -- "$OLD_DIR" "$NEW_DIR" ${IN_REPO:+"$IN_REPO"} > "$out/summary.md"
+        if [ -n "$only" ]; then
+          mkdir -p "$out/svg"
+          { echo "## etchy — PCB diff"; echo
+            echo "**\`$(tr -d '`\n' <<<"$IN_REPO")\` is $only here,** so there is nothing to compare it with."; } > "$out/summary.md"
+          (exit 1)
+        else
+          "$ETCHY" --format md --svg "$out/svg" --html "$out/report.html" -- "$OLD_DIR" "$NEW_DIR" ${IN_REPO:+"$IN_REPO"} > "$out/summary.md"
+        fi
         code=$?
         set -e
         case "$code" in 0|1) ;; *) echo "etchy exited $code" >&2; exit 2;; esac
