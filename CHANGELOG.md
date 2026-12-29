@@ -9,6 +9,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- Without KiCad, etchy now draws text that is cut out of an area, and text in other fonts by the letters that KiCad saves in
+  the board. The font is not needed.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added
