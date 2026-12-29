@@ -111,6 +111,7 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
         ends: Vec::new(),
         not_drawn: BTreeMap::new(),
         points_left: most_points,
+        crossings_left: MOST_CROSSINGS,
     };
     for node in board.root.as_list().unwrap_or_default().iter().skip(1) {
         let Some(name) = list_name(node) else {
@@ -192,6 +193,7 @@ const LATER: &str = "etchy can't draw this yet";
 const LAYERED: &str = "it has another shape on each layer";
 /// Why a zone is not drawn if KiCad never filled it.
 pub const UNFILLED: &str = "it was saved without a fill on this layer";
+const NO_COPPER: &str = "it is filled, but has no copper on this layer";
 const UNUSED: &str = "it has copper only on the layers that use it";
 
 /// A setting that is there without a value means yes.
@@ -241,7 +243,7 @@ fn with_values(text: &str, fields: &BTreeMap<String, &str>) -> Option<String> {
 }
 
 /// Whether this is an area where copper or something else may not be.
-fn is_kept_free(zone: &Node) -> bool {
+pub(crate) fn is_kept_free(zone: &Node) -> bool {
     let items = zone.as_list().unwrap_or_default();
     items.iter().any(|n| list_name(n) == Some("keepout"))
 }
@@ -360,7 +362,7 @@ impl Margins {
 }
 
 /// Whether vias are covered in front and on the back. `None` is what the board says.
-fn covers(items: &[Node]) -> Result<(Option<bool>, Option<bool>), Error> {
+pub(crate) fn covers(items: &[Node]) -> Result<(Option<bool>, Option<bool>), Error> {
     let Some(node) = crate::optional_node(items, "tenting")? else {
         return Ok((None, None));
     };
@@ -444,6 +446,8 @@ struct Sheet<'a> {
     ends: Vec<P>,
     not_drawn: BTreeMap<(String, Option<String>, String), usize>,
     points_left: usize,
+    /// How often lines of one area may still cross each other.
+    crossings_left: usize,
 }
 
 impl Sheet<'_> {
@@ -882,6 +886,10 @@ impl Sheet<'_> {
             );
             return Ok(());
         }
+        // KiCad writes the yes for a zone that it has filled, whatever came of it.
+        let fill = record.get("fill")?.and_then(Node::as_list);
+        let is_filled = !parts.is_empty()
+            || fill.is_some_and(|f| f.get(1).and_then(Node::as_atom) == Some("yes"));
         let mut is_empty: BTreeMap<String, bool> = layers.into_iter().map(|l| (l, true)).collect();
         for part in parts {
             let known = ["layer", "island", "pts"];
@@ -896,7 +904,11 @@ impl Sheet<'_> {
             self.add(layer, contours, part.node.span)?;
         }
         for (layer, _) in is_empty.iter().filter(|(_, is_empty)| **is_empty) {
-            self.skip("zone", Some(layer), UNFILLED);
+            self.skip(
+                "zone",
+                Some(layer),
+                if is_filled { NO_COPPER } else { UNFILLED },
+            );
         }
         Ok(())
     }
@@ -1325,8 +1337,54 @@ impl Sheet<'_> {
         // Filling takes work for each point, so they count before it too.
         self.spend(points.len(), span)?;
         let contour = points.iter().map(|p| Pt::new(p.0 as i64, p.1 as i64));
-        Ok(etchy_core::fill(&[contour.collect()]))
+        let contour: Contour = contour.collect();
+        // Each crossing is a new corner, and there can be far more of them than points.
+        let crossings = crossings(&contour, self.crossings_left);
+        self.crossings_left = (self.crossings_left)
+            .checked_sub(crossings)
+            .ok_or_else(|| too_much(span))?;
+        Ok(etchy_core::fill(&[contour]))
     }
+}
+
+/// Areas that people draw hardly ever cross themselves.
+const MOST_CROSSINGS: usize = 200_000;
+/// How many pairs of lines are looked at for that.
+const MOST_PAIRS: usize = 100_000_000;
+
+/// How often the sides of an area cross each other, up to one more than `most`.
+fn crossings(area: &[Pt], most: usize) -> usize {
+    let next = area.iter().cycle().skip(1);
+    let mut sides: Vec<(Pt, Pt)> = area.iter().zip(next).map(|(a, b)| (*a, *b)).collect();
+    sides.sort_by_key(|(a, b)| a.x.min(b.x));
+    let turn = |a: Pt, b: Pt, c: Pt| {
+        let (ux, uy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let (vx, vy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
+        ux * vy - uy * vx
+    };
+    let (mut found, mut looked) = (0, 0);
+    for (n, (a, b)) in sides.iter().enumerate() {
+        let (low, high) = (a.y.min(b.y), a.y.max(b.y));
+        let right = a.x.max(b.x);
+        for (c, d) in sides[n + 1..]
+            .iter()
+            .take_while(|(c, d)| c.x.min(d.x) <= right)
+        {
+            looked += 1;
+            if c.y.max(d.y) < low || c.y.min(d.y) > high {
+                continue;
+            }
+            let is_apart = |p, q, r, s| turn(p, q, r) * turn(p, q, s) >= 0.0;
+            found += usize::from(!is_apart(*a, *b, *c, *d) && !is_apart(*c, *d, *a, *b));
+            if found > most {
+                return found;
+            }
+        }
+        if looked > MOST_PAIRS {
+            break;
+        }
+    }
+    found
 }
 
 /// How far two lines of an outline may be apart and still meet, in nm. KiCad takes 0.01 mm.
@@ -1350,27 +1408,27 @@ fn ends_of(record: &Record, place: &Place) -> Result<Vec<P>, Error> {
 
 /// The ends that do not meet exactly one other end.
 fn open_ends(ends: &[P]) -> Vec<Pt> {
-    let cell = |v: f64| (v / JOINED).floor() as i64;
+    // Two ends in the same cell always meet, so one with three needs no look at the others. That
+    // keeps this quick however many there are.
+    let cell = |v: f64| (v / JOINED * std::f64::consts::SQRT_2).floor() as i64;
     let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
     for (n, (x, y)) in ends.iter().enumerate() {
         cells.entry((cell(*x), cell(*y))).or_default().push(n);
     }
     let is_open = |n: usize| {
         let (x, y) = ends[n];
-        let mut others = 0;
-        for cx in cell(x) - 1..=cell(x) + 1 {
-            for cy in cell(y) - 1..=cell(y) + 1 {
-                // Two are enough to know.
-                for other in cells.get(&(cx, cy)).into_iter().flatten() {
-                    let (ox, oy) = ends[*other];
-                    others += u8::from(*other != n && (ox - x).hypot(oy - y) <= JOINED);
-                    if others > 1 {
-                        return true;
-                    }
-                }
-            }
+        let (cx, cy) = (cell(x), cell(y));
+        if cells[&(cx, cy)].len() > 2 {
+            return true;
         }
-        others != 1
+        let near = (-2..=2).flat_map(|dx| (-2..=2).map(move |dy| (cx + dx, cy + dy)));
+        let near = near.filter_map(|at| cells.get(&at)).flatten();
+        let others = near.filter(|other| {
+            let (ox, oy) = ends[**other];
+            **other != n && (ox - x).hypot(oy - y) <= JOINED
+        });
+        // Two are enough to know.
+        others.take(2).count() != 1
     };
     let open = (0..ends.len()).filter(|n| is_open(*n));
     open.map(|n| Pt::new(ends[n].0 as i64, ends[n].1 as i64))

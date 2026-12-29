@@ -14,7 +14,7 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   or 10 has saved. It draws copper, mask, paste, silkscreen, outline and holes as KiCad plots them. What it can't draw yet
   is named in a warning: dimensions, fonts of their own, text that is cut out of an area, and pads or vias with copper only on
   the layers that use it. `--board-reader kicad` and `built-in` choose one (#122).
-- A list of what changed on a KiCad board: footprints, pads, tracks, vias, zones and keepouts, with what is different about
+- A list of what changed on a KiCad board: footprints, pads, tracks, vias, zones, keepouts and what the board says about vias, with what is different about
   each. `--no-objects` leaves it out.
 - Viewer: KiCad boards open without KiCad too, also in the web viewer. A new Objects panel lists what changed. Click a row to
   mark it on the board, or double-click to go there.

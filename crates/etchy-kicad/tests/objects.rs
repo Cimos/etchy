@@ -5,14 +5,19 @@ use std::path::Path;
 use etchy_kicad::{compare_objects, objects, parse, ObjectChanges, ObjectKind, Status};
 
 fn list(old: &str, new: &str) -> ObjectChanges {
-    let read = |body: &str| {
+    list_with(["", ""], old, new)
+}
+
+/// With what the board itself says about vias.
+fn list_with(setup: [&str; 2], old: &str, new: &str) -> ObjectChanges {
+    let read = |setup: &str, body: &str| {
         let head = "(kicad_pcb (version 20221018) (generator pcbnew) (general (thickness 1.6))";
         let layers = r#"(layers (0 "F.Cu" signal) (31 "B.Cu" signal))"#;
         let nets = r#"(net 0 "") (net 1 "GND") (net 2 "VCC")"#;
-        let text = format!("{head} {layers} (setup) {nets} {body})");
+        let text = format!("{head} {layers} (setup {setup}) {nets} {body})");
         objects(&parse(text.as_bytes()).unwrap()).unwrap()
     };
-    compare_objects(&read(old), &read(new))
+    compare_objects(&read(setup[0], old), &read(setup[1], new))
 }
 
 /// Kind, status, name and the changed fields of each row.
@@ -244,7 +249,7 @@ fn a_real_board_gives_the_same_list_both_ways() {
     assert!(same.changes.is_empty());
     // Everything is in the list or the same.
     let pads = 470;
-    let all = new.len() + pads;
+    let all = new.iter().filter(|o| o.kind != ObjectKind::Setting).count() + pads;
     assert_eq!(same.unchanged, all);
     assert_eq!(
         there.unchanged + there.count(Status::Modified) + there.count(Status::Added),
@@ -284,4 +289,187 @@ fn the_known_changes_of_a_real_board_are_in_the_list() {
         of(ObjectKind::Footprint, "reference"),
         [one("U0", "U1", "U0")]
     );
+}
+
+#[test]
+fn another_number_of_a_pad_is_a_change() {
+    let with = |numbers: [&str; 2]| {
+        let [a, b] = numbers.map(|n| pad(n, &format!("p{}", numbers[0].len()), "0 0", ""));
+        part(
+            "U1",
+            "a",
+            "5 5",
+            "F.Cu",
+            &(a + &b
+                .replace("(at 0 0)", "(at 3 0)")
+                .replace("(tstamp p", "(tstamp q")),
+        )
+    };
+    let changes = list(&with(["1", "2"]), &with(["A", "2"]));
+    assert_eq!(rows(&changes), ["pad Modified U1 pad A [number:1>A]"]);
+    assert!(!list(&with(["1", "2"]), &with(["4", "3"]))
+        .changes
+        .is_empty());
+}
+
+#[test]
+fn a_zone_of_a_part_is_in_the_list() {
+    let keepout = |rule: &str, x: u8| {
+        format!(
+            "(zone (net 0) (net_name \"\") (layer \"F.Cu\") (tstamp k) (hatch edge 0.5) \
+             (keepout (tracks {rule}) (vias allowed)) \
+             (polygon (pts (xy 0 0) (xy {x} 0) (xy 9 9))))"
+        )
+    };
+    let antenna = |zone: &str| part("AE1", "a", "5 5", "F.Cu", zone);
+    let old = antenna(&keepout("not_allowed", 9));
+    let gone = list(&old, &antenna(""));
+    assert_eq!(rows(&gone), ["keepout Removed AE1 keepout []"]);
+    let other = list(&old, &antenna(&keepout("allowed", 8)));
+    let row = &rows(&other)[0];
+    assert!(
+        row.contains("border:>") && row.contains("kept free of:"),
+        "{row}"
+    );
+    let copper = |net| {
+        antenna(&format!(
+            "(zone (net {net}) (net_name \"N{net}\") (layer \"F.Cu\") (tstamp z) \
+             (polygon (pts (xy 0 0) (xy 1 0) (xy 9 9))))"
+        ))
+    };
+    let changes = list(&copper(1), &copper(2));
+    assert_eq!(rows(&changes), ["zone Modified AE1 zone [net:N1>N2]"]);
+}
+
+#[test]
+fn what_the_board_says_about_vias_counts() {
+    let via = |more: &str| {
+        format!("(via (at 5 5) (size 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") {more} (net 1) (tstamp v))")
+    };
+    let (no, yes) = ("(capping no) (filling no)", "(capping yes) (filling yes)");
+    let plain = via("");
+    let changes = list_with([no, yes], &plain, &plain);
+    assert_eq!(changes.changes.len(), 1);
+    assert_eq!(changes.on_the_board(), 1);
+    assert_eq!(
+        changes.changes[0].line(),
+        "~ vias of the board: capped none -> yes; filled none -> yes"
+    );
+    let sides = [
+        "(plugging (front no) (back no))",
+        "(plugging (front no) (back yes))",
+    ];
+    let changes = list_with(sides, &plain, &plain);
+    assert_eq!(
+        rows(&changes),
+        ["setting Modified vias of the board [plugged:>yes on the back]"]
+    );
+    // A via can say what the board says, or something else.
+    let own =
+        |board: &str, from: &str, to: &str| rows(&list_with([board, board], &via(from), &via(to)));
+    let none = "(filling none)";
+    assert!(own(no, none, "(filling no)").is_empty());
+    assert!(own(no, "", none).is_empty());
+    assert_eq!(
+        own(yes, none, "(filling no)"),
+        ["via Modified  [filled:>no]"]
+    );
+    assert_eq!(
+        own(no, none, "(filling yes)"),
+        ["via Modified  [filled:>yes]"]
+    );
+    // The mask covers vias if nobody says so.
+    assert!(own("", "", "(tenting front back)").is_empty());
+    assert_eq!(
+        own("", "", "(tenting front)"),
+        ["via Modified  [covered by the mask:>no on the back]"]
+    );
+    // Nothing is said about boards that are the same.
+    assert_eq!(list_with([yes, yes], &plain, &plain).unchanged, 1);
+}
+
+#[test]
+fn what_no_layer_shows_of_a_pad_is_compared() {
+    let with = |more: &str| {
+        let own = pad("1", "p", "0 0", "").replace("(tstamp", &format!("{more} (tstamp"));
+        part("J1", "a", "5 5", "F.Cu", &own)
+    };
+    for more in [
+        "(property pad_prop_castellated)",
+        "(thermal_gap 0.1)",
+        "(thermal_bridge_width 0.3)",
+        "(thermal_bridge_angle 45)",
+        "(tenting (front yes) (back none))",
+        "(zone_connect 2)",
+        "(clearance 0.4)",
+    ] {
+        assert_eq!(list(&with(""), &with(more)).on_the_board(), 1, "{more}");
+    }
+    // KiCad 7 and 9 have another name for this one.
+    let (old, new) = (
+        with("(thermal_width 0.3)"),
+        with("(thermal_bridge_width 0.3)"),
+    );
+    assert!(list(&old, &new).changes.is_empty());
+}
+
+/// KiCad writes the same board in other words with each version.
+#[test]
+fn saving_with_a_newer_kicad_changes_nothing() {
+    let with = |layers: &str, more: &str| {
+        let own = pad("1", "p", "0 0", "")
+            .replace("(layers \"F.Cu\")", &format!("(layers {layers}) {more}"));
+        part("J1", "a", "5 5", "F.Cu", &own)
+    };
+    let custom = |fill: &str| {
+        format!("(primitives (gr_circle (center 0 0) (end 1 0) (width 0) (fill {fill})))")
+    };
+    let old = with(r#""F.Cu" "F.Paste" "F.Mask""#, &custom("solid"));
+    let new = with(
+        r#""F.Cu" "F.Mask" "F.Paste""#,
+        &format!(
+            "(remove_unused_layers no) (keep_end_layers no) {}",
+            custom("yes")
+        ),
+    );
+    assert_eq!(rows(&list(&old, &new)), [""; 0]);
+    let open = with(r#""F.Cu" "F.Mask" "F.Paste""#, &custom("none"));
+    assert_eq!(list(&old, &open).changes.len(), 1);
+    let zone = |more: &str| {
+        format!(
+            "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (tstamp z) \
+             (fill yes (thermal_gap 0.5) {more}) (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))))"
+        )
+    };
+    assert!(list(&zone(""), &zone("(island_removal_mode 0)"))
+        .changes
+        .is_empty());
+    assert_eq!(
+        list(&zone(""), &zone("(island_removal_mode 1)"))
+            .changes
+            .len(),
+        1
+    );
+    // The word alone means yes, as in KiCad 7.
+    let (bare, yes, no) = (
+        "(remove_unused_layers)",
+        "(remove_unused_layers yes)",
+        "(remove_unused_layers no)",
+    );
+    let of = |more: &str| with(r#""*.Cu""#, more);
+    assert!(list(&of(bare), &of(yes)).changes.is_empty());
+    assert_eq!(list(&of(bare), &of(no)).changes.len(), 1);
+}
+
+#[test]
+fn a_fill_that_is_gone_is_said() {
+    let zone = |fill: &str| {
+        format!(
+            "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (tstamp z) \
+             (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))) {fill})"
+        )
+    };
+    let fill = "(filled_polygon (layer \"F.Cu\") (pts (xy 0 0) (xy 9 0) (xy 9 9)))";
+    let line = list(&zone(fill), &zone("")).changes[0].line();
+    assert!(line.ends_with("saved fill there -> none"), "{line}");
 }

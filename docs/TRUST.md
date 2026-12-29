@@ -717,13 +717,18 @@ If there is no KiCad, or it is older than the board, etchy draws the board itsel
 
 - **It is compared with KiCad.** Tests draw made-up boards with every shape, pad, text and letter, and the two revisions of a
   real board, and compare each layer with what KiCad 7, 9 and 10 plot. Differences are a few um, where KiCad draws round
-  shapes with corners. 25 demo boards of KiCad were compared once by hand.
+  shapes with corners, and a little more at the corners of mask openings if the board has a least width for the mask. 25 demo boards of KiCad were compared once by hand.
 - **Nothing is left out without a word.** A record that etchy does not know is an error. One that it knows and can't draw is a
   warning: dimensions, text boxes, fonts of their own, text that is cut out of an area, zones in a footprint, and pads or vias
   with copper only on the layers that use it.
 - **Settings of an export don't count,** such as silkscreen that is cut at the mask. So a board file and Gerbers of the same
   board can differ, and etchy does not compare one with the other.
-- **It can't see if the fill of a zone is out of date.** The result says so.
+- **It can't see if the fill of a zone is out of date.** The result says so, unless no board has such a zone.
+- **It does not follow design rules beside the board.** Those of KiCad 10 can change the openings in the mask and paste.
+  If there are such rules, a warning says so, and if they differ between the two boards.
+- **Vias that are capped, filled, plugged or covered** are compared in the list of objects, by what the via or the board says.
+- **Part values, the board's thickness and its stackup are not compared,** as with KiCad.
+- **An area that crosses itself more than 200,000 times is refused,** as it would take minutes and all the memory.
 
 ## Found a silent miss?
 

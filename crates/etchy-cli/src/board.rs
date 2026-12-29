@@ -28,6 +28,8 @@ pub(crate) enum Reader {
     BuiltIn,
 }
 
+/// The oldest KiCad that etchy can have boards plotted by.
+const OLDEST_KICAD: u8 = 9;
 const NO_LIST: &str = "the list of changed objects can't be made";
 
 /// How two boards were read, for every output.
@@ -226,15 +228,13 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     };
     // An older KiCad can't open the board of a newer one, and etchy can.
     if cli.board_reader == Reader::Auto && std::env::var_os("ETCHY_KICAD_CLI").is_none() {
-        if let Some(needed) = newest_kicad(&[&cli.old, &cli.new]) {
-            let own = kicad
-                .version
-                .split('.')
-                .next()
-                .and_then(|v| v.parse::<u8>().ok());
+        // An older one can't make the files that etchy reads.
+        if let Some(needed) = newest_kicad(&[&cli.old, &cli.new]).map(|v| v.max(OLDEST_KICAD)) {
+            let own = kicad.version.split('.').next();
+            let own = own.and_then(|v| v.parse::<u8>().ok());
             if own.is_some_and(|own| own < needed) {
                 let why = anyhow::anyhow!(
-                    "KiCad {} is too old for a board of KiCad {needed}",
+                    "KiCad {} is too old, KiCad {needed} is needed",
                     kicad.version
                 );
                 return load_built_in(cli, Some(why));
@@ -353,6 +353,11 @@ fn load_built_in(cli: &Cli, why: Option<anyhow::Error>) -> Result<(Loaded, Loade
         true => (None, None),
         false => compare_lists(old.objects, new.objects),
     };
+    let [old_rules, new_rules] = [&cli.old, &cli.new].map(|p| {
+        let rules = std::fs::read(p.with_extension("kicad_dru")).ok()?;
+        Some(String::from_utf8_lossy(&rules).into_owned())
+    });
+    let rules = etchy_kicad::rules_warning(old_rules.as_deref(), new_rules.as_deref());
     let versions = match old.saved_by == new.saved_by {
         true => format!("KiCad {}", old.saved_by),
         false => format!("KiCad {} and {}", old.saved_by, new.saved_by),
@@ -366,9 +371,12 @@ fn load_built_in(cli: &Cli, why: Option<anyhow::Error>) -> Result<(Loaded, Loade
             left_out: new.left_out,
         },
         stale_fills: Vec::new(),
-        unchecked_fills: vec![etchy_kicad::FILL_NOT_CHECKED.into()],
+        unchecked_fills: match old.has_fills || new.has_fills {
+            true => vec![etchy_kicad::FILL_NOT_CHECKED.into()],
+            false => Vec::new(),
+        },
         objects,
-        warnings: no_list.into_iter().collect(),
+        warnings: rules.into_iter().chain(no_list).collect(),
     };
     let (old, new) = (
         (old.board, None, old.warnings),

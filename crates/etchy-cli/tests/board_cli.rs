@@ -644,3 +644,79 @@ fn gerber_json_is_unchanged() {
     let expected = expected.replace("\"0.4.0\"", concat!("\"", env!("CARGO_PKG_VERSION"), "\""));
     assert_eq!(ran.stdout, expected.replace("\r\n", "\n"), "{ran:?}");
 }
+
+/// A check of the copper fill says nothing about changed objects, so they still fail the run.
+#[test]
+fn a_check_of_the_fill_does_not_hide_changed_objects() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let same = b.read("plots-old/gerbers/board-F_Cu.gtl");
+    b.write("plots-new/gerbers/board-F_Cu.gtl", &same);
+    let wide = b
+        .read("old/main.kicad_pcb")
+        .replace("(width 0.5)", "(width 0.6)");
+    b.write("new/main.kicad_pcb", &wide.replace("side-old", "side-new"));
+    let fill = "--fail-on-stale-fill";
+    for (more, code) in [
+        (&[][..], 1),
+        (&[fill][..], 1),
+        (&[fill, "--fail-on-objects", "0"][..], 1),
+        (&[fill, "--fail-on-objects", "2"][..], 0),
+        (&[fill, "--no-objects"][..], 0),
+        (&[fill, "--fail-on-area", "5"][..], 0),
+    ] {
+        let ran = b.pair(more);
+        assert!(ran.stdout.contains("0 of 5 layer(s) changed"), "{ran:?}");
+        assert_eq!(ran.code, code, "{more:?}: {ran:?}");
+        assert!(
+            code == 0 || !ran.stdout.contains("PASS"),
+            "{more:?}: {ran:?}"
+        );
+    }
+}
+
+/// KiCad 7 can't make the files, but etchy reads its boards.
+#[test]
+fn an_old_kicad_is_not_used() {
+    let _one = one_at_a_time();
+    let b = Bench::new();
+    let kicad = b.kicad();
+    std::fs::write(kicad.with_extension("plan"), "version 7.0.11\n").unwrap();
+    let board = "corpus/native/kicad/fixtures/kicad7/bottom_footprint.kicad_pcb";
+    let board = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(board);
+    let out = Command::new(env!("CARGO_BIN_EXE_etchy"))
+        .current_dir(b.path("old"))
+        .args([&board, &board])
+        .env_remove("ETCHY_KICAD_CLI")
+        .env("PATH", kicad.parent().unwrap())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("Read with etchy's own reader"), "{said}");
+    // It has no zones, so nothing is said about their fill.
+    assert!(!said.contains("BUT"), "{said}");
+}
+
+#[test]
+fn design_rules_that_are_not_followed_are_said() {
+    let folder = tempfile::tempdir().unwrap();
+    let board = "corpus/native/kicad/fixtures/kicad7/bottom_footprint.kicad_pcb";
+    let board = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(board);
+    for (name, by) in [("a", "0.05"), ("b", "0.3")] {
+        std::fs::copy(&board, folder.path().join(format!("{name}.kicad_pcb"))).unwrap();
+        let rule =
+            format!("(version 1)\n(rule m (constraint solder_mask_expansion (opt {by}mm)))\n");
+        std::fs::write(folder.path().join(format!("{name}.kicad_dru")), rule).unwrap();
+    }
+    let ran = run(folder.path(), None, &["a.kicad_pcb", "b.kicad_pcb"]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert!(
+        ran.stderr.contains("they are different for the two boards"),
+        "{ran:?}"
+    );
+}

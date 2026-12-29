@@ -1542,7 +1542,7 @@ mod objects;
 mod text;
 pub use board::{as_board, match_layers, without_drawings};
 pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn, UNFILLED};
-pub use load::{load, LoadError, LoadedBoard, FILL_NOT_CHECKED, READER};
+pub use load::{load, rules_warning, LoadError, LoadedBoard, FILL_NOT_CHECKED, READER};
 pub use objects::{
     compare_objects, millimetres, objects, Change, FieldChange, Object, ObjectChanges, ObjectKind,
     Status,
