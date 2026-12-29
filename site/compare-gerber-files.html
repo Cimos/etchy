@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare Gerber files offline: see what changed on every layer | etchy</title>
+<meta name="description" content="Free, open-source tool to compare two sets of Gerber and drill files on your own computer. See added and removed copper, mask, silkscreen and holes, and measure them.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://cimos.github.io/etchy/compare-gerber-files.html">
+<meta property="og:title" content="Compare Gerber files offline: see what changed on every layer | etchy">
+<meta property="og:description" content="Free, open-source tool to compare two sets of Gerber and drill files on your own computer. See added and removed copper, mask, silkscreen and holes, and measure them.">
+<meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="etchy PCB visual and geometric diff">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/brand/etchy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/brand/etchy-favicon-32.png" sizes="32x32" type="image/png">
+<link rel="stylesheet" href="assets/fonts/fonts.css">
+<link rel="stylesheet" href="assets/page.css">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Can I compare Gerber files without uploading them?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. etchy is a program for Windows, macOS and Linux. The files stay on your computer, and it works without a network."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Do I need the design files or a CAD licence?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. Two sets of Gerber and drill files are enough, whichever program they came from."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can it stop an order if something changed by mistake?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. In a terminal or in CI it ends with exit code 1 if there is a difference. You can set how much copper may change, for which layers, and accept known changes such as a date code."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Why do two exports of the same board differ?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Often it is the plot settings or another version of the program. etchy compares shapes and not text, so another order of commands or another date is no difference."
+   }
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<div class="wrap">
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="etchy — home">
+      <svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="etchy logo"><defs><linearGradient id="cu" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cu)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cu)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cu)"/></svg>
+    </a>
+    <nav class="navlinks" aria-label="primary">
+      <a class="home" href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a class="gh" href="https://github.com/Cimos/etchy" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main-content">
+  <div class="lead">
+    <h1>Compare two sets of Gerber files</h1>
+    <p>Open the old and the new fab files. etchy shows what was added and removed on every layer, and measures it. It runs on your own computer, so nothing is uploaded.</p>
+    <div class="get"><a class="first" href="https://github.com/Cimos/etchy/releases/latest">Download etchy</a><a href="https://github.com/Cimos/etchy">See it on GitHub</a></div>
+  </div>
+  <section id="how">
+    <span class="eyebrow">How</span>
+    <h2>Two folders or zips in, every change out</h2>
+    <figure>
+      <img src="assets/example/etchy-mad-rp2040-overview.png" width="1870" height="956" alt="Two revisions of a PCB compared in etchy, with added copper in green and removed copper in red" loading="lazy">
+      <figcaption>Two real revisions of the open Mad_RP2040 board. Green is new copper, red is gone.</figcaption>
+    </figure>
+    <ol>
+      <li>Export Gerbers and drill files of both revisions, or take the zips that you sent to the fab.</li>
+      <li>Open the old and the new one in the viewer. Drag them in or browse.</li>
+      <li>Go through the layers. Each has how much of it changed, and a list of the changes with their size.</li>
+    </ol>
+    <p>You can look at the overlay, at the old or new board alone, at both side by side, or swipe between them.</p>
+    <p>The same works in a terminal, and gives one HTML file that you can send to somebody:</p>
+    <pre class="code">etchy old/ new/ --html changes.html</pre>
+  </section>
+  <section id="what">
+    <span class="eyebrow">What it reads</span>
+    <h2>What the fab gets is what is compared</h2>
+    <ul>
+      <li>Gerber RS-274X and X2, Excellon drill files, and pick-and-place files.</li>
+      <li>File names of KiCad, Altium, Eagle, OrCAD, Allegro, EasyEDA and others.</li>
+      <li>Copper, inner layers, solder mask, paste, silkscreen, outline and holes. Counts of holes for each drill size.</li>
+      <li>Whole Altium release zips with several variants, and a single board against the same board on a panel.</li>
+    </ul>
+    <p>Both have to be revisions of the same board. If they are not, etchy says so and does not draw a comparison that means nothing. It also stops if it can't read a file, so that a change is never missing without a word. What it can't do is written down in <a href="https://github.com/Cimos/etchy/blob/main/docs/TRUST.md">TRUST.md</a>.</p>
+  </section>
+  <section id="install">
+    <span class="eyebrow">Get it</span>
+    <h2>Install etchy</h2>
+    <p>etchy is free and open source (MIT or Apache-2.0). There is no account, no upload and no usage data.</p>
+    <pre class="code"><span class="c"># Windows</span>
+winget install Cimos.etchy
+<span class="c"># macOS, Apple Silicon</span>
+brew install --cask cimos/etchy/etchy</pre>
+    <p>Linux packages, command-line archives and a container are on the <a href="https://github.com/Cimos/etchy/releases/latest">release page</a>. The <a href="docs.html#install">docs</a> have the details.</p>
+  </section>
+  <section id="questions">
+    <span class="eyebrow">Questions</span>
+    <h2>What people ask</h2>
+    <h3>Can I compare Gerber files without uploading them?</h3>
+    <p>Yes. etchy is a program for Windows, macOS and Linux. The files stay on your computer, and it works without a network.</p>
+    <h3>Do I need the design files or a CAD licence?</h3>
+    <p>No. Two sets of Gerber and drill files are enough, whichever program they came from.</p>
+    <h3>Can it stop an order if something changed by mistake?</h3>
+    <p>Yes. In a terminal or in CI it ends with exit code 1 if there is a difference. You can set how much copper may change, for which layers, and accept known changes such as a date code.</p>
+    <h3>Why do two exports of the same board differ?</h3>
+    <p>Often it is the plot settings or another version of the program. etchy compares shapes and not text, so another order of commands or another date is no difference.</p>
+  </section>
+  <section class="also">
+    <span class="eyebrow">More</span>
+    <h2>Other comparisons</h2>
+      <a href="kicad-pcb-diff.html">Compare two versions of a KiCad board or schematic</a>
+      <a href="altium-compare.html">Compare two Altium releases without Altium</a>
+      <a href="docs.html#ci">Check every pull request with a GitHub Action</a>
+  </section>
+  </main>
+  <footer>
+    <svg width="22" height="22" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="cf" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cf)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cf)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cf)"/></svg>
+    <div><a href="https://github.com/Cimos/etchy/blob/main/LICENSE-MIT">MIT</a> / <a href="https://github.com/Cimos/etchy/blob/main/LICENSE-APACHE">Apache-2.0</a> · open source · © <a href="https://github.com/Cimos" target="_blank" rel="noopener">Cimos</a></div>
+    <div><a href="index.html">Home</a> · <a href="https://github.com/Cimos/etchy/issues">Issues</a> · <a href="https://github.com/Cimos/etchy/releases">Releases</a> · <a href="https://github.com/Cimos/etchy/blob/main/docs/TRUST.md">Trust</a></div>
+  </footer>
+</div>
+</body>
+</html>

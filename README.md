@@ -2,14 +2,32 @@
 
 # etchy
 
-> **Status: v0.8.0.** Compares Gerber and Excellon fab packs, KiCad and Altium
-> designs and schematic PDFs, in the command line and a desktop viewer, with
-> prebuilt binaries and a container. The Python predecessor is frozen at
-> [Cimos/Gerber-Diff-Tool](https://github.com/Cimos/Gerber-Diff-Tool) (v0.11).
+**See what changed between two revisions of a PCB, before you order it.** Give etchy the old and the new Gerbers, or
+two KiCad or Altium designs. It shows what was added and removed on every layer, and measures it.
 
-**etchy** is a fast, trustworthy, open-source **PCB visual + geometric diff** tool.
-Point it at two revisions of a board's fab output and it shows — and measures —
-exactly what changed.
+![Two revisions of a board in the etchy viewer, with added copper in green and removed copper in red](site/assets/example/etchy-mad-rp2040-overview.png)
+
+- **Gerber, drill and placement files** from KiCad, Altium, Eagle and others, as folders or zips
+- **KiCad** boards and schematics, and **Altium** projects and release zips
+- **Desktop viewer**, command line, and a **GitHub Action** that comments on pull requests
+- Runs on your own computer: no account, no upload, no usage data
+- Free and open source (MIT or Apache-2.0)
+
+```sh
+winget install Cimos.etchy                  # Windows
+brew install --cask cimos/etchy/etchy       # macOS, Apple Silicon
+```
+
+Linux packages, command-line archives and a container are on the
+[release page](https://github.com/Cimos/etchy/releases/latest). Guides:
+[compare Gerber files](https://cimos.github.io/etchy/compare-gerber-files.html) ·
+[compare KiCad files](https://cimos.github.io/etchy/kicad-pcb-diff.html) ·
+[compare Altium releases](https://cimos.github.io/etchy/altium-compare.html) ·
+[docs](https://cimos.github.io/etchy/docs.html)
+
+> **Status: v0.8.0.** etchy would rather stop with an error than miss a change. What it can't do is
+> written down in [`docs/TRUST.md`](docs/TRUST.md). It is the successor of
+> [gerber-diff](https://github.com/Cimos/Gerber-Diff-Tool), which is frozen at v0.11.
 
 ## Quickstart
 

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KiCad PCB diff: compare two versions of a board or schematic | etchy</title>
+<meta name="description" content="Compare two versions of a KiCad PCB or schematic. See changed copper on every layer, and changed parts, values and nets. Free and open source, for Windows, macOS and Linux.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://cimos.github.io/etchy/kicad-pcb-diff.html">
+<meta property="og:title" content="KiCad PCB diff: compare two versions of a board or schematic | etchy">
+<meta property="og:description" content="Compare two versions of a KiCad PCB or schematic. See changed copper on every layer, and changed parts, values and nets. Free and open source, for Windows, macOS and Linux.">
+<meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="etchy PCB visual and geometric diff">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/brand/etchy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/brand/etchy-favicon-32.png" sizes="32x32" type="image/png">
+<link rel="stylesheet" href="assets/fonts/fonts.css">
+<link rel="stylesheet" href="assets/page.css">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Which versions of KiCad does it work with?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "It needs KiCad 9 or 10 on your computer to compare boards and schematics. These also open files of older versions. Gerbers can be compared without KiCad."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How is it different from a plugin that compares pictures?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "etchy compares shapes in nanometres and not pixels. So it can say how many square millimetres of copper changed, and fail a build if that is too much."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Does it change my project?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. It works on a copy, and never writes to the design folder."
+   }
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<div class="wrap">
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="etchy — home">
+      <svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="etchy logo"><defs><linearGradient id="cu" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cu)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cu)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cu)"/></svg>
+    </a>
+    <nav class="navlinks" aria-label="primary">
+      <a class="home" href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a class="gh" href="https://github.com/Cimos/etchy" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main-content">
+  <div class="lead">
+    <h1>Compare two versions of a KiCad board or schematic</h1>
+    <p>Pick two .kicad_pcb or .kicad_sch files. For a board, etchy shows what changed on each layer. For a schematic, it lists the parts, values and nets that changed and shows them on the sheet.</p>
+    <div class="get"><a class="first" href="https://github.com/Cimos/etchy/releases/latest">Download etchy</a><a href="https://github.com/Cimos/etchy">See it on GitHub</a></div>
+  </div>
+  <section id="board">
+    <span class="eyebrow">Boards</span>
+    <h2>Layer by layer, with nothing to export first</h2>
+    <figure>
+      <img src="assets/example/etchy-mad-rp2040-diff-detail.png" width="865" height="770" alt="Detail of a KiCad board comparison with new tracks in green and removed tracks in red" loading="lazy">
+      <figcaption>A detail of the open Mad_RP2040 board, a KiCad design.</figcaption>
+    </figure>
+    <pre class="code">etchy old/main.kicad_pcb new/main.kicad_pcb</pre>
+    <p>etchy uses the KiCad 9 or 10 on your computer to plot both boards, and works on a copy of the design. Then it checks that every track, via, pad, filled area and hole of the file is in the plot.</p>
+  </section>
+  <section id="schematic">
+    <span class="eyebrow">Schematics</span>
+    <h2>As a circuit, not as a picture</h2>
+    <figure>
+      <img src="assets/example/etchy-mad-rp2040-sheet.png" width="1100" height="760" alt="A changed net shown on the old and new KiCad schematic sheet, with rings on its pins" loading="lazy">
+      <figcaption>One changed net, shown on the old and the new sheet.</figcaption>
+    </figure>
+    <p>Moving a symbol is no change. A pin that is on another net always is. The list has changed nets first, then parts and values, and one click shows the change on the sheet.</p>
+    <pre class="code">etchy old/main.kicad_sch new/main.kicad_sch</pre>
+  </section>
+  <section id="git">
+    <span class="eyebrow">Git</span>
+    <h2>For a project in git</h2>
+    <p>If the Gerbers are in the repository, etchy can compare two commits without checking them out, and list what changed in each commit of a range:</p>
+    <pre class="code">etchy v1.0 HEAD fab/
+etchy log v1.0..HEAD fab/</pre>
+    <p>KiCad files between two commits are not supported yet. Check out both versions for that.</p>
+  </section>
+  <section id="install">
+    <span class="eyebrow">Get it</span>
+    <h2>Install etchy</h2>
+    <p>etchy is free and open source (MIT or Apache-2.0). There is no account, no upload and no usage data.</p>
+    <pre class="code"><span class="c"># Windows</span>
+winget install Cimos.etchy
+<span class="c"># macOS, Apple Silicon</span>
+brew install --cask cimos/etchy/etchy</pre>
+    <p>Linux packages, command-line archives and a container are on the <a href="https://github.com/Cimos/etchy/releases/latest">release page</a>. The <a href="docs.html#install">docs</a> have the details.</p>
+  </section>
+  <section id="questions">
+    <span class="eyebrow">Questions</span>
+    <h2>What people ask</h2>
+    <h3>Which versions of KiCad does it work with?</h3>
+    <p>It needs KiCad 9 or 10 on your computer to compare boards and schematics. These also open files of older versions. Gerbers can be compared without KiCad.</p>
+    <h3>How is it different from a plugin that compares pictures?</h3>
+    <p>etchy compares shapes in nanometres and not pixels. So it can say how many square millimetres of copper changed, and fail a build if that is too much.</p>
+    <h3>Does it change my project?</h3>
+    <p>No. It works on a copy, and never writes to the design folder.</p>
+  </section>
+  <section class="also">
+    <span class="eyebrow">More</span>
+    <h2>Other comparisons</h2>
+      <a href="compare-gerber-files.html">Compare two sets of Gerber files</a>
+      <a href="altium-compare.html">Compare two Altium releases without Altium</a>
+      <a href="docs.html#ci">Check every pull request with a GitHub Action</a>
+  </section>
+  </main>
+  <footer>
+    <svg width="22" height="22" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="cf" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cf)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cf)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cf)"/></svg>
+    <div><a href="https://github.com/Cimos/etchy/blob/main/LICENSE-MIT">MIT</a> / <a href="https://github.com/Cimos/etchy/blob/main/LICENSE-APACHE">Apache-2.0</a> · open source · © <a href="https://github.com/Cimos" target="_blank" rel="noopener">Cimos</a></div>
+    <div><a href="index.html">Home</a> · <a href="https://github.com/Cimos/etchy/issues">Issues</a> · <a href="https://github.com/Cimos/etchy/releases">Releases</a> · <a href="https://github.com/Cimos/etchy/blob/main/docs/TRUST.md">Trust</a></div>
+  </footer>
+</div>
+</body>
+</html>
