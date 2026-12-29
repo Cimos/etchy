@@ -99,8 +99,10 @@ impl Joint {
         }
     }
 
+    /// How much there is to look at, with the hole. Never nothing.
     fn sides(&self) -> usize {
-        self.copper.iter().map(|s| s.points.len()).sum()
+        let all = self.copper.iter().chain(&self.hole);
+        1 + all.map(|s| s.points.len()).sum::<usize>()
     }
 
     fn around(&self) -> [f64; 4] {
@@ -164,4 +166,42 @@ pub(crate) fn used(joints: &[Joint], looks: &mut usize) -> Option<Vec<u64>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Also a pad without copper costs something, as its hole is compared.
+    #[test]
+    fn looking_at_holes_is_not_free() {
+        let hole = Shape {
+            points: vec![(0.0, 0.0)],
+            is_area: false,
+            round: 1.0,
+        };
+        let bare = Joint {
+            on: 1,
+            always: 0,
+            copper: Vec::new(),
+            hole: Some(hole),
+        };
+        let far = |n: u32| (100.0 * f64::from(n).cos(), 100.0 * f64::from(n).sin());
+        let large = Joint {
+            on: 1,
+            always: 1,
+            copper: vec![Shape {
+                points: (0..10_000).map(far).collect(),
+                is_area: false,
+                round: 1.0,
+            }],
+            hole: None,
+        };
+        let mut joints = vec![bare; 100];
+        joints.push(large);
+        assert!(used(&joints, &mut 1_000_000).is_none());
+        let mut looks = 10_000_000;
+        assert_eq!(used(&joints, &mut looks).map(|u| u.len()), Some(101));
+        assert!(looks < 9_000_000, "{looks}");
+    }
 }
