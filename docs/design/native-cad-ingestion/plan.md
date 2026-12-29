@@ -11,8 +11,9 @@ Where this plan says 0.4.0, read "the release that ships the built-in reader". T
 reader itself still needs no other program.
 
 **Where it is, 2026-12-29:** PR 1 to 5 are merged. Layers, footprint transforms, lines, arcs, circles, rectangles,
-polygons, curves, tracks, pads, vias and holes are drawn, and match KiCad 7 and 9 on the test boards to 3 um, or to
-8 um where KiCad writes a round pad as a polygon. Still to do: saved zones, mask and paste, text, joining
+polygons, curves, tracks, pads, vias, saved zones and holes are drawn, and match KiCad 7 and 9 on the test boards to 3 um, or to
+8 um where KiCad writes a round pad as a polygon. The copper and
+holes of both Mad_RP2040 boards match their released files. Still to do: mask and paste, text, zones in footprints, joining
 `Edge.Cuts` into closed lines, pads and vias with copper only on the layers that use it, and the placement layer.
 Nothing is wired into the command line or the viewer until then.
 

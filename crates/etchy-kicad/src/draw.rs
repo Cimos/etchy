@@ -1,4 +1,4 @@
-//! Draws the shapes, tracks, pads and vias of a board, layer by layer.
+//! Draws the shapes, tracks, pads, vias and filled zones of a board, layer by layer.
 //!
 //! The file has Y pointing down and etchy, like Gerber, has it pointing up, so every point is
 //! turned over when it is read. What can't be drawn is counted in [`Drawn::not_drawn`] and is
@@ -67,7 +67,8 @@ pub struct NotDrawn {
 }
 
 /// Draws the lines, arcs, circles, rectangles, polygons and curves of the board and its
-/// footprints, the tracks, the copper of pads and vias, and all holes.
+/// footprints, the tracks, the copper of pads and vias, zones as they were filled when the board
+/// was saved, and all holes.
 ///
 /// # Errors
 /// If a record or one of its fields is not known, or a value makes no sense.
@@ -98,7 +99,8 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
             "footprint" => sheet.footprint(node)?,
             _ if name.starts_with("gr_") => sheet.graphic(node, name, &Place::default())?,
             "via" => sheet.via(node)?,
-            "zone" | "dimension" | "image" | "target" => sheet.skip(name, None, LATER),
+            "zone" => sheet.zone(node)?,
+            "dimension" | "image" | "target" => sheet.skip(name, None, LATER),
             "version" | "generator" | "generator_version" | "general" | "layers" | "setup"
             | "net" | "net_class" | "group" => {}
             _ if IGNORED_RULES.iter().any(|(known, _)| *known == name) => {}
@@ -141,7 +143,14 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
 const LATER: &str = "etchy can't draw this yet";
 const MASK: &str = "etchy can't draw openings in the mask and paste yet";
 const LAYERED: &str = "it has another shape on each layer";
+const UNFILLED: &str = "it was saved without a fill on this layer";
 const UNUSED: &str = "it has copper only on the layers that use it";
+
+/// Whether this is an area where copper or something else may not be.
+fn is_kept_free(zone: &Node) -> bool {
+    let items = zone.as_list().unwrap_or_default();
+    items.iter().any(|n| list_name(n) == Some("keepout"))
+}
 
 /// The copper layers from front to back.
 fn stack(layers: &[Layer], span: Span) -> Result<Vec<&str>, Error> {
@@ -297,6 +306,8 @@ impl Sheet<'_> {
                 }
                 Some(name) if name.starts_with("fp_") => self.graphic(child, name, &place)?,
                 Some("pad") => self.pad(child, &place)?,
+                // What is kept free has nothing to draw.
+                Some("zone") if is_kept_free(child) => {}
                 Some(name @ ("zone" | "image" | "dimension")) => {
                     self.skip(name, None, LATER);
                 }
@@ -392,13 +403,104 @@ impl Sheet<'_> {
             if is_closed {
                 path.extend(path.first().copied());
             }
-            // Each piece has the ends of a circle.
-            if path.len() > self.points_left / geom::CIRCLE_SEGMENTS {
-                return Err(too_much(node.span));
-            }
+            // Each piece has the ends of a circle. It counts before it is made, so that many small
+            // shapes in one pad count as well.
+            let points = path.len().saturating_mul(geom::CIRCLE_SEGMENTS);
+            self.spend(points, node.span)?;
             out.extend(line(&path, pen.width));
         }
         Ok(Ok(out))
+    }
+
+    /// The fill that was saved. etchy never fills a zone itself, and never takes its border for
+    /// the fill.
+    fn zone(&mut self, node: &Node) -> Result<(), Error> {
+        let known = [
+            "net",
+            "net_name",
+            "layer",
+            "layers",
+            "uuid",
+            "tstamp",
+            "name",
+            "locked",
+            "hatch",
+            "priority",
+            "attr",
+            "connect_pads",
+            "min_thickness",
+            "filled_areas_thickness",
+            "keepout",
+            "placement",
+            "fill",
+            "polygon",
+            "filled_polygon",
+        ];
+        let mut parts = vec![];
+        let items = node.as_list().unwrap_or_default();
+        for child in items.iter().skip(1) {
+            match list_name(child) {
+                Some("filled_polygon") => parts.push(child),
+                Some(name) if known.contains(&name) => {}
+                // KiCad 7 has this word without brackets.
+                None if child.as_atom() == Some("locked") => {}
+                name => {
+                    let name = name.or(child.text()).unwrap_or_default();
+                    return Err(unknown("zone", name, child.span));
+                }
+            }
+        }
+        if is_kept_free(node) {
+            return match parts.is_empty() {
+                true => Ok(()),
+                false => Err(invalid("zone that is kept free and filled,", node.span)),
+            };
+        }
+        let record = Record { node, name: "zone" };
+        let names = match (record.get("layer")?, record.get("layers")?) {
+            (Some(names), None) | (None, Some(names)) => names,
+            _ => return Err(invalid("layers of a zone", node.span)),
+        };
+        let mut layers = Vec::new();
+        for name in names.as_list().unwrap_or_default().iter().skip(1) {
+            match name.text().unwrap_or_default() {
+                "*.Cu" => layers.extend(self.stack.iter().map(|n| n.to_string())),
+                "F&B.Cu" => layers.extend(["F.Cu".into(), "B.Cu".into()]),
+                name if self.on.contains_key(name) => layers.push(name.into()),
+                _ => return Err(invalid("layers of a zone", names.span)),
+            }
+        }
+        // Fills of KiCad 5 have a line around them that is not in the polygon.
+        let border = record.get("filled_areas_thickness")?;
+        let border = border
+            .map(|n| value(n, 1))
+            .transpose()?
+            .and_then(Node::text);
+        if !parts.is_empty() && border != Some("no") {
+            self.skip(
+                "zone",
+                None,
+                "its fill has a line around it, as in old boards",
+            );
+            return Ok(());
+        }
+        let mut is_empty: BTreeMap<String, bool> = layers.into_iter().map(|l| (l, true)).collect();
+        for part in parts {
+            let known = ["layer", "island", "pts"];
+            let part = Record::new(part, "filled_polygon", &known, 0)?;
+            let layer = part.layer()?;
+            let Some(is_empty) = is_empty.get_mut(layer) else {
+                return Err(invalid("layer of a filled_polygon", part.node.span));
+            };
+            *is_empty = false;
+            let points = part.points(0.0, self.points_left)?;
+            let contours = self.area(&points, part.node.span)?;
+            self.add(layer, contours, part.node.span)?;
+        }
+        for (layer, _) in is_empty.iter().filter(|(_, is_empty)| **is_empty) {
+            self.skip("zone", Some(layer), UNFILLED);
+        }
+        Ok(())
     }
 
     fn via(&mut self, node: &Node) -> Result<(), Error> {

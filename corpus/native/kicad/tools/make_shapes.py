@@ -143,11 +143,9 @@ def made_up() -> str:
     return "\n".join(parts) + "\n)\n"
 
 
-DROP = ("pad", "via", "zone", "gr_text", "fp_text", "property", "model", "dimension")
-
-
-def reduced(drop: tuple[str, ...] = DROP) -> str:
-    """Leave out these records, by brackets."""
+def reduced() -> str:
+    """Leave out the records, by brackets, that are not a shape or a track."""
+    drop = ("pad", "via", "zone", "gr_text", "fp_text", "property", "model", "dimension")
     text = (ROOT / "mad_rp2040/new/Mad_RP2040.kicad_pcb").read_text(encoding="utf-8")
     out, at, token = [], 0, re.compile(r'"(?:\\.|[^"\\])*"|[()]')
     depth, skip = 0, None

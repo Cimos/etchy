@@ -508,3 +508,34 @@ fn parse_tree_accepts_any_root() {
     assert!(parse_tree(input, small).is_err());
     assert!(parse_tree(b"(kicad_sch) x", Limits::default()).is_err());
 }
+
+/// Each of these is far below the limit, and together they are above it.
+#[test]
+fn many_small_shapes_in_one_pad_count_together() {
+    let line = "(gr_line (start 0 0) (end 1 1) (width 0.1))";
+    let board = |lines: usize| {
+        let pad = format!(
+            "(pad \"1\" smd custom (at 0 0) (size 1 1) (layers \"F.Cu\") \
+             (options (clearance outline) (anchor circle)) (primitives {}))",
+            line.repeat(lines)
+        );
+        let text = format!(
+            "(kicad_pcb (version 20221018) (generator pcbnew) (general (thickness 1.6)) \
+             (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal)) (setup) \
+             (footprint \"a\" (at 0 0) (layer \"F.Cu\") {pad}))"
+        );
+        parse(text.as_bytes()).unwrap()
+    };
+    assert!(crate::draw::draw_with_limit(&board(10), 10_000).is_ok());
+    // It stops while it draws, and not when all of it is there.
+    let start = std::time::Instant::now();
+    let error = crate::draw::draw_with_limit(&board(200_000), 10_000).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::LimitExceeded {
+            limit: LimitKind::DrawnPoints,
+            ..
+        }
+    ));
+    assert!(start.elapsed().as_secs() < 10);
+}

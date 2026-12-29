@@ -178,20 +178,99 @@ fn every_pad_and_via_is_as_kicad_plots_it() {
     );
 }
 
-/// KiCad plotted this board without its zones, which are not drawn yet.
+/// Both revisions of a real board with all their zones, against the Gerbers of their releases.
 #[test]
-fn the_pads_and_vias_of_a_real_board_are_as_kicad_plots_them() {
-    let board = "mad_rp2040/new/Mad_RP2040.kicad_pcb";
-    let areas = check(board, "oracles/mad_rp2040_pads", POLYGONS);
-    assert_eq!(areas.len(), 4);
-    let file = "oracles/mad_rp2040_pads/drill/mad_rp2040_pads-";
-    check_holes(
-        board,
-        &[
-            (true, "F.Cu", "B.Cu", &format!("{file}PTH.drl")),
-            (false, "F.Cu", "B.Cu", &format!("{file}NPTH.drl")),
-        ],
+fn the_copper_and_holes_of_a_real_board_are_as_released() {
+    for side in ["old", "new"] {
+        let board = drawn(&format!("mad_rp2040/{side}/Mad_RP2040.kicad_pcb"));
+        let demo = |file: &str| {
+            corpus(&format!(
+                "../../../crates/etchy-gui/assets/demo/{side}/{file}"
+            ))
+        };
+        for (layer, file) in [
+            ("F.Cu", "Mad_RP2040.gtl"),
+            ("In1.Cu", "Mad_RP2040.gl2"),
+            ("In2.Cu", "Mad_RP2040.gl3"),
+            ("B.Cu", "Mad_RP2040.gbl"),
+        ] {
+            let own = board
+                .layers
+                .iter()
+                .find(|l| l.layer.internal_name == layer)
+                .unwrap();
+            let theirs = polygonize_gerber(&std::fs::read(demo(file)).unwrap()).unwrap();
+            assert!(own.geometry.area_mm2() > 500.0, "{side} {layer}");
+            let wrong = differences(&own.geometry, &theirs, POLYGONS);
+            assert!(
+                wrong.is_empty(),
+                "{side} {layer}: {} differences",
+                wrong.len()
+            );
+        }
+        for (is_plated, file) in [(true, "Mad_RP2040.drl"), (false, "Mad_RP2040-NPTH.drl")] {
+            let own = board
+                .holes
+                .iter()
+                .find(|h| h.is_plated == is_plated)
+                .unwrap();
+            let theirs = resolve_excellon(&std::fs::read(demo(file)).unwrap()).unwrap();
+            assert_eq!(
+                own.geometry.shapes.len(),
+                theirs.shapes.len(),
+                "{side} {file}"
+            );
+            // These files are in inches with four decimals, which is a grid of 2.54 um.
+            let wrong = differences(&own.geometry, &theirs, 5_000);
+            assert!(
+                wrong.is_empty(),
+                "{side} {file}: {} differences",
+                wrong.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_saved_fill_is_drawn_and_a_missing_one_is_said() {
+    let areas = check(
+        "fixtures/kicad7/filled_zone.kicad_pcb",
+        "oracles/filled_zone",
+        2_000,
     );
+    assert!(areas["F.Cu"] > 1.0, "{areas:?}");
+    let board = drawn("fixtures/kicad7/unfilled_zone.kicad_pcb");
+    assert_eq!(board.not_drawn.len(), 1);
+    assert_eq!(board.not_drawn[0].layer.as_deref(), Some("F.Cu"));
+    assert!(board.not_drawn[0].reason.contains("without a fill"));
+
+    let square = "(pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2))";
+    let zone = |more: &str| {
+        on(&format!(
+            "(zone (net 0) (net_name \"\") (layers \"F.Cu\" \"B.Cu\") {more} (polygon {square}))"
+        ))
+    };
+    let fill = |layer: &str| format!("(filled_polygon (layer \"{layer}\") {square})");
+    let thin = "(filled_areas_thickness no)";
+    // One of its two layers has a fill.
+    let half = zone(&format!("{thin} {}", fill("F.Cu"))).unwrap();
+    assert_eq!(half.layers[0].geometry.area_mm2(), 4.0);
+    assert_eq!(half.not_drawn[0].layer.as_deref(), Some("B.Cu"));
+    let old = zone(&fill("F.Cu")).unwrap();
+    assert!(old.not_drawn[0].reason.contains("line around it"));
+    let free = zone("(keepout (tracks not_allowed))").unwrap();
+    assert!(free.not_drawn.is_empty() && free.layers[0].geometry.is_empty());
+    for (more, says) in [
+        (format!("{thin} {}", fill("Edge.Cuts")), "filled_polygon"),
+        (
+            format!("(keepout (tracks not_allowed)) {}", fill("F.Cu")),
+            "kept free",
+        ),
+        ("(lava 1)".into(), "lava"),
+    ] {
+        let error = zone(&more).unwrap_err().to_string();
+        assert!(error.contains(says), "{more}: {error}");
+    }
 }
 
 #[test]
@@ -201,7 +280,7 @@ fn what_is_not_drawn_is_counted() {
         let own = board.not_drawn.iter().filter(|n| n.record == record);
         own.map(|n| n.count).sum()
     };
-    assert_eq!(["zone", "gr_text"].map(count), [486, 3]);
+    assert_eq!(["zone", "gr_text"].map(count), [0, 3]);
     // The openings in the mask and paste are missing, and nothing else of these.
     for record in ["pad", "via"] {
         let own = board.not_drawn.iter().filter(|n| n.record == record);
