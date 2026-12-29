@@ -309,7 +309,8 @@ fn a_saved_fill_is_drawn_and_a_missing_one_is_said() {
     let board = drawn("fixtures/kicad7/unfilled_zone.kicad_pcb");
     assert_eq!(board.not_drawn.len(), 1);
     assert_eq!(board.not_drawn[0].layer.as_deref(), Some("F.Cu"));
-    assert!(board.not_drawn[0].reason.contains("without a fill"));
+    // The zone says that it was filled, and nothing came of it.
+    assert!(board.not_drawn[0].reason.contains("no copper"));
 
     let square = "(pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2))";
     let zone = |more: &str| {
@@ -741,4 +742,57 @@ fn a_board_that_turns_into_too_much_is_refused() {
         }
     ));
     assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
+}
+
+/// A small file must not take minutes or all the memory.
+#[test]
+fn a_tangle_of_lines_is_refused() {
+    let mut at = 1_u64;
+    let mut random = || {
+        at = at
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (at >> 40) % 200_000
+    };
+    let points: Vec<String> = (0..5_000)
+        .map(|_| format!("(xy {}.1 {}.1)", random() / 1_000, random() / 1_000))
+        .collect();
+    let area = format!(
+        "(gr_poly (pts {}) (stroke (width 0) (type solid)) (fill solid) (layer \"F.Cu\"))",
+        points.join(" ")
+    );
+    let started = std::time::Instant::now();
+    assert!(matches!(on(&area), Err(Error::LimitExceeded { .. })));
+    // Many that are each below the limit, and one with so many sides that counting takes long.
+    let some = |n: usize| {
+        format!(
+            "(gr_poly (pts {}) (stroke (width 0) (type solid)) (fill solid) (layer \"F.Cu\"))",
+            points[..n].join(" ")
+        )
+    };
+    assert!(on(&some(300)).is_ok());
+    assert!(matches!(
+        on(&some(300).repeat(40)),
+        Err(Error::LimitExceeded { .. })
+    ));
+    let comb: Vec<String> = (0..60_000)
+        .map(|n| format!("(xy {}.{:04} {})", n / 10_000, n % 10_000, n % 2 * 100))
+        .collect();
+    let comb = format!(
+        "(gr_poly (pts {}) (stroke (width 0) (type solid)) (fill solid) (layer \"F.Cu\"))",
+        comb.join(" ")
+    );
+    assert!(matches!(on(&comb), Err(Error::LimitExceeded { .. })));
+    // One that crosses itself once is fine.
+    let bow = "(pts (xy 0 0) (xy 2 2) (xy 2 0) (xy 0 2))";
+    let bow = on(&format!(
+        "(gr_poly {bow} (stroke (width 0) (type solid)) (fill solid) (layer \"F.Cu\"))"
+    ));
+    assert!((bow.unwrap().layers[0].geometry.area_mm2() - 2.0).abs() < 1e-3);
+    // Ends that are close to each other and do not meet.
+    let line = "(gr_line (start 1.0005 1.0005) (end 1.0195 1.0195) (stroke (width 0.1) \
+                (type solid)) (layer \"Edge.Cuts\"))";
+    let many = line.repeat(30_000);
+    let _ = on(&many);
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }

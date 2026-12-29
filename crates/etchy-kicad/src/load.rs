@@ -3,8 +3,8 @@
 use etchy_core::Board;
 
 use crate::{
-    as_board, draw, millimetres, objects, parse, version_profile, without_drawings, Error, Object,
-    UNFILLED,
+    as_board, draw, draw::is_kept_free, list_name, millimetres, objects, parse, version_profile,
+    without_drawings, Error, Node, Object, UNFILLED,
 };
 
 /// What read a board, for reports. The same for both sides, whatever KiCad saved them.
@@ -22,6 +22,8 @@ pub struct LoadedBoard {
     pub objects: Result<Vec<Object>, Error>,
     /// The KiCad that saved it, such as 9.
     pub saved_by: u8,
+    /// Whether there is a zone that KiCad fills, so that its fill can be out of date.
+    pub has_fills: bool,
     /// Drawings with something on them that are not compared.
     pub left_out: Vec<String>,
     /// What is in the file and not in the board.
@@ -70,10 +72,13 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
     let saved_by = version_profile(&parsed)?.producer_major;
     let drawn = draw(&parsed)?;
     let mut board = as_board(&drawn);
-    let left_out = without_drawings(&mut board);
+    let mut left_out = without_drawings(&mut board);
+    left_out.sort();
+    let is_compared = |name: &String| board.layers.iter().any(|l| l.label == *name);
     let mut warnings = Vec::new();
     for gap in &drawn.not_drawn {
-        if gap.reason == UNFILLED && !allow_unfilled_zones {
+        let is_needed = gap.layer.as_ref().is_none_or(is_compared);
+        if gap.reason == UNFILLED && is_needed && !allow_unfilled_zones {
             return Err(LoadError::Unfilled(gap.layer.clone()));
         }
         // What is missing on a layer that is not compared does not matter.
@@ -98,13 +103,55 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
             millimetres(-at.y),
         ));
     }
+    let has_fills = has_fills(&parsed.root);
     Ok(LoadedBoard {
+        has_fills,
         board,
         objects: objects(&parsed),
         saved_by,
         left_out,
         warnings,
     })
+}
+
+fn has_fills(node: &Node) -> bool {
+    let own = node.as_list().unwrap_or_default();
+    own.iter().any(|n| match list_name(n) {
+        Some("zone") => !is_kept_free(n),
+        Some("footprint") => has_fills(n),
+        _ => false,
+    })
+}
+
+/// What to say about the design rules beside two boards, which etchy's own reader does not follow.
+/// Those of KiCad 10 can change the openings in the mask and the paste.
+pub fn rules_warning(old: Option<&str>, new: Option<&str>) -> Option<String> {
+    let of = |rules: Option<&str>| -> Vec<String> {
+        // A comment starts at the start of a line.
+        let lines = rules.unwrap_or_default().lines().map(str::trim);
+        lines
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(Into::into)
+            .collect()
+    };
+    let (old, new) = (of(old), of(new));
+    let names = ["solder_mask", "solder_paste"];
+    let opens = |rules: &[String]| {
+        rules
+            .iter()
+            .any(|l| names.iter().any(|name| l.contains(name)))
+    };
+    if !opens(&old) && !opens(&new) {
+        return None;
+    }
+    let differ = match old == new {
+        true => "",
+        false => ", and they are different for the two boards",
+    };
+    Some(format!(
+        "the design rules (.kicad_dru) change openings in the mask or paste, which {READER} does \
+         not do{differ}. Use KiCad 10 to compare those layers"
+    ))
 }
 
 #[cfg(test)]
@@ -132,9 +179,40 @@ mod tests {
         let loaded = load(&board(&line("Edge.Cuts", "solid")), false).unwrap();
         assert!(loaded.warnings[0].contains("2 open ends, the first at 0, 0"));
 
+        // A zone that is filled and has copper on one of its layers only is not a reason to stop.
+        let half = "(zone (net 0) (net_name \"\") (layers \"F.Cu\" \"B.Cu\") (fill yes) (filled_areas_thickness no) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))) (filled_polygon (layer \"F.Cu\") (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        let loaded = load(&board(half), false).unwrap();
+        assert!(
+            loaded.warnings[0].contains("no copper on this layer"),
+            "{:?}",
+            loaded.warnings
+        );
+        assert!(loaded.has_fills);
+        let free = "(zone (net 0) (net_name \"\") (layer \"F.Cu\") (keepout (tracks not_allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        assert!(!load(&board(free), false).unwrap().has_fills);
+        // A drawing is not compared.
+        let drawn = "(zone (net 0) (net_name \"\") (layer \"F.Fab\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        assert!(load(&board(drawn), false).is_ok());
+
         let zone = "(zone (net 0) (net_name \"\") (layer \"F.Cu\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
         let error = load(&board(zone), false).unwrap_err();
         assert_eq!(error, LoadError::Unfilled(Some("F.Cu".into())));
         assert_eq!(load(&board(zone), true).unwrap().warnings.len(), 1);
+    }
+
+    #[test]
+    fn rules_that_change_openings_are_said() {
+        let rule = |by: &str| {
+            format!("(version 1)\n(rule a (constraint solder_mask_expansion (opt {by}mm)))\n")
+        };
+        let (a, b) = (rule("0.05"), rule("0.3"));
+        let said = |old, new| rules_warning(old, new).unwrap_or_default();
+        assert!(said(Some(&*a), Some(&*b)).contains("they are different"));
+        assert!(said(Some(&*a), None).contains("they are different"));
+        assert!(said(Some(&*a), Some(&*a)).contains("Use KiCad 10"));
+        assert!(!said(Some(&*a), Some(&*a)).contains("different"));
+        let other =
+            "(version 1)\n# solder_mask_expansion\n(rule b (constraint clearance (min 1mm)))";
+        assert_eq!(rules_warning(Some(other), None), None);
     }
 }

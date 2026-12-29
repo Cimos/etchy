@@ -74,24 +74,48 @@ enum Item {
     Char(char, Raise),
     BarFrom,
     BarTo,
+    Tab,
+    /// A mark starts or ends.
+    NewPart,
 }
 
-/// Takes `~{bar}`, `^{up}` and `_{down}` apart, also one in another.
+/// Takes `~{bar}`, `^{up}` and `_{down}` apart, also one in another. One that never ends is not a
+/// mark, but the characters that it is written with.
 fn items(line: &str) -> Vec<Item> {
+    let chars: Vec<char> = line.chars().collect();
+    let is_mark = |n: usize| {
+        matches!(chars[n], '~' | '^' | '_') && chars.get(n + 1).is_some_and(|c| *c == '{')
+    };
+    // The marks that end. Other brackets go in pairs too.
+    let mut ends = vec![false; chars.len()];
+    let mut open: Vec<Option<usize>> = Vec::new();
+    for (n, c) in chars.iter().enumerate() {
+        match c {
+            '{' => open.push(n.checked_sub(1).filter(|n| is_mark(*n))),
+            '}' => {
+                if let Some(Some(mark)) = open.pop() {
+                    ends[mark] = true;
+                }
+            }
+            _ => {}
+        }
+    }
     let mut out = Vec::new();
     let mut open: Vec<Option<(char, Raise)>> = Vec::new();
     let mut raise = Raise::No;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut n = 0;
+    while let Some(c) = chars.get(n).copied() {
+        n += 1;
         match c {
-            '~' | '^' | '_' if chars.peek() == Some(&'{') => {
-                chars.next();
+            '~' | '^' | '_' if ends[n - 1] => {
+                n += 1;
                 open.push(Some((c, raise)));
                 match c {
                     '~' => out.push(Item::BarFrom),
                     '^' => raise = Raise::Up,
                     _ => raise = Raise::Down,
                 }
+                out.push(Item::NewPart);
             }
             '{' => {
                 open.push(None);
@@ -101,20 +125,46 @@ fn items(line: &str) -> Vec<Item> {
                 Some(Some((kind, before))) => {
                     raise = before;
                     if kind == '~' {
-                        out.push(Item::BarTo);
+                        // Nothing under it, no bar.
+                        if matches!(out[..], [.., Item::BarFrom, Item::NewPart]) {
+                            out.truncate(out.len() - 2);
+                        } else {
+                            out.push(Item::BarTo);
+                        }
                     }
+                    out.push(Item::NewPart);
                 }
                 _ => out.push(Item::Char(c, raise)),
             },
+            '\t' => out.push(Item::Tab),
             _ => out.push(Item::Char(c, raise)),
         }
     }
     out
 }
 
+/// Counts the characters since the last mark, as a tab goes to the next fourth column from there.
+#[derive(Default)]
+struct Columns {
+    from: f64,
+    count: usize,
+}
+
+impl Columns {
+    /// Where a tab ends. It is as wide as in a text that is not raised.
+    fn tab(&mut self, wide: f64) -> f64 {
+        let column = (self.count / 4 + 1) * 4 - 1;
+        self.count = column + 1;
+        self.from + (column as f64 * UNITS + SPACE) * wide
+    }
+}
+
+/// How wide a space is.
+const SPACE: f64 = 16.0;
+
 /// Writes out the characters that KiCad has names for, as they mean something in its files.
 pub(crate) fn without_names(text: &str) -> String {
-    const NAMES: [(&str, &str); 11] = [
+    const NAMES: [(&str, &str); 12] = [
         ("{slash}", "/"),
         ("{backslash}", "\\"),
         ("{dblquote}", "\""),
@@ -125,6 +175,7 @@ pub(crate) fn without_names(text: &str) -> String {
         ("{bar}", "|"),
         ("{space}", " "),
         ("{return}", "\n"),
+        ("{tab}", "\t"),
         ("{brace}", "{"),
     ];
     let mut out = String::with_capacity(text.len());
@@ -170,10 +221,22 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
     for (n, row) in rows.iter().enumerate() {
         let items = items(row);
         let mut wide = 0.0;
+        let mut columns = Columns::default();
         for item in &items {
-            if let Item::Char(c, raise) = item {
-                let glyph = glyph(*c).ok_or(*c)?;
-                wide += (glyph.to - glyph.from) * size_of(*raise) * sx;
+            match item {
+                Item::Char(c, raise) => {
+                    let glyph = glyph(*c).ok_or(*c)?;
+                    wide += (glyph.to - glyph.from) * size_of(*raise) * sx;
+                    columns.count += 1;
+                }
+                Item::Tab => wide = columns.tab(sx),
+                Item::NewPart => {
+                    columns = Columns {
+                        from: wide,
+                        count: 0,
+                    }
+                }
+                Item::BarFrom | Item::BarTo => {}
             }
         }
         let side = style.pen / 1.52;
@@ -190,9 +253,12 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
             false => x,
         };
         let mut bars = Vec::new();
+        let mut columns = Columns { from: x, count: 0 };
         for item in items {
             match item {
                 Item::BarFrom => bars.push(x),
+                Item::Tab => x = columns.tab(sx),
+                Item::NewPart => columns = Columns { from: x, count: 0 },
                 Item::BarTo => {
                     let from = bars.pop().unwrap_or(x);
                     let (up, trim) = (style.height * 1.23, style.width * 0.1);
@@ -217,6 +283,7 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
                         out.push(line.iter().map(at).collect());
                     }
                     x += (glyph.to - glyph.from) * size * sx;
+                    columns.count += 1;
                 }
             }
         }

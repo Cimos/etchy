@@ -31,6 +31,8 @@ CHANGES = {
 }
 # KiCad 7 and 9 both draw this one with another glyph than the list says.
 INSTEAD = {0x444: "PHI_SMALL_VAR"}
+# KiCad 7 and 9 both draw this one lower than the glyph is.
+LOWER = {0x7E: 11}
 # KiCad 7 and 9 draw these in different ways, so etchy says that it has no shape for them.
 LEFT_OUT = {0x238, 0x239, 0x1F98, 0x2298}
 
@@ -151,6 +153,7 @@ def main():
         library[name] = (letters[name][0], symbols[name][1] | letters[name][1])
     chars = characters(texts["charlist_without_CJK.txt"].splitlines(), library)
     for code, ((left, right), strokes) in sorted(chars.items()):
+        strokes = [[(x, y + LOWER.get(code, 0)) for x, y in s] for s in strokes]
         lines = ("".join(letter(x) + letter(y) for x, y in s) for s in strokes if s)
         print(f"{code:X} {letter(left)}{letter(right)}", *lines)
 

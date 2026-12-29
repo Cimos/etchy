@@ -359,6 +359,29 @@ jobs:
           new: ${{ env.OLD }}
           build-from-source: ${{ matrix.build-from-source }}
 
+      # A runner has no KiCad, so etchy reads the boards itself. Not in the release leg until
+      # there is a release that can.
+      - name: Run the Action (KiCad boards)
+        id: kicad
+        if: matrix.build-from-source == 'true'
+        uses: ./
+        with:
+          old: corpus/native/kicad/mad_rp2040/old/Mad_RP2040.kicad_pcb
+          new: corpus/native/kicad/mad_rp2040/new/Mad_RP2040.kicad_pcb
+          fail-on-diff: "false"
+          upload-report: "false"
+          build-from-source: "true"
+
+      - name: Check the KiCad boards
+        if: matrix.build-from-source == 'true'
+        env:
+          CHANGED: ${{ steps.kicad.outputs.changed }}
+          REPORT: ${{ steps.kicad.outputs.report-dir }}
+        run: |
+          set -euo pipefail
+          [ "$CHANGED" = "true" ]
+          grep -q 'objects changed: 9 footprints' "$REPORT/summary.md"
+
       - name: Check gate and no-change results
         env:
           GATE: ${{ steps.gate.outcome }}

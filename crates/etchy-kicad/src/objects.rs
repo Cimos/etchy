@@ -27,10 +27,13 @@ pub enum ObjectKind {
     Keepout,
     /// A zone that KiCad made by itself where a track meets a pad.
     Teardrop,
+    /// What the board says about all vias that do not say it themselves.
+    Setting,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::Setting,
         Self::Footprint,
         Self::Pad,
         Self::Track,
@@ -51,6 +54,7 @@ impl ObjectKind {
             Self::Zone => "zone",
             Self::Keepout => "keepout",
             Self::Teardrop => "teardrop",
+            Self::Setting => "setting",
         }
     }
 }
@@ -202,13 +206,23 @@ pub fn objects(board: &ParsedBoard) -> Result<Vec<Object>, Error> {
     {
         nets.insert(parse_i64(value(own, 1)?)?, short(word(own, 2), own)?);
     }
-    let mut out = Vec::new();
+    let setup = field(&board.root, "setup");
+    let vias = ViaRules::of(setup.map(items).unwrap_or_default(), &ViaRules::default())?;
+    let mut out = vec![Object {
+        kind: ObjectKind::Setting,
+        name: "vias of the board".into(),
+        id: String::new(),
+        at: None,
+        bounds: None,
+        fields: vias.fields(&ViaRules::default()),
+        pads: Vec::new(),
+    }];
     for node in board.root.as_list().unwrap_or_default() {
         out.push(match list_name(node) {
             Some("footprint") => footprint(node, &nets)?,
             Some("segment") => line(node, ObjectKind::Track, &nets)?,
             Some("arc") => line(node, ObjectKind::Arc, &nets)?,
-            Some("via") => via(node, &nets)?,
+            Some("via") => via(node, &nets, &vias)?,
             Some("zone") => zone(node, &nets)?,
             _ => continue,
         });
@@ -235,10 +249,12 @@ fn word(node: &Node, at: usize) -> &str {
     items(node).get(at).and_then(Node::text).unwrap_or_default()
 }
 
-/// The words of a field, such as the layers.
+/// The words of a field, such as the layers. Their order means nothing, and versions of KiCad write
+/// them in different ones.
 fn words(node: &Node, name: &str) -> String {
     let own = field(node, name).map(items).unwrap_or_default();
-    let words: Vec<&str> = own.iter().skip(1).filter_map(Node::text).collect();
+    let mut words: Vec<&str> = own.iter().skip(1).filter_map(Node::text).collect();
+    words.sort_by_key(|w| (w.starts_with("B."), !w.starts_with("F."), *w));
     words.join(", ")
 }
 
@@ -375,6 +391,11 @@ fn footprint(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error>
         out.bounds = [out.bounds, pad.bounds].into_iter().flatten().reduce(both);
         out.pads.push(pad);
     }
+    for own in items(node).iter().filter(|n| list_name(n) == Some("zone")) {
+        let mut zone = zone(own, nets)?;
+        zone.name = format!("{} {}", out.name, zone.kind.name()).trim().into();
+        out.pads.push(zone);
+    }
     Ok(out)
 }
 
@@ -400,7 +421,16 @@ fn pad(
         ),
         ("layers", words(node, "layers")),
         ("net", net(node, nets)?),
+        // KiCad 9 and later drop the number of a hole without copper, as nothing connects to it.
+        (
+            "number",
+            match word(node, 2) {
+                "np_thru_hole" => String::new(),
+                _ => short(word(node, 1), node)?,
+            },
+        ),
     ]);
+    add_unused(node, &mut fields);
     // These are compared as they are written, if they are there.
     for (name, field_name) in [
         ("drill", "drill"),
@@ -415,9 +445,16 @@ fn pad(
         ("paste ratio", "solder_paste_margin_ratio"),
         ("clearance", "clearance"),
         ("zone connection", "zone_connect"),
-        ("unused layers removed", "remove_unused_layers"),
-        ("end layers kept", "keep_end_layers"),
         ("layers with another shape", "padstack"),
+        ("property", "property"),
+        ("mask", "tenting"),
+        ("gap of the spokes", "thermal_gap"),
+        // KiCad 7 has another name for it.
+        ("width of the spokes", "thermal_width"),
+        ("width of the spokes", "thermal_bridge_width"),
+        ("angle of the spokes", "thermal_bridge_angle"),
+        ("length in the part", "die_length"),
+        ("delay in the part", "die_delay"),
     ] {
         if let Some(own) = field(node, field_name) {
             fields.insert(name, written(own));
@@ -468,7 +505,9 @@ impl Written {
     }
 
     fn add_items(&mut self, node: &Node) {
-        for (n, own) in items(node).iter().skip(1).enumerate() {
+        // KiCad 10 writes out that islands are taken away, which older ones do without a word.
+        let is_usual = |n: &&Node| list_name(n) != Some("island_removal_mode") || word(n, 1) != "0";
+        for (n, own) in items(node).iter().skip(1).filter(is_usual).enumerate() {
             if n > 0 {
                 self.push(" ");
             }
@@ -487,6 +526,19 @@ impl Written {
                 Err(_) => self.push(text),
             }
             return;
+        }
+        // KiCad 7 and later ones have other words for the same.
+        if let [name, own] = items(node) {
+            let word = match own.as_atom() {
+                Some("solid" | "yes") => "yes",
+                Some("none" | "no") => "no",
+                _ => "",
+            };
+            if name.as_atom() == Some("fill") && !word.is_empty() {
+                self.push("(fill ");
+                self.push(word);
+                return self.push(")");
+            }
         }
         self.push("(");
         for (n, own) in items(node).iter().enumerate() {
@@ -553,7 +605,86 @@ fn line(node: &Node, kind: ObjectKind, nets: &BTreeMap<i64, String>) -> Result<O
     })
 }
 
-fn via(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
+/// What is done to vias besides the hole and its copper: `None` for a side is what the board says.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ViaRules(BTreeMap<(&'static str, &'static str), bool>);
+
+impl ViaRules {
+    const NAMES: [(&'static str, &'static str); 4] = [
+        ("covering", "covered"),
+        ("plugging", "plugged"),
+        ("capping", "capped"),
+        ("filling", "filled"),
+    ];
+
+    /// Reads them from a via or from the setup of the board. KiCad 10 writes `none` for what the
+    /// board says, and KiCad 9 leaves it out.
+    fn of(own: &[Node], board: &Self) -> Result<Self, Error> {
+        let mut out = board.clone();
+        let (front, back) = crate::draw::covers(own)?;
+        for (side, answer) in [(" in front", front), (" on the back", back)] {
+            if let Some(answer) = answer {
+                out.0.insert(("covered by the mask", side), answer);
+            }
+        }
+        for (name, said) in Self::NAMES {
+            let Some(node) = crate::optional_node(own, name)? else {
+                continue;
+            };
+            for word in &items(node)[1..] {
+                let (side, word) = match list_name(word) {
+                    Some("front") => (" in front", value(word, 1)?),
+                    Some("back") => (" on the back", value(word, 1)?),
+                    Some(_) => return Err(invalid(name, node.span)),
+                    None => ("", word),
+                };
+                match word.text() {
+                    Some("yes") => out.0.insert((said, side), true),
+                    Some("no") => out.0.insert((said, side), false),
+                    Some("none") => None,
+                    _ => return Err(invalid(name, node.span)),
+                };
+            }
+        }
+        Ok(out)
+    }
+
+    /// Those that are not as in `usual`. The mask covers vias, and nothing else is done to them,
+    /// if nobody says so.
+    fn fields(&self, usual: &Self) -> BTreeMap<&'static str, String> {
+        let of = |rules: &Self, key: &(&'static str, &'static str)| -> bool {
+            let is_mask = key.0 == "covered by the mask";
+            rules.0.get(key).copied().unwrap_or(is_mask)
+        };
+        let mut out: BTreeMap<&'static str, String> = BTreeMap::new();
+        for key in self.0.keys().filter(|key| of(self, key) != of(usual, key)) {
+            let said = out.entry(key.0).or_default();
+            if !said.is_empty() {
+                said.push_str(", ");
+            }
+            said.push_str(&(yes_or_no(of(self, key)) + key.1));
+        }
+        out
+    }
+}
+
+/// Whether a setting is there and does not say no. KiCad 7 has some without a word, which means
+/// yes.
+fn is_set(node: &Node, name: &str) -> bool {
+    field(node, name).is_some_and(|n| word(n, 1) != "no")
+}
+
+/// Newer versions of KiCad write out a no, and older ones nothing.
+fn add_unused(node: &Node, fields: &mut BTreeMap<&'static str, String>) {
+    if is_set(node, "remove_unused_layers") {
+        fields.insert("unused layers removed", "yes".into());
+    }
+    if is_set(node, "keep_end_layers") {
+        fields.insert("end layers kept", "yes".into());
+    }
+}
+
+fn via(node: &Node, nets: &BTreeMap<i64, String>, board: &ViaRules) -> Result<Object, Error> {
     let at = point(node, "at")?;
     let sort = items(node).iter().skip(1).filter_map(Node::as_atom);
     let sort: Vec<&str> = sort.filter(|w| *w != "locked").collect();
@@ -573,24 +704,11 @@ fn via(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         ),
         ("locked", yes_or_no(is_locked(node))),
     ]);
-    for (name, field_name) in [
-        ("covered by the mask", "tenting"),
-        ("covered", "covering"),
-        ("plugged", "plugging"),
-        ("capped", "capping"),
-        ("filled", "filling"),
-        ("unused layers removed", "remove_unused_layers"),
-        ("end layers kept", "keep_end_layers"),
-        ("layers with another shape", "padstack"),
-    ] {
-        if let Some(own) = field(node, field_name) {
-            let own = written(own);
-            // KiCad 10 writes these out for every via, and none is the same as nothing.
-            let is_nothing = |w: &str| matches!(w, "no" | "none" | "(front" | "(back");
-            if !own.replace(')', "").split(' ').all(is_nothing) {
-                fields.insert(name, own);
-            }
-        }
+    let own = ViaRules::of(items(node), board)?;
+    fields.append(&mut own.fields(board));
+    add_unused(node, &mut fields);
+    if let Some(own) = field(node, "padstack") {
+        fields.insert("layers with another shape", written(own));
     }
     Ok(Object {
         kind: ObjectKind::Via,
@@ -686,7 +804,12 @@ pub fn compare_objects(old: &[Object], new: &[Object]) -> ObjectChanges {
         let (a, b) = (of(old, kind), of(new, kind));
         let a: Vec<&Object> = a.into_iter().map(|n| &old[n]).collect();
         let b: Vec<&Object> = b.into_iter().map(|n| &new[n]).collect();
+        let before = out.unchanged;
         pair_up(&a, &b, &mut out);
+        // Every board has it, and nobody drew it.
+        if kind == ObjectKind::Setting {
+            out.unchanged = before;
+        }
     }
     out.changes.sort_by(|a, b| {
         let key = |c: &Change| {
@@ -822,12 +945,14 @@ fn differ(old: &Object, new: &Object, out: &mut ObjectChanges) {
         let (a, b) = (of(old), of(new));
         // Nobody can read these, so only that they changed is said.
         let is_long = matches!(*name, "border" | "saved fill" | "custom shape");
-        let said = |own: String| {
-            if is_long && own != "none" {
-                String::new()
-            } else {
-                own
-            }
+        // One that was not there before, or is not any more, can be told.
+        let is_none = |own: &str| own.is_empty() || own == "none";
+        let is_one_gone = is_none(&a) != is_none(&b);
+        let said = |own: String| match is_long {
+            true if is_none(&own) => "none".to_string(),
+            true if is_one_gone => "there".to_string(),
+            true => String::new(),
+            false => own,
         };
         (a != b).then(|| FieldChange {
             field: name,

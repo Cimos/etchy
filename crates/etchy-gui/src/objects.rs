@@ -240,7 +240,7 @@ mod tests {
     }
 
     fn board(label: &str, body: &str) -> LoadedBoard {
-        board_from_kicad_file(label.into(), &file(20221018, body), false).unwrap()
+        board_from_kicad_file(label.into(), &file(20221018, body), false, None).unwrap()
     }
 
     fn via(x: u32) -> String {
@@ -317,11 +317,10 @@ mod tests {
         };
         assert!(diff.layers.iter().any(|l| l.is_changed()));
         assert_eq!(list.found.unwrap().changes.len(), 2);
+        // Nothing is said about the fill of zones, as there are none.
         let said = &diff.report.warnings;
-        assert!(
-            said.iter().any(|w| w == etchy_kicad::FILL_NOT_CHECKED),
-            "{said:?}"
-        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Read with etchy's own reader"));
     }
 
     /// A board that KiCad plotted is read again if etchy had to read the other one.
@@ -334,6 +333,8 @@ mod tests {
         plotted.kicad = Some(std::sync::Arc::new(KicadBoard {
             objects: Ok(Vec::new()),
             is_own: false,
+            has_fills: false,
+            rules: None,
             left_out: Vec::new(),
         }));
         plotted.native = Some(std::sync::Arc::new(NativeInfo {

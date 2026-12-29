@@ -25,6 +25,10 @@ pub(crate) struct KicadBoard {
     pub(crate) objects: Result<Vec<etchy_kicad::Object>, String>,
     /// Whether etchy drew the board, and no KiCad plotted it.
     pub(crate) is_own: bool,
+    /// Whether it has zones with a fill, which can be out of date.
+    pub(crate) has_fills: bool,
+    /// The text of the design rules beside it.
+    pub(crate) rules: Option<String>,
     pub(crate) left_out: Vec<String>,
 }
 
@@ -33,6 +37,7 @@ pub(crate) fn board_from_kicad_file(
     label: String,
     bytes: &[u8],
     allow_unfilled_zones: bool,
+    rules: Option<String>,
 ) -> Result<LoadedBoard, etchy_kicad::LoadError> {
     let loaded = etchy_kicad::load(bytes, allow_unfilled_zones)?;
     Ok(LoadedBoard {
@@ -43,6 +48,8 @@ pub(crate) fn board_from_kicad_file(
         kicad: Some(std::sync::Arc::new(KicadBoard {
             objects: loaded.objects.map_err(|e| e.to_string()),
             is_own: true,
+            has_fills: loaded.has_fills,
+            rules,
             left_out: loaded.left_out,
         })),
         #[cfg(not(target_arch = "wasm32"))]
@@ -359,7 +366,8 @@ fn with_one_reader(
         };
         let bytes = std::fs::read(&native.file)?;
         // KiCad read it, so zones without copper are allowed or there are none.
-        let mut board = board_from_kicad_file(b.label.clone(), &bytes, true)?;
+        let mut board =
+            board_from_kicad_file(b.label.clone(), &bytes, true, rules_beside(&native.file))?;
         board.native = Some(std::sync::Arc::new(NativeInfo {
             read_with: etchy_kicad::READER.into(),
             left_out: Vec::new(),
@@ -477,7 +485,7 @@ pub(crate) fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow:
     };
     add_load_warnings(&mut d, old, new);
     if let [Some(o), Some(n)] = own {
-        let notes = own_reader_notes(&o.left_out, &n.left_out);
+        let notes = own_reader_notes(o, n);
         d.report.warnings.splice(0..0, notes);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -500,22 +508,36 @@ pub(crate) fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow:
 }
 
 /// What there is to know about boards that etchy read by itself.
-fn own_reader_notes(old: &[String], new: &[String]) -> [String; 2] {
+fn own_reader_notes(old: &KicadBoard, new: &KicadBoard) -> Vec<String> {
     let list = |layers: &[String]| match layers {
         [] => "none".to_string(),
         layers => layers.join(", "),
     };
-    let left_out = match old == new {
-        true => list(old),
-        false => format!("old {}; new {}", list(old), list(new)),
+    let (old_out, new_out) = (&old.left_out, &new.left_out);
+    let left_out = match old_out == new_out {
+        true => list(old_out),
+        false => format!("old {}; new {}", list(old_out), list(new_out)),
     };
-    [
-        etchy_kicad::FILL_NOT_CHECKED.into(),
-        format!(
-            "Read with {}. Layers left out: {left_out}.",
-            etchy_kicad::READER
-        ),
-    ]
+    let mut notes = Vec::new();
+    if old.has_fills || new.has_fills {
+        notes.push(etchy_kicad::FILL_NOT_CHECKED.into());
+    }
+    notes.extend(etchy_kicad::rules_warning(
+        old.rules.as_deref(),
+        new.rules.as_deref(),
+    ));
+    notes.push(format!(
+        "Read with {}. Layers left out: {left_out}.",
+        etchy_kicad::READER
+    ));
+    notes
+}
+
+/// The design rules in the file beside a board.
+#[cfg(not(target_arch = "wasm32"))]
+fn rules_beside(board: &std::path::Path) -> Option<String> {
+    let rules = std::fs::read(board.with_extension("kicad_dru")).ok()?;
+    Some(String::from_utf8_lossy(&rules).into_owned())
 }
 
 /// Two KiCad boards with the same drill files, some of them empty, so that holes are only
@@ -551,7 +573,7 @@ pub(crate) fn single_from_source(src: &LoadedSource) -> anyhow::Result<BoardDiff
             let mut d = etchy_core::view_single(&b.board)?;
             d.report.warnings.splice(0..0, b.warnings.iter().cloned());
             if let Some(own) = b.kicad.as_ref().filter(|k| k.is_own) {
-                let notes = own_reader_notes(&own.left_out, &own.left_out);
+                let notes = own_reader_notes(own, own);
                 d.report.warnings.splice(0..0, notes);
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -742,7 +764,7 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
         files.sort_by(|a, b| opening::revision_cmp(&a.0, &b.0));
         let read = |(name, bytes): &(String, Vec<u8>)| -> anyhow::Result<LoadedSource> {
             let label = derive_label(std::path::Path::new(name));
-            let board = board_from_kicad_file(label, bytes, false);
+            let board = board_from_kicad_file(label, bytes, false, None);
             Ok(LoadedSource::Board(
                 board.map_err(|e| anyhow::anyhow!("{name}: {e}"))?,
             ))
@@ -988,7 +1010,7 @@ fn own_reader(
 ) -> anyhow::Result<LoadedSource> {
     use etchy_convert::ConvertError::UnfilledZones;
     let bytes = std::fs::read(path)?;
-    match board_from_kicad_file(label, &bytes, how.allow_unfilled_zones) {
+    match board_from_kicad_file(label, &bytes, how.allow_unfilled_zones, rules_beside(path)) {
         Ok(mut board) => {
             board.native = Some(std::sync::Arc::new(NativeInfo {
                 read_with: etchy_kicad::READER.into(),
@@ -1072,6 +1094,8 @@ pub(crate) fn load_source_any(
             kicad: Some(std::sync::Arc::new(KicadBoard {
                 objects,
                 is_own: false,
+                has_fills: false,
+                rules: None,
                 left_out: Vec::new(),
             })),
             label,

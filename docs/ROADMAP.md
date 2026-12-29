@@ -42,9 +42,9 @@ altium_monkey the user has installed. Design in
 [`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
 A schematic is also checked against its board. All of it works in the command line and
 the viewer.
-**Being built:** a KiCad board reader that needs no other program (#122,
-[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)),
-and later Altium `.PcbDoc` boards.
+**New in 0.9.0:** a KiCad board reader that needs no other program (#122,
+[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)). It can't draw everything
+yet, and says what is missing. **Later:** Altium `.PcbDoc` boards.
 
 ---
 
@@ -53,7 +53,7 @@ and later Altium `.PcbDoc` boards.
 Time estimates are deliberately omitted (solo, open-source cadence); milestones
 are ordered by dependency and each is independently shippable.
 
-### Where we are — 2026-12-27
+### Where we are — 2026-12-29
 
 Phase 0, M1, M2, and **M3 are all done**, and the **GUI shell redesign has
 merged** (requirements in [`REQUIREMENTS.md`](REQUIREMENTS.md) §6–§9, spec in
@@ -92,6 +92,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.6.0 — changes on the sheet | ✅ done | Changed parts and nets shown on the drawn schematic sheet, beside the list, for KiCad and Altium; released 2026-12-27 |
 | 0.7.0 — release zips | ✅ done | Two release zips are matched, compared and checked for what is missing; the viewer starts small; released 2026-12-27 |
 | 0.8.0 — one board out of a panel | ✅ done | A single board is found on a panel by its holes, cut out and compared, with the evidence for it; released 2026-12-28 |
+| 0.9.0 — KiCad boards without KiCad | ✅ done | etchy reads and draws boards of KiCad 7, 9 and 10 by itself, on the command line, in the viewer and on the web, and lists the changed footprints, pads, tracks, vias and zones (#122); released 2026-12-29 |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the

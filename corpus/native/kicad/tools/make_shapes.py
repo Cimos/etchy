@@ -210,6 +210,13 @@ def font_board() -> str:
         text = "".join(map(chr, codes[n:n + 64]))
         effects = "(effects (font (size 1 1) (thickness 0.1)) (justify left))"
         parts.append(f'  (gr_text "{text}" (at 10 {10 + n // 32} 0) (layer "F.SilkS") {uid()} {effects})')
+    # Those that mean something, tabs, and marks that never end.
+    odd = ["~ ^ _ { } $", "A{tab}V", "ABCD{tab}V", "A{tab}{tab}V", "A B C{tab}V", "x_{A}{tab}V", "V^{A{tab}V}", "V{tab}",
+           "A~{ab", "x^{a", "x_{ab c", "A~{}B", "q~{V^{V}", "~{V{V}V}", "~{V~{V}", "^{V_{V}", "V}V", "~{V}V}", "~{ }V"]
+    for n, text in enumerate(odd):
+        for m, across in enumerate([" (justify left)", "", " (justify right mirror)"]):
+            effects = f"(effects (font (size 1 1.2) (thickness 0.1)){across})"
+            parts.append(f'  (gr_text "{text}" (at {30 + 40 * m} {100 + 3 * n} 0) (layer "F.SilkS") {uid()} {effects})')
     return "\n".join(parts) + "\n)\n"
 
 

@@ -911,6 +911,8 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // derived from the same computation (#258): stdout can no longer say
     // "differences found" while the process exits 0 unqualified.
     let mut verdict = gate.verdict(&report, waived.as_ref());
+    // A check of the fill alone does not say what to make of changed objects.
+    let is_gated = verdict.configured;
     if cli.fail_on_stale_fill {
         let native = native
             .as_ref()
@@ -932,7 +934,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         verdict.configured = true;
         verdict.objects = (changed > most).then_some(changed);
         verdict.passed &= changed <= most;
-    } else if !verdict.configured && objects.is_some_and(|n| n > 0) {
+    } else if !is_gated && objects.is_some_and(|n| n > 0) {
         verdict.passed = false;
     }
     if verdict.configured {

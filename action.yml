@@ -13,10 +13,10 @@ branding:
 
 inputs:
   old:
-    description: Directory of the OLD revision's Gerber/Excellon files.
+    description: Folder of the OLD revision's Gerber/Excellon files, or a .kicad_pcb file. No KiCad is needed.
     required: true
   new:
-    description: Directory of the NEW revision's Gerber/Excellon files.
+    description: Folder of the NEW revision's Gerber/Excellon files, or a .kicad_pcb file.
     required: true
   fail-on-diff:
     description: Fail the step when differences are found (exit 1). Set false to report only.
@@ -28,9 +28,9 @@ inputs:
     default: "false"
   version:
     description: >-
-      etchy release to run, as a tag like v0.8.0, or "latest". Empty (the
+      etchy release to run, as a tag like v0.9.0, or "latest". Empty (the
       default) uses the tag the Action itself is pinned to (`uses:
-      Cimos/etchy@v0.8.0` runs v0.8.0), or the latest release when the Action
+      Cimos/etchy@v0.9.0` runs v0.9.0), or the latest release when the Action
       is used at a branch or SHA.
     required: false
     default: ""

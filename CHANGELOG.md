@@ -9,13 +9,16 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
 ### Added
 - KiCad boards are compared without KiCad, if it is not installed: etchy now has its own reader for boards that KiCad 7, 9
   or 10 has saved. It draws copper, mask, paste, silkscreen, outline and holes as KiCad plots them. What it can't draw yet
   is named in a warning: dimensions, fonts of their own, text that is cut out of an area, and pads or vias with copper only on
   the layers that use it. `--board-reader kicad` and `built-in` choose one (#122).
-- A list of what changed on a KiCad board: footprints, pads, tracks, vias, zones and keepouts, with what is different about
-  each. `--no-objects` leaves it out.
+- A list of what changed on a KiCad board: footprints, pads, tracks, vias, zones, keepouts and what the board says about vias,
+  with what is different about each. `--no-objects` leaves it out.
+- The GitHub Action compares two `.kicad_pcb` files, with no KiCad on the runner.
 - Viewer: KiCad boards open without KiCad too, also in the web viewer. A new Objects panel lists what changed. Click a row to
   mark it on the board, or double-click to go there.
 
@@ -609,7 +612,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/Cimos/etchy/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Cimos/etchy/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Cimos/etchy/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Cimos/etchy/compare/v0.5.2...v0.6.0
