@@ -1519,9 +1519,14 @@ fn mark_tree(consumption: &mut Consumption, node: &Node) {
 
 mod board;
 mod draw;
+mod objects;
 mod text;
 pub use board::{as_board, match_layers};
 pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn};
+pub use objects::{
+    compare_objects, millimetres, objects, Change, FieldChange, Object, ObjectChanges, ObjectKind,
+    Status,
+};
 
 #[cfg(test)]
 mod tests;

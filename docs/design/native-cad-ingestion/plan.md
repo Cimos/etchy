@@ -15,9 +15,11 @@ rectangles, polygons, curves, tracks, pads, vias, saved zones and holes are draw
 the test boards to 3 um, or to 8 um where KiCad writes a round pad as a polygon. The copper, holes, mask and
 paste of both Mad_RP2040 boards match their released files. Text is drawn with KiCad's own font, and all
 characters match. Still to do: text boxes, dimensions, other fonts, zones in footprints, pads and vias with
-copper only on the layers that use it and the object list. The board's outline is checked for gaps, and
-comparing both Mad_RP2040 board files gives the changes of their Gerbers. Nothing is wired into the command
-line or the viewer until then.
+copper only on the layers that use it. The board's outline is checked for gaps, and comparing both Mad_RP2040
+board files gives the changes of their Gerbers. The list of changed footprints, pads, tracks, vias and zones
+is there too. Its rows are only paired by reference, by ID, or by the same shape in the same place; the search
+for near ones in NCAD-OBJ-3 and 4 is left out, as it guesses. Nothing is wired into the command line or the
+viewer until then.
 
 ## Release proposal
 
