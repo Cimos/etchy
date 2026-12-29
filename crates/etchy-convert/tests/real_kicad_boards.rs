@@ -945,7 +945,7 @@ fn every_fixture_plots() {
         board_from_bytes(board.files).unwrap();
         read += 1;
     }
-    assert_eq!(read, 15);
+    assert_eq!(read, 17);
 }
 
 /// What etchy adds to one side only must read as no holes at all.

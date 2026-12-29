@@ -1537,6 +1537,7 @@ fn mark_tree(consumption: &mut Consumption, node: &Node) {
 
 mod board;
 mod draw;
+mod joints;
 mod load;
 mod objects;
 mod text;

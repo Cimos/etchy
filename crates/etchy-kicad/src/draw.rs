@@ -11,6 +11,7 @@ use etchy_core::geo::{Contour, PolygonSet, Pt};
 use etchy_core::geom;
 use etchy_core::DrillTools;
 
+use crate::joints::{self, Joint, Shape};
 use crate::text::{self, Style};
 use crate::{
     decode_tables, invalid, list_name, parse_f64, parse_mm_nm, value, Error, Layer, LayerKind,
@@ -116,6 +117,7 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
         points_left: most_points,
         crossings_left: MOST_CROSSINGS,
         looks_left: MOST_LOOKS,
+        joints: has_unused_layers(&board.root).then(Vec::new),
     };
     for node in board.root.as_list().unwrap_or_default().iter().skip(1) {
         let Some(name) = list_name(node) else {
@@ -140,6 +142,7 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
             _ => return Err(unknown("kicad_pcb", name, node.span)),
         }
     }
+    sheet.add_used_copper()?;
     // KiCad fills gaps in the mask that are narrower than this.
     if let Some(web) = tables.setup.solder_mask_min_width_nm.filter(|w| *w > 0) {
         let half = (web <= WIDEST_WEB).then_some(web / 2);
@@ -267,7 +270,10 @@ fn stack(layers: &[Layer], span: Span) -> Result<Vec<&str>, Error> {
     }
     let is_in_order = |(n, name): (usize, &&str)| *name == format!("In{}.Cu", n + 1);
     match (front, back) {
-        (Some(front), Some(back)) if inner.iter().enumerate().all(is_in_order) => {
+        // KiCad has at most 32 of them.
+        (Some(front), Some(back))
+            if inner.len() <= 30 && inner.iter().enumerate().all(is_in_order) =>
+        {
             Ok([vec![front], inner, vec![back]].concat())
         }
         _ => Err(invalid("copper layer", span)),
@@ -453,6 +459,9 @@ struct Sheet<'a> {
     /// How often lines of one area may still cross each other.
     crossings_left: usize,
     looks_left: usize,
+    /// What tracks, vias and pads touch, with the copper of each. Only kept if a via or pad is only
+    /// on the layers that use it.
+    joints: Option<Vec<(Joint, Vec<Contour>, Span)>>,
 }
 
 impl Sheet<'_> {
@@ -487,7 +496,75 @@ impl Sheet<'_> {
             _ => vec![from, to],
         };
         let layer = record.layer()?;
+        if let (Some(joints), Some(depth)) = (
+            &mut self.joints,
+            self.stack.iter().position(|l| *l == layer),
+        ) {
+            let joint = Joint {
+                on: 1 << depth,
+                always: 1 << depth,
+                copper: vec![Shape {
+                    points: path.clone(),
+                    is_area: false,
+                    round: width / 2.0,
+                }],
+                hole: None,
+            };
+            joints.push((joint, Vec::new(), node.span));
+        }
         self.add(layer, line(&path, width).collect(), node.span)
+    }
+
+    /// Adds a via or a pad to its copper layers, or keeps it for later if that depends on what
+    /// touches it.
+    fn add_copper(
+        &mut self,
+        record: &Record,
+        on: u64,
+        contours: Vec<Contour>,
+        copper: Vec<Shape>,
+        hole: Option<Shape>,
+    ) -> Result<(), Error> {
+        let span = record.node.span;
+        let mut always = on;
+        if let Some(joints) = &mut self.joints {
+            if record.leaves_out_layers()? && hole.is_some() {
+                // It can still be on the first and last layer that it goes through.
+                always = record.connected_zones(&self.stack)? & on;
+                if record.is_on("keep_end_layers")? && on != 0 {
+                    always |= 1 << on.trailing_zeros();
+                    always |= 1 << (63 - on.leading_zeros());
+                }
+            }
+            let own = Joint {
+                on,
+                always,
+                copper,
+                hole,
+            };
+            joints.push((own, contours.clone(), span));
+        }
+        for depth in (0..self.stack.len()).filter(|n| always >> n & 1 == 1) {
+            self.add(self.stack[depth], contours.clone(), span)?;
+        }
+        Ok(())
+    }
+
+    fn add_used_copper(&mut self) -> Result<(), Error> {
+        let joints = self.joints.take().unwrap_or_default();
+        let Some((_, _, span)) = joints.first() else {
+            return Ok(());
+        };
+        let (own, rest): (Vec<Joint>, Vec<_>) =
+            joints.iter().map(|(j, c, s)| (j.clone(), (c, *s))).unzip();
+        let used = joints::used(&own, &mut self.looks_left).ok_or_else(|| too_much(*span))?;
+        for ((joint, used), (contours, span)) in own.iter().zip(used).zip(rest) {
+            let more = used & !joint.always;
+            for depth in (0..self.stack.len()).filter(|n| more >> n & 1 == 1) {
+                self.add(self.stack[depth], contours.clone(), span)?;
+            }
+        }
+        Ok(())
     }
 
     fn footprint(&mut self, node: &Node) -> Result<(), Error> {
@@ -1038,14 +1115,18 @@ impl Sheet<'_> {
                 self.add(layer, vec![dot(at, open)], node.span)?;
             }
         }
-        if let Some(reason) = record.has_other_copper()? {
+        if let Some(reason) = record.has_other_copper(self.producer)? {
             self.skip("via", None, reason);
             return Ok(());
         }
-        for depth in from..=to {
-            self.add(self.stack[depth], vec![dot(at, size)], node.span)?;
-        }
-        Ok(())
+        let on = (from..=to).fold(0, |on, n| on | 1 << n);
+        let round = |size: f64| Shape {
+            points: vec![at],
+            is_area: false,
+            round: size / 2.0,
+        };
+        let copper = vec![round(size)];
+        self.add_copper(&record, on, vec![dot(at, size)], copper, Some(round(drill)))
     }
 
     fn hole(
@@ -1218,20 +1299,15 @@ impl Sheet<'_> {
         if is_plated && self.producer >= 9 && copper.contains(&true) {
             copper.fill(true);
         }
-        // It leaves out the ring of a hole that has none.
+        // KiCad leaves out a ring that is no larger than its hole.
         let is_bare = sort == "np_thru_hole"
             && matches!(shape, "circle" | "oval")
             && offset == (0.0, 0.0)
-            && hole
-                == Some(if shape == "circle" {
-                    (size.0, size.0)
-                } else {
-                    size
-                });
+            && hole.is_some_and(|(w, h)| size.0 <= w && size.1 <= h);
         if is_bare || !copper.contains(&true) {
             return Ok(());
         }
-        if let Some(reason) = record.has_other_copper()? {
+        if let Some(reason) = record.has_other_copper(self.producer)? {
             self.skip("pad", None, reason);
             return Ok(());
         }
@@ -1242,10 +1318,30 @@ impl Sheet<'_> {
                 return Ok(());
             }
         };
-        for depth in (0..copper.len()).filter(|n| copper[*n]) {
-            self.add(self.stack[depth], contours.clone(), node.span)?;
-        }
-        Ok(())
+        let on = copper.iter().enumerate();
+        let on = on.fold(0, |on, (n, is_on)| on | u64::from(*is_on) << n);
+        let area = |c: &Contour| Shape {
+            points: c.iter().map(|p| (p.x as f64, p.y as f64)).collect(),
+            is_area: true,
+            round: 0.0,
+        };
+        let shapes = match self.joints {
+            Some(_) => contours.iter().map(area).collect(),
+            None => Vec::new(),
+        };
+        // A hole without plating keeps its copper everywhere.
+        let hole = hole.filter(|_| is_plated).map(|(w, h)| {
+            let half = ((w - h).max(0.0) / 2.0, (h - w).max(0.0) / 2.0);
+            Shape {
+                points: vec![
+                    place.on_board((-half.0, -half.1)),
+                    place.on_board((half.0, half.1)),
+                ],
+                is_area: false,
+                round: w.min(h) / 2.0,
+            }
+        });
+        self.add_copper(&record, on, contours, shapes, hole)
     }
 
     /// The shape of a pad with its sides moved out by `by`.
@@ -1508,6 +1604,19 @@ fn saved_letters<'a>(
     areas.collect::<Result<_, _>>().map(Some)
 }
 
+/// Whether a via or a pad is only on the layers that use it.
+fn has_unused_layers(node: &Node) -> bool {
+    let own = node.as_list().unwrap_or_default();
+    own.iter().any(|n| match list_name(n) {
+        Some("footprint" | "via" | "pad") => has_unused_layers(n),
+        Some("remove_unused_layers") => {
+            let word = n.as_list().and_then(|l| l.get(1));
+            word.and_then(Node::text) != Some("no")
+        }
+        _ => false,
+    })
+}
+
 /// How far two lines of an outline may be apart and still meet, in nm. KiCad takes 0.01 mm.
 const JOINED: f64 = 10_000.0;
 
@@ -1700,17 +1809,39 @@ impl<'a> Record<'a> {
     }
 
     /// Why the copper of a pad or via is not the same on all its layers.
-    fn has_other_copper(&self) -> Result<Option<&'static str>, Error> {
+    fn has_other_copper(&self, producer: u8) -> Result<Option<&'static str>, Error> {
         if self.get("padstack")?.is_some() {
             return Ok(Some(LAYERED));
         }
-        let unused = self.get("remove_unused_layers")?;
-        // KiCad 7 has it without a value, and it means yes.
-        let is_unused = unused.is_some_and(|n| match n.as_list().and_then(|l| l.get(1)) {
-            Some(word) => word.text() != Some("no"),
-            None => true,
-        });
-        Ok(is_unused.then_some(UNUSED))
+        // What KiCad 6 does is not known.
+        Ok((producer == 6 && self.leaves_out_layers()?).then_some(UNUSED))
+    }
+
+    fn leaves_out_layers(&self) -> Result<bool, Error> {
+        self.is_on("remove_unused_layers")
+    }
+
+    /// KiCad 7 has such a setting without a value, and it means yes.
+    fn is_on(&self, field: &str) -> Result<bool, Error> {
+        Ok(self
+            .get(field)?
+            .is_some_and(|n| match n.as_list().and_then(|l| l.get(1)) {
+                Some(word) => word.text() != Some("no"),
+                None => true,
+            }))
+    }
+
+    /// The layers on which the fill of a zone reaches it, one bit for each. KiCad saves that.
+    fn connected_zones(&self, stack: &[&str]) -> Result<u64, Error> {
+        let Some(zones) = self.get("zone_layer_connections")? else {
+            return Ok(0);
+        };
+        let names = zones.as_list().unwrap_or_default().iter().skip(1);
+        names.filter_map(Node::text).try_fold(0, |on, name| {
+            let depth = stack.iter().position(|l| *l == name);
+            let depth = depth.ok_or_else(|| invalid("zone_layer_connections", zones.span))?;
+            Ok(on | 1 << depth)
+        })
     }
 
     fn get(&self, field: &str) -> Result<Option<&'a Node>, Error> {
