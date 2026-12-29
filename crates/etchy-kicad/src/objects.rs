@@ -360,7 +360,7 @@ impl Written {
             // A number is the same however many zeros it ends with. One that is far too large or
             // small for a board is not written with all its digits.
             match parse_f64(node) {
-                Ok(n) if n == 0.0 => self.push("0"),
+                Ok(0.0) => self.push("0"),
                 Ok(n) if (1e-9..1e12).contains(&n.abs()) => self.push(&format!("{n}")),
                 Ok(n) => self.push(&format!("{n:e}")),
                 Err(_) => self.push(text),
