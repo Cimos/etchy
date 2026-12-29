@@ -31,6 +31,8 @@ const WIDEST_WEB: i64 = 2_000_000;
 const FURTHEST_MOVE: f64 = 20_000_000.0;
 /// Points of a single pad whose sides move.
 const MOST_MOVED: usize = 50_000;
+/// Bytes of one text with its values filled in.
+const LONGEST_TEXT: usize = 100_000;
 /// Points in all that a board may turn into.
 const MOST_POINTS: usize = if cfg!(target_arch = "wasm32") {
     10_000_000
@@ -198,7 +200,8 @@ fn fields_of(items: &[Node]) -> BTreeMap<String, &str> {
 }
 
 /// Fills in `${REFERENCE}` and the like. `None` if one is not a field of the footprint, or has
-/// another one in it.
+/// another one in it. What gets too long is cut off after [`LONGEST_TEXT`], for the caller to
+/// refuse.
 fn with_values(text: &str, fields: &BTreeMap<String, &str>) -> Option<String> {
     let mut out = String::new();
     let mut rest = text;
@@ -211,6 +214,9 @@ fn with_values(text: &str, fields: &BTreeMap<String, &str>) -> Option<String> {
         }
         out.push_str(says);
         rest = after;
+        if out.len() > LONGEST_TEXT {
+            return Some(out);
+        }
     }
     Some(out + rest)
 }
@@ -712,6 +718,9 @@ impl Sheet<'_> {
             );
             return Ok(());
         };
+        if said.len() > LONGEST_TEXT {
+            return Err(too_much(node.span));
+        }
         let at = record.need("at")?;
         let turn = at
             .as_list()

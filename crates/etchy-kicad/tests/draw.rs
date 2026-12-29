@@ -569,6 +569,40 @@ fn a_mask_that_no_board_has_is_refused_at_once() {
 }
 
 #[test]
+fn values_are_filled_in_and_can_not_grow_without_end() {
+    let effects = "(effects (font (size 1 1) (thickness 0.1)))";
+    let with = |value: &str, text: &str| {
+        on(&format!(
+            "(footprint \"a\" (at 0 0) (layer \"F.Cu\") (property \"Value\" \"{value}\") \
+             (fp_text user \"{text}\" (at 0 0) (layer \"F.Cu\") {effects}))"
+        ))
+    };
+    let area = |value: &str, text: &str| {
+        let drawn = with(value, text).unwrap();
+        assert!(drawn.not_drawn.is_empty(), "{:?}", drawn.not_drawn);
+        drawn.layers[0].geometry.area_mm2()
+    };
+    assert_eq!(area("10k", "R ${VALUE}"), area("", "R 10k"));
+    assert_eq!(area("10k", "${value}"), area("", "10k"));
+    // What is not in the board is said, and so is a value in a value.
+    for (value, text) in [("", "${TITLE}"), ("${VALUE}", "${VALUE}"), ("", "${VALUE")] {
+        let drawn = with(value, text).unwrap();
+        assert_eq!(drawn.not_drawn.len(), 1, "{value} {text}");
+        assert!(drawn.not_drawn[0].reason.contains("not in the board"));
+    }
+    let start = std::time::Instant::now();
+    let error = with(&"M".repeat(1_000_000), &"${VALUE}".repeat(100_000)).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::LimitExceeded {
+            limit: LimitKind::DrawnPoints,
+            ..
+        }
+    ));
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+#[test]
 fn arcs_that_are_hardly_arcs_are_drawn() {
     let area = |fields: &str| {
         let body = format!("(gr_arc {fields} (width 0.2) (layer \"F.Cu\"))");
