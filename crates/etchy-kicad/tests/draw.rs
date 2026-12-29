@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use etchy_core::{diff_layer, is_no_wider_than, polygonize_gerber, PolygonSet, Shape};
+use etchy_core::{
+    diff_layer, is_no_wider_than, polygonize_gerber, resolve_excellon, PolygonSet, Shape,
+};
 use etchy_kicad::{draw, parse, Drawn, Error, LimitKind};
 
 fn corpus(path: &str) -> PathBuf {
@@ -17,9 +19,8 @@ fn drawn(path: &str) -> Drawn {
 }
 
 /// What KiCad has and etchy does not, or the other way round, if it is wider than `width` nm.
-fn differences(own: &PolygonSet, gerber: &Path, width: i64) -> Vec<Shape> {
-    let theirs = polygonize_gerber(&std::fs::read(gerber).unwrap()).unwrap();
-    let diff = diff_layer(&theirs, own);
+fn differences(own: &PolygonSet, theirs: &PolygonSet, width: i64) -> Vec<Shape> {
+    let diff = diff_layer(theirs, own);
     let all = diff.added.shapes.into_iter().chain(diff.removed.shapes);
     all.filter(|s| !is_no_wider_than(s, width)).collect()
 }
@@ -42,7 +43,8 @@ fn check(board: &str, oracle: &str, width: i64) -> BTreeMap<String, f64> {
         let Some(file) = files.remove(label).or_else(|| files.remove(name)) else {
             continue;
         };
-        let wrong = differences(&own.geometry, &file, width);
+        let theirs = polygonize_gerber(&std::fs::read(file).unwrap()).unwrap();
+        let wrong = differences(&own.geometry, &theirs, width);
         let first = wrong.first().and_then(|s| s.first()?.first());
         assert!(
             wrong.is_empty(),
@@ -132,6 +134,66 @@ fn a_real_board_is_as_kicad_plots_it() {
     assert!(drawn(board).not_drawn.is_empty());
 }
 
+/// KiCad writes pads of a custom shape, and round corners next to one that is cut off, as polygons
+/// with a corner every few degrees. They are up to this many nm inside the round shape.
+const POLYGONS: i64 = 8_000;
+
+/// Every drill file has the holes that are drawn, and there are no others. `files` are the
+/// plating, the first and last copper layer, and the file.
+fn check_holes(board: &str, files: &[(bool, &str, &str, &str)]) {
+    let drawn = drawn(board);
+    assert_eq!(drawn.holes.len(), files.len(), "{board}");
+    for (is_plated, from, to, file) in files {
+        let own = drawn
+            .holes
+            .iter()
+            .find(|h| (h.is_plated, h.from.as_str(), h.to.as_str()) == (*is_plated, *from, *to));
+        let own = &own
+            .unwrap_or_else(|| panic!("no holes for {file}"))
+            .geometry;
+        let theirs = resolve_excellon(&std::fs::read(corpus(file)).unwrap()).unwrap();
+        assert_eq!(own.shapes.len(), theirs.shapes.len(), "{file}");
+        assert!(!own.is_empty(), "{file}");
+        // KiCad rounds the places to 1 um.
+        let wrong = differences(own, &theirs, 2_000);
+        assert!(wrong.is_empty(), "{file}: {} differences", wrong.len());
+    }
+}
+
+#[test]
+fn every_pad_and_via_is_as_kicad_plots_it() {
+    let areas = check("fixtures/kicad7/pads.kicad_pcb", "oracles/pads", POLYGONS);
+    for layer in ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"] {
+        assert!(areas[layer] > 10.0, "{layer}: {areas:?}");
+    }
+    let file = "oracles/pads/drill/pads-";
+    check_holes(
+        "fixtures/kicad7/pads.kicad_pcb",
+        &[
+            (true, "F.Cu", "B.Cu", &format!("{file}PTH.drl")),
+            (false, "F.Cu", "B.Cu", &format!("{file}NPTH.drl")),
+            (true, "F.Cu", "In1.Cu", &format!("{file}front-in1.drl")),
+            (true, "In2.Cu", "B.Cu", &format!("{file}in2-back.drl")),
+        ],
+    );
+}
+
+/// KiCad plotted this board without its zones, which are not drawn yet.
+#[test]
+fn the_pads_and_vias_of_a_real_board_are_as_kicad_plots_them() {
+    let board = "mad_rp2040/new/Mad_RP2040.kicad_pcb";
+    let areas = check(board, "oracles/mad_rp2040_pads", POLYGONS);
+    assert_eq!(areas.len(), 4);
+    let file = "oracles/mad_rp2040_pads/drill/mad_rp2040_pads-";
+    check_holes(
+        board,
+        &[
+            (true, "F.Cu", "B.Cu", &format!("{file}PTH.drl")),
+            (false, "F.Cu", "B.Cu", &format!("{file}NPTH.drl")),
+        ],
+    );
+}
+
 #[test]
 fn what_is_not_drawn_is_counted() {
     let board = drawn("mad_rp2040/new/Mad_RP2040.kicad_pcb");
@@ -139,10 +201,16 @@ fn what_is_not_drawn_is_counted() {
         let own = board.not_drawn.iter().filter(|n| n.record == record);
         own.map(|n| n.count).sum()
     };
-    assert_eq!(
-        ["pad", "via", "zone", "gr_text"].map(count),
-        [470, 232, 486, 3]
-    );
+    assert_eq!(["zone", "gr_text"].map(count), [486, 3]);
+    // The openings in the mask and paste are missing, and nothing else of these.
+    for record in ["pad", "via"] {
+        let own = board.not_drawn.iter().filter(|n| n.record == record);
+        assert!(own.clone().count() == 1 && count(record) >= 232, "{record}");
+        assert!(
+            own.clone().all(|n| n.reason.contains("mask and paste")),
+            "{record}"
+        );
+    }
     assert!(count("property") > 0 && count("fp_text") > 0);
 }
 
@@ -210,6 +278,95 @@ fn what_can_not_be_drawn_says_why() {
     let private = "(footprint \"a\" (at 0 0) (private_layers \"F.Cu\") (layer \"B.Cu\") \
                    (fp_line (start 0 0) (end 1 0) (width 0.1) (layer \"F.Cu\")))";
     assert!(reason(private).contains("footprint editor"));
+}
+
+#[test]
+fn pads_that_make_no_sense_are_errors() {
+    let pad =
+        |fields: &str| format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") (pad \"1\" {fields}))");
+    let copper = "(at 0 0) (size 1 1) (layers \"F.Cu\")";
+    assert!(on(&pad(&format!("smd circle {copper}")))
+        .unwrap()
+        .not_drawn
+        .is_empty());
+    for (fields, says) in [
+        (format!("smd star {copper}"), "star"),
+        (format!("magic circle {copper}"), "magic"),
+        (format!("thru_hole circle {copper}"), "pad"),
+        (format!("thru_hole circle {copper} (drill 0)"), "pad"),
+        (format!("thru_hole circle {copper} (drill 1 2 3)"), "drill"),
+        (
+            format!("smd roundrect {copper} (roundrect_rratio 0.6)"),
+            "roundrect_rratio",
+        ),
+        (
+            format!("smd roundrect {copper} (chamfer_ratio 0.2) (chamfer middle)"),
+            "chamfer",
+        ),
+        (
+            format!("smd trapezoid {copper} (rect_delta 3 0)"),
+            "rect_delta",
+        ),
+        (format!("smd custom {copper}"), "options"),
+        (format!("smd circle {copper} (sparkle 1)"), "sparkle"),
+        (
+            "smd circle (at 0 0) (size 0 1) (layers \"F.Cu\")".into(),
+            "size",
+        ),
+        (
+            "smd circle (at 0 0) (size 1 1) (layers \"In9.Cu\")".into(),
+            "In9.Cu",
+        ),
+    ] {
+        let error = on(&pad(&fields)).unwrap_err().to_string();
+        assert!(error.contains(says), "{fields}: {error}");
+    }
+    let via = |layers: &str| format!("(via (at 0 0) (size 1) (drill 0.5) (layers {layers}))");
+    assert!(on(&via("\"F.Cu\" \"B.Cu\"")).is_ok());
+    for layers in ["\"F.Cu\" \"F.Cu\"", "\"F.Cu\" \"Edge.Cuts\"", "\"F.Cu\""] {
+        assert!(on(&via(layers)).is_err(), "{layers}");
+    }
+}
+
+/// KiCad 7 leaves the inner layers of such a pad empty, and KiCad 9 and 10 do not.
+#[test]
+fn a_plated_pad_on_both_sides_follows_the_kicad_that_saved_it() {
+    let pad = "(at 0 0) (size 1 1) (drill 0.5) (layers \"F&B.Cu\")";
+    let body =
+        format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") (pad \"1\" thru_hole circle {pad}))");
+    let text = String::from_utf8(board(&body)).unwrap();
+    let text = text.replace("(31 \"B.Cu\"", "(1 \"In1.Cu\" signal) (31 \"B.Cu\"");
+    for (version, has_ring) in [("20221018", false), ("20241229", true)] {
+        let drawn = draw(&parse(text.replace("20221018", version).as_bytes()).unwrap()).unwrap();
+        let empty: Vec<bool> = drawn.layers.iter().map(|l| l.geometry.is_empty()).collect();
+        assert_eq!(empty, [false, !has_ring, false, true], "{version}");
+    }
+}
+
+/// Which layers have copper is not in the file for these, so the hole is drawn and the copper
+/// is said to be missing.
+#[test]
+fn copper_that_depends_on_the_layer_is_said() {
+    let through = "(at 0 0) (size 1 1) (drill 0.5) (layers \"*.Cu\")";
+    for (field, says) in [
+        ("(remove_unused_layers)", Some("layers that use it")),
+        ("(remove_unused_layers yes)", Some("layers that use it")),
+        ("(remove_unused_layers no)", None),
+        ("(padstack (mode front_inner_back))", Some("another shape")),
+    ] {
+        for body in [
+            format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") (pad \"1\" thru_hole circle {through} {field}))"),
+            format!("(via (at 0 0) (size 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") {field})"),
+        ] {
+            let drawn = on(&body).unwrap();
+            assert_eq!(drawn.holes[0].geometry.shapes.len(), 1);
+            let own = drawn.not_drawn.iter().map(|n| n.reason.as_str());
+            let own: Vec<&str> = own.filter(|r| !r.contains("mask")).collect();
+            assert_eq!(own.len(), usize::from(says.is_some()), "{body}: {own:?}");
+            assert!(says.is_none_or(|says| own[0].contains(says)), "{own:?}");
+            assert_eq!(drawn.layers[0].geometry.is_empty(), says.is_some());
+        }
+    }
 }
 
 #[test]

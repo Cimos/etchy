@@ -50,6 +50,11 @@ each difference must be classified in `manifest.toml`.
 the Mad_RP2040 v0.0.1 board without its pads, vias, zones and texts, so that KiCad 9.0.7 plots only what
 `crates/etchy-kicad/src/draw.rs` draws. `crates/etchy-kicad/tests/draw.rs` compares every layer.
 
+`pads.kicad_pcb` has 19 forms of pads and three kinds of vias. `oracles/mad_rp2040_pads/` is what KiCad 9.0.7 exports of
+`mad_rp2040/new` without its zones and texts: `reduced(("zone", "gr_text", "fp_text", "property", "model", "dimension"))`
+in `tools/make_shapes.py`, then `pcb export gerbers --layers F.Cu,In1.Cu,In2.Cu,B.Cu --precision 6` and
+`pcb export drill --format excellon --excellon-units mm --excellon-separate-th`.
+
 ## Mad_RP2040 schematics
 
 `mad_rp2040_sheets/old/` and `mad_rp2040_sheets/new/` hold the schematic and project files of

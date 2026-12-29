@@ -1,0 +1,95 @@
+%TF.GenerationSoftware,KiCad,Pcbnew,7.0.11+dfsg-1build4*%
+%TF.CreationDate,2026-12-29T17:43:46+11:00*%
+%TF.ProjectId,pads,70616473-2e6b-4696-9361-645f70636258,rev?*%
+%TF.SameCoordinates,Original*%
+%TF.FileFunction,Copper,L3,Inr*%
+%TF.FilePolarity,Positive*%
+%FSLAX46Y46*%
+G04 Gerber Fmt 4.6, Leading zero omitted, Abs format (unit mm)*
+G04 Created by KiCad (PCBNEW 7.0.11+dfsg-1build4) date 2026-12-29 17:43:46*
+%MOMM*%
+%LPD*%
+G01*
+G04 APERTURE LIST*
+G04 Aperture macros list*
+%AMHorizOval*
+0 Thick line with rounded ends*
+0 $1 width*
+0 $2 $3 position (X,Y) of the first rounded end (center of the circle)*
+0 $4 $5 position (X,Y) of the second rounded end (center of the circle)*
+0 Add line between two ends*
+20,1,$1,$2,$3,$4,$5,0*
+0 Add two circle primitives to create the rounded ends*
+1,1,$1,$2,$3*
+1,1,$1,$4,$5*%
+%AMRotRect*
+0 Rectangle, with rotation*
+0 The origin of the aperture is its center*
+0 $1 length*
+0 $2 width*
+0 $3 Rotation angle, in degrees counterclockwise*
+0 Add horizontal line*
+21,1,$1,$2,0,0,$3*%
+G04 Aperture macros list end*
+%TA.AperFunction,ComponentPad*%
+%ADD10C,1.800000*%
+%TD*%
+%TA.AperFunction,ComponentPad*%
+%ADD11RotRect,1.800000X1.400000X35.000000*%
+%TD*%
+%TA.AperFunction,ComponentPad*%
+%ADD12HorizOval,1.400000X0.169047X0.362523X-0.169047X-0.362523X0*%
+%TD*%
+%TA.AperFunction,WasherPad*%
+%ADD13C,1.900000*%
+%TD*%
+%TA.AperFunction,ViaPad*%
+%ADD14C,0.800000*%
+%TD*%
+%TA.AperFunction,ViaPad*%
+%ADD15C,0.700000*%
+%TD*%
+G04 APERTURE END LIST*
+D10*
+%TO.N,N/C*%
+%TO.C,*%
+X40000000Y-42000000D03*
+D11*
+X44303103Y-41909842D03*
+D12*
+X48000000Y-42000000D03*
+D13*
+%TO.N,*%
+X40000000Y-46000000D03*
+%TD*%
+D10*
+%TO.N,N/C*%
+%TO.C,*%
+X71098046Y-41671615D03*
+D11*
+X74744378Y-39385365D03*
+D12*
+X77784505Y-37279432D03*
+D13*
+%TO.N,*%
+X73294137Y-45014844D03*
+%TD*%
+D10*
+%TO.N,N/C*%
+%TO.C,*%
+X38072739Y-70534477D03*
+D11*
+X39444796Y-74298841D03*
+D12*
+X40210646Y-78243520D03*
+D13*
+%TO.N,*%
+X34218217Y-71603430D03*
+%TD*%
+D14*
+%TO.N,signal*%
+X60000000Y-60000000D03*
+D15*
+X62000000Y-60000000D03*
+%TD*%
+M02*

@@ -219,6 +219,22 @@ oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,In1.Cu,In2.Cu,B.C
 expected_inventory = { segments = 1007, arcs = 34, footprints = 117, pads = 0, vias = 0, zones = 0, texts = 0 }
 differences = []
 
+[[fixtures]]
+id = "kicad7-pads"
+status = "present"
+path = "fixtures/kicad7/pads.kicad_pcb"
+sha256 = "b3d3afb30d44c8e0ca56f26617650bc679f6aa9aaf8a709c3566dc5bb7895f32"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "19 forms of pads on four copper layers, in footprints that are straight, turned and on the back, with through, blind and micro vias."
+oracle_commands = ["tools/export_oracle.sh fixtures/kicad7/pads.kicad_pcb oracles/pads"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 57, vias = 3, zones = 0, texts = 0 }
+differences = ["KiCad writes custom pads and round corners next to a cut one as polygons, up to 8 um inside the round shape.", "KiCad 9 and 10 give a plated pad on F&B.Cu a ring on the inner layers too, and KiCad 7 does not. etchy follows the version that saved the file."]
+
 [[slots]]
 id = "kicad6"
 status = "pending"

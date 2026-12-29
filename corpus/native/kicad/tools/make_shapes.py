@@ -51,6 +51,59 @@ def curves() -> str:
     return "\n".join(parts) + "\n)\n"
 
 
+def pads(side: str) -> list[str]:
+    """One of each form of pad, in rows, in a footprint on this side."""
+    top = f'"{side}.Cu"'
+    ring = '"*.Cu"'
+    poly = "(pts (xy 0.5 0.2) (xy 1.6 0.4) (xy 1.2 1.1))"
+    primitives = " ".join([
+        f"(gr_poly {poly} (width 0.1) (fill yes))",
+        "(gr_line (start 0 0) (end -1.4 0.9) (width 0.2))",
+        "(gr_arc (start -1 -0.4) (mid -0.4 -1.1) (end 0.4 -1) (width 0.15))",
+        "(gr_circle (center 1.2 -0.9) (end 1.5 -0.9) (width 0) (fill yes))",
+        "(gr_rect (start -1.6 -1.2) (end -1.2 -0.8) (width 0.1) (fill none))",
+    ])
+    rows = [
+        ("smd", "circle", "(size 1.2 1.2)", top, "", 10),
+        ("smd", "oval", "(size 2 1)", top, "", 20),
+        ("smd", "oval", "(size 0.8 2)", top, "", 200),
+        ("smd", "rect", "(size 1.6 0.9)", top, "", 77.7),
+        ("connect", "roundrect", "(size 2 1.2)", top, "(roundrect_rratio 0.25)", 0),
+        ("smd", "roundrect", "(size 1 2)", top, "(roundrect_rratio 0.5)", 45),
+        ("smd", "roundrect", "(size 2 1.4)", top, "(roundrect_rratio 0.2) (chamfer_ratio 0.3) (chamfer top_left bottom_right)", 30),
+        ("smd", "roundrect", "(size 1.4 2)", top, "(roundrect_rratio 0) (chamfer_ratio 0.25) (chamfer top_right)", 300),
+        ("smd", "trapezoid", "(size 1.8 1.2) (rect_delta 0.6 0)", top, "", 15),
+        ("smd", "trapezoid", "(size 1.8 1.2) (rect_delta 0 0.5)", top, "", 105),
+        ("smd", "custom", "(size 0.6 0.6)", top, f"(options (clearance outline) (anchor circle)) (primitives {primitives})", 25),
+        ("smd", "custom", "(size 0.8 0.5)", top, f"(options (clearance outline) (anchor rect)) (primitives {primitives})", 250),
+        ("thru_hole", "circle", "(size 1.8 1.8) (drill 0.9)", ring, "", 0),
+        ("thru_hole", "rect", "(size 1.8 1.4) (drill 0.8 (offset 0.3 0.1))", ring, "", 35),
+        ("thru_hole", "oval", "(size 2.2 1.4) (drill oval 1.4 0.7)", ring, "", 65),
+        ("thru_hole", "circle", "(size 1.5 1.5) (drill 0.7)", '"F&B.Cu"', "", 0),
+        ("np_thru_hole", "circle", "(size 1.1 1.1) (drill 1.1)", ring, "", 0),
+        ("np_thru_hole", "circle", "(size 1.9 1.9) (drill 1)", ring, "", 0),
+        ("np_thru_hole", "oval", "(size 2 1) (drill oval 2 1)", ring, "", 50),
+    ]
+    out = []
+    for n, (sort, shape, size, layers, more, turn) in enumerate(rows):
+        at = f"(at {4 * (n % 5) - 8} {4 * (n // 5) - 6} {turn})"
+        out.append(f'(pad "{n}" {sort} {shape} {at} {size} (layers {layers}) {more} {uid()})')
+    return out
+
+
+def pad_board() -> str:
+    parts = [HEAD.replace('    (31 "B.Cu"', '    (1 "In1.Cu" signal)\n    (2 "In2.Cu" power)\n    (31 "B.Cu"')]
+    for name, side, at in [("front", "F", "40 40 0"), ("turned", "F", "70 40 33.3"), ("back", "B", "40 70 285.5")]:
+        lines = "\n    ".join(pads(side))
+        parts.append(f'  (footprint "etchy:{name}" (layer "{side}.Cu") {uid()} (at {at})\n    {lines}\n  )')
+    parts += [
+        f'  (via (at 60 60) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1) {uid()})',
+        f'  (via blind (at 62 60) (size 0.7) (drill 0.3) (layers "B.Cu" "In2.Cu") (net 1) {uid()})',
+        f'  (via micro (at 64 60) (size 0.5) (drill 0.2) (layers "F.Cu" "In1.Cu") (net 1) {uid()})',
+    ]
+    return "\n".join(parts) + "\n)\n"
+
+
 def footprint(name: str, side: str, at: str, x: float) -> str:
     body = shapes("fp", f"{side}.SilkS", x, -2) + shapes("fp", f"{side}.Cu", x, 4)
     lines = "\n    ".join(body)
@@ -90,10 +143,12 @@ def made_up() -> str:
     return "\n".join(parts) + "\n)\n"
 
 
-def reduced() -> str:
-    """Leave out the records, by brackets, that are not a shape or a track."""
+DROP = ("pad", "via", "zone", "gr_text", "fp_text", "property", "model", "dimension")
+
+
+def reduced(drop: tuple[str, ...] = DROP) -> str:
+    """Leave out these records, by brackets."""
     text = (ROOT / "mad_rp2040/new/Mad_RP2040.kicad_pcb").read_text(encoding="utf-8")
-    drop = ("pad", "via", "zone", "gr_text", "fp_text", "property", "model", "dimension")
     out, at, token = [], 0, re.compile(r'"(?:\\.|[^"\\])*"|[()]')
     depth, skip = 0, None
     for m in token.finditer(text):
@@ -115,5 +170,6 @@ if __name__ == "__main__":
     folder = ROOT / "fixtures"
     (folder / "kicad7/shapes.kicad_pcb").write_text(made_up(), encoding="utf-8")
     (folder / "kicad7/curves.kicad_pcb").write_text(curves(), encoding="utf-8")
+    (folder / "kicad7/pads.kicad_pcb").write_text(pad_board(), encoding="utf-8")
     (folder / "kicad9").mkdir(exist_ok=True)
     (folder / "kicad9/mad_rp2040_shapes.kicad_pcb").write_text(reduced(), encoding="utf-8")
