@@ -227,6 +227,44 @@ fn arcs_that_are_hardly_arcs_are_drawn() {
 }
 
 #[test]
+fn numbers_at_the_limits_are_errors_and_not_nonsense() {
+    let line = |x: &str| format!("(gr_line (start {x} 0) (end 0 0) (width 0.1) (layer \"F.Cu\"))");
+    for x in [
+        "-9223372036854.775808",
+        "9223372036854.775807",
+        "-2147.483648",
+        "2147.483648",
+    ] {
+        assert!(
+            matches!(on(&line(x)), Err(Error::IntegerOverflow { .. })),
+            "{x}"
+        );
+    }
+    assert!(on(&line("-2147.483647")).is_ok());
+    // All but straight, and very long.
+    let arc = |fields: &str| on(&format!("(gr_arc {fields} (width 0.2) (layer \"F.Cu\"))"));
+    for middle in [
+        "0 0.000001",
+        "0.000001 0",
+        "0.000001 -0.000002",
+        "1000 1000.000001",
+    ] {
+        let fields = format!("(start -2000 -2000) (mid {middle}) (end 2000 2000)");
+        let corners = arc(&fields).unwrap().layers[0].geometry.bbox_nm().unwrap();
+        assert!(
+            corners.iter().all(|v| v.abs() < 2_001_000_000),
+            "{middle}: {corners:?}"
+        );
+    }
+    // The middle is past the end, so that the arc goes all the way round a huge circle.
+    let round = arc("(start 0 0) (mid 1000 0.01) (end 10 0)");
+    assert!(
+        matches!(round, Err(Error::IntegerOverflow { .. })),
+        "{round:?}"
+    );
+}
+
+#[test]
 fn a_filled_polygon_is_the_same_whichever_way_it_goes_round() {
     let area = |points: &str| {
         let body = format!("(gr_poly (pts {points}) (width 0) (fill solid) (layer \"F.Cu\"))");
@@ -262,5 +300,16 @@ fn a_board_that_turns_into_too_much_is_refused() {
             ..
         }
     ));
-    assert!(start.elapsed().as_secs() < 30);
+    // One polygon with as many arcs for its sides.
+    let sides = "(arc (start 0 0) (mid 1000 1000) (end 2000 0))".repeat(60_000);
+    let body = format!("(gr_poly (pts {sides}) (width 0) (fill solid) (layer \"F.Cu\"))");
+    let error = on(&body).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::LimitExceeded {
+            limit: LimitKind::DrawnPoints,
+            ..
+        }
+    ));
+    assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
 }

@@ -16,6 +16,11 @@ use crate::{
 
 /// KiCad keeps positions in 32 bits, so nothing on a board is further out.
 const FURTHEST: i64 = i32::MAX as i64;
+/// An arc can go further out than its ends, but not by this much on any board.
+const FURTHEST_DRAWN: i64 = 4 * FURTHEST;
+/// The radius in nm from which an arc is straight for all that matters. The numbers for its
+/// middle would not be exact any more.
+const LARGEST_RADIUS: f64 = 1e15;
 /// How far a curve and the lines that stand for it may be apart, in nm.
 const CURVE_ERROR: f64 = 1_000.0;
 /// Points in all that a board may turn into.
@@ -109,6 +114,13 @@ fn unknown(path: &str, token: &str, span: Span) -> Error {
     Error::UnknownMaterialRecord {
         path: path.into(),
         token: token.into(),
+        span,
+    }
+}
+
+fn too_much(span: Span) -> Error {
+    Error::LimitExceeded {
+        limit: LimitKind::DrawnPoints,
         span,
     }
 }
@@ -300,11 +312,15 @@ impl Sheet<'_> {
                 (vec![on(a), on((b.0, a.1)), on(b), on((a.0, b.1))], true)
             }
             "poly" => {
-                let points = record.points(half)?;
+                let points = record.points(half, self.points_left)?;
                 (points.into_iter().map(on).collect(), true)
             }
             _ => {
-                let points: Vec<P> = record.points(half)?.into_iter().map(on).collect();
+                let points: Vec<P> = record
+                    .points(half, self.points_left)?
+                    .into_iter()
+                    .map(on)
+                    .collect();
                 let [a, b, c, d] = points[..] else {
                     return Err(invalid(name, node.span));
                 };
@@ -324,12 +340,18 @@ impl Sheet<'_> {
         self.line(layer, &path, pen.width, node.span)
     }
 
+    fn spend(&mut self, points: usize, span: Span) -> Result<(), Error> {
+        let left = self.points_left.checked_sub(points);
+        self.points_left = left.ok_or_else(|| too_much(span))?;
+        Ok(())
+    }
+
     fn add(&mut self, layer: &str, contour: Contour, span: Span) -> Result<(), Error> {
-        self.points_left =
-            (self.points_left.checked_sub(contour.len())).ok_or(Error::LimitExceeded {
-                limit: LimitKind::DrawnPoints,
-                span,
-            })?;
+        self.spend(contour.len(), span)?;
+        let is_far = |p: &Pt| p.x.abs().max(p.y.abs()) > FURTHEST_DRAWN;
+        if contour.iter().any(is_far) {
+            return Err(Error::IntegerOverflow { span });
+        }
         let on = (self.on.get_mut(layer)).ok_or_else(|| Error::InvalidRecord {
             record: format!("layer {layer:?} that is not in the layer table,"),
             span,
@@ -349,6 +371,8 @@ impl Sheet<'_> {
     }
 
     fn area(&mut self, layer: &str, points: &[P], span: Span) -> Result<(), Error> {
+        // Filling takes work for each point, so they count before it too.
+        self.spend(points.len(), span)?;
         let contour = points.iter().map(|p| Pt::new(p.0 as i64, p.1 as i64));
         for own in etchy_core::fill(&[contour.collect()]) {
             self.add(layer, own, span)?;
@@ -437,7 +461,7 @@ impl<'a> Record<'a> {
     }
 
     /// The points of a polygon. A side of it can be an arc.
-    fn points(&self, half: f64) -> Result<Vec<P>, Error> {
+    fn points(&self, half: f64, most: usize) -> Result<Vec<P>, Error> {
         let mut out = Vec::new();
         let pts = self.need("pts")?;
         for node in pts.as_list().unwrap_or_default().iter().skip(1) {
@@ -449,6 +473,9 @@ impl<'a> Record<'a> {
                     out.extend(arc(a?, b?, c?, half));
                 }
                 _ => return Err(unknown(self.name, "pts", node.span)),
+            }
+            if out.len() > most {
+                return Err(too_much(node.span));
             }
         }
         match out.len() {
@@ -501,7 +528,7 @@ fn length(node: &Node) -> Result<f64, Error> {
 fn point(node: &Node, first: usize) -> Result<P, Error> {
     let at = |n: usize| {
         let nm = parse_mm_nm(value(node, n)?)?;
-        match nm.abs() <= FURTHEST {
+        match (-FURTHEST..=FURTHEST).contains(&nm) {
             true => Ok(nm as f64),
             false => Err(Error::IntegerOverflow { span: node.span }),
         }
@@ -519,14 +546,17 @@ fn arc(a: P, m: P, b: P, half: f64) -> Vec<P> {
     // From the start, so that the numbers stay small.
     let (mx, my, bx, by) = (m.0 - a.0, m.1 - a.1, b.0 - a.0, b.1 - a.1);
     let cross = mx * by - my * bx;
-    if cross == 0.0 {
+    let (mm, bb) = (mx * mx + my * my, bx * bx + by * by);
+    let (x, y) = (
+        (mm * by - bb * my) / (2.0 * cross),
+        (bb * mx - mm * bx) / (2.0 * cross),
+    );
+    // Straight, or as good as straight. With no radius at all this is not a number.
+    let is_round = x.hypot(y) < LARGEST_RADIUS;
+    if !is_round {
         return vec![a, m, b];
     }
-    let (mm, bb) = (mx * mx + my * my, bx * bx + by * by);
-    let centre = (
-        a.0 + (mm * by - bb * my) / (2.0 * cross),
-        a.1 + (bb * mx - mm * bx) / (2.0 * cross),
-    );
+    let centre = (a.0 + x, a.1 + y);
     let mut path = to_points(geom::stroke_arc_points(
         a.0,
         a.1,
