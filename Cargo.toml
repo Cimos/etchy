@@ -59,3 +59,8 @@ proptest = "1"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The shapes are joined in here, and without this the tests that draw whole boards take minutes.
+# Checks for overflow stay on.
+[profile.dev.package.etchy-core]
+opt-level = 1

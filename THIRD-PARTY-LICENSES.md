@@ -27,6 +27,9 @@ into it or downloaded by it. etchy's tests run it in KiCad's official container 
   Hack, Noto Emoji, emoji-icon-font), covered by OFL-1.1 / Ubuntu-font-1.0 via
   the upstream crate.
 
+- **Newstroke**, the line font of KiCad, by Vladimir Uryvaev and others — `crates/etchy-kicad/font/newstroke.txt`,
+  released under CC0. Taken from KiCad's glyph libraries and not from its GPL source file; see the `README.md` beside it.
+
 ## Bundled sample data
 
 - **Demo board** — `crates/etchy-gui/assets/demo/{old,new}/`: the author's own

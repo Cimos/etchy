@@ -13,7 +13,8 @@ reader itself still needs no other program.
 **Where it is, 2026-12-29:** PR 1 to 5 are merged. Layers, footprint transforms, lines, arcs, circles, rectangles,
 polygons, curves, tracks, pads, vias, saved zones and holes are drawn, and match KiCad 7 and 9 on the test boards to 3 um, or to
 8 um where KiCad writes a round pad as a polygon. The copper,
-holes, mask and paste of both Mad_RP2040 boards match their released files. Still to do: text, zones in footprints, joining
+holes, mask and paste of both Mad_RP2040 boards match their released files. Text is drawn with
+KiCad's own font, and all characters match. Still to do: text boxes, dimensions, other fonts, zones in footprints, joining
 `Edge.Cuts` into closed lines, pads and vias with copper only on the layers that use it, and the placement layer.
 Nothing is wired into the command line or the viewer until then.
 
