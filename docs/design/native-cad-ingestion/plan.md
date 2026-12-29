@@ -19,7 +19,9 @@ copper only on the layers that use it. The board's outline is checked for gaps, 
 board files gives the changes of their Gerbers. The list of changed footprints, pads, tracks, vias and zones
 is there too. Its rows are only paired by reference, by ID, or by the same shape in the same place; the search
 for near ones in NCAD-OBJ-3 and 4 is left out, as it guesses. Nothing is wired into the command line or the
-viewer until then.
+viewer until then. All 25 demo boards of KiCad 7 and 10 that are in the format of KiCad 7 or 9 and below 6 MB
+were compared with the Gerbers of those versions, with `examples/against_gerbers.rs`: every file is the same,
+apart from dimensions, fonts of their own and text that is cut out, which etchy says it did not draw.
 
 ## Release proposal
 

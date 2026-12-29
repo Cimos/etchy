@@ -602,6 +602,22 @@ fn values_are_filled_in_and_can_not_grow_without_end() {
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
 
+/// KiCad writes a filled shape without a border with a width of -1 nm.
+#[test]
+fn a_border_that_is_not_drawn_is_no_width() {
+    let square = "(gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2))";
+    let with = |width: &str| {
+        on(&format!(
+            "{square} (stroke (width {width}) (type solid)) (fill solid) (layer \"F.Cu\"))"
+        ))
+    };
+    assert_eq!(
+        with("-0.000001").unwrap().layers[0].geometry.area_mm2(),
+        4.0
+    );
+    assert!(with("-0.1").is_err());
+}
+
 #[test]
 fn arcs_that_are_hardly_arcs_are_drawn() {
     let area = |fields: &str| {

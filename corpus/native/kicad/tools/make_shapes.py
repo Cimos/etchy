@@ -174,6 +174,8 @@ def texts(prefix: str, layer: str, x: float, y: float) -> list[str]:
             add(f"Eg{n}{m}", 8 * n, 4 * m, justify=f"{across} {down}".strip())
     add("two\\nlines gj", 0, 14, justify="left top")
     add("three\\nlines\\nof it", 10, 14)
+    add("end\\n", 22, 18)
+    add("end\\n\\n", 27, 18, justify="bottom")
     add("in\\nright", 20, 14, justify="right bottom")
     add("wide W", 0, 22, size="1 2")
     add("tall T", 9, 22, size="2 1", pen="0.12")
