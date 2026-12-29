@@ -567,13 +567,17 @@ fn options_for_other_inputs_are_refused() {
         assert_eq!(ran.code, 2, "{ran:?}");
         assert!(ran.stderr.contains("PDF inputs only"), "{ran:?}");
     }
-    for args in [
-        &["a", "b", "new/main.kicad_pcb"][..],
-        &[PAIR[0], PAIR[1], "--git"],
+    // Refs that git does not know, and files where refs belong.
+    for (args, says) in [
+        (
+            &["a", "b", "new/main.kicad_pcb"][..],
+            "a:new/main.kicad_pcb",
+        ),
+        (&[PAIR[0], PAIR[1], "--git"], "with git refs"),
     ] {
         let ran = b.etchy(args);
         assert_eq!(ran.code, 2, "{ran:?}");
-        assert!(ran.stderr.contains("git refs"), "{ran:?}");
+        assert!(ran.stderr.contains(says), "{ran:?}");
     }
     assert_eq!(b.read("log.txt"), "");
 }
