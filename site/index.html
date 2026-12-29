@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>etchy — PCB visual &amp; geometric diff</title>
-<meta name="description" content="etchy is a fast, open-source PCB diff tool. Point it at two revisions of a fab pack, or of a KiCad or Altium design, and it shows — and measures — exactly what changed.">
+<title>etchy — compare Gerber files and PCB revisions, free and open source</title>
+<meta name="description" content="Compare two revisions of a PCB: Gerber and drill files, KiCad or Altium designs. See and measure what changed on every layer. Free, open source, and runs offline on Windows, macOS and Linux.">
 <link rel="icon" href="assets/brand/etchy-favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/brand/etchy-favicon-16.png" sizes="16x16" type="image/png">
 <link rel="icon" href="assets/brand/etchy-favicon-32.png" sizes="32x32" type="image/png">
@@ -12,12 +12,32 @@
 <link rel="apple-touch-icon" href="assets/brand/etchy-app-icon-180.png">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://cimos.github.io/etchy/">
-<meta property="og:title" content="etchy — PCB visual &amp; geometric diff">
-<meta property="og:description" content="Point etchy at two revisions of a board's fab output, or of a KiCad or Altium design. It shows — and measures — exactly what changed.">
+<meta property="og:title" content="etchy — compare Gerber files and PCB revisions, free and open source">
+<meta property="og:description" content="Compare two revisions of a PCB: Gerber and drill files, KiCad or Altium designs. See and measure what changed on every layer. Free, open source, and runs offline on Windows, macOS and Linux.">
 <meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="etchy PCB visual and geometric diff">
+<link rel="sitemap" type="application/xml" href="sitemap.xml">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "SoftwareApplication",
+ "name": "etchy",
+ "applicationCategory": "DeveloperApplication",
+ "operatingSystem": "Windows, macOS, Linux",
+ "description": "Compare two revisions of a PCB: Gerber and drill files, KiCad or Altium designs. See and measure what changed on every layer. Free, open source, and runs offline on Windows, macOS and Linux.",
+ "url": "https://cimos.github.io/etchy/",
+ "downloadUrl": "https://github.com/Cimos/etchy/releases/latest",
+ "license": "https://github.com/Cimos/etchy/blob/main/LICENSE-MIT",
+ "screenshot": "https://cimos.github.io/etchy/assets/example/etchy-mad-rp2040-overview.png",
+ "offers": {
+  "@type": "Offer",
+  "price": "0",
+  "priceCurrency": "USD"
+ }
+}
+</script>
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
 <link rel="preload" href="assets/fonts/zilla-slab-700.woff2" as="font" type="font/woff2" crossorigin>
@@ -248,6 +268,15 @@
         <path d="M300 220 H620"/>
       </g>
     </svg>
+  </section>
+
+  <section id="guides">
+    <span class="label">What do you want to compare?</span>
+    <div class="cards">
+      <div class="card"><h3><a href="compare-gerber-files.html" style="color:inherit">Gerber files</a></h3><p>Two folders or zips of fab files. See what changed before you order. <a href="compare-gerber-files.html" style="color:var(--copper-1)">How to compare Gerbers</a></p></div>
+      <div class="card"><h3><a href="kicad-pcb-diff.html" style="color:inherit">KiCad boards and schematics</a></h3><p>Straight from the design files, with changed nets, parts and copper. <a href="kicad-pcb-diff.html" style="color:var(--copper-1)">How to compare KiCad files</a></p></div>
+      <div class="card"><h3><a href="altium-compare.html" style="color:inherit">Altium releases</a></h3><p>Two release zips, and what is missing in one of them. No licence needed. <a href="altium-compare.html" style="color:var(--copper-1)">How to compare Altium releases</a></p></div>
+    </div>
   </section>
 
   <section id="example">

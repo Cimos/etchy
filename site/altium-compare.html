@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare Altium releases and projects without Altium | etchy</title>
+<meta name="description" content="Compare two Altium release zips layer by layer, see what is missing, and compare schematics by parts and nets. Free, open source, offline, no Altium licence needed.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://cimos.github.io/etchy/altium-compare.html">
+<meta property="og:title" content="Compare Altium releases and projects without Altium | etchy">
+<meta property="og:description" content="Compare two Altium release zips layer by layer, see what is missing, and compare schematics by parts and nets. Free, open source, offline, no Altium licence needed.">
+<meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="etchy PCB visual and geometric diff">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/brand/etchy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/brand/etchy-favicon-32.png" sizes="32x32" type="image/png">
+<link rel="stylesheet" href="assets/fonts/fonts.css">
+<link rel="stylesheet" href="assets/page.css">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Do I need Altium to compare two releases?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. The Gerbers and drill files in the release are enough."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Are my files uploaded?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. etchy runs on your own computer and works without a network."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I compare a KiCad design with an Altium one?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. It compares two revisions of the same board, from the same program."
+   }
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<div class="wrap">
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="etchy — home">
+      <svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="etchy logo"><defs><linearGradient id="cu" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cu)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cu)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cu)"/></svg>
+    </a>
+    <nav class="navlinks" aria-label="primary">
+      <a class="home" href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a class="gh" href="https://github.com/Cimos/etchy" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main-content">
+  <div class="lead">
+    <h1>Compare two Altium releases without Altium</h1>
+    <p>Open two release zips as Altium writes them. etchy finds the Gerbers that belong together, compares them layer by layer, and lists what one release has and the other does not. No Altium licence is needed.</p>
+    <div class="get"><a class="first" href="https://github.com/Cimos/etchy/releases/latest">Download etchy</a><a href="https://github.com/Cimos/etchy">See it on GitHub</a></div>
+  </div>
+  <section id="zips">
+    <span class="eyebrow">Release zips</span>
+    <h2>Drop in both zips</h2>
+    <ul>
+      <li>A release with several variants often has the same Gerbers many times. etchy reads each different set once.</li>
+      <li>It compares the single board of one release with that of the other, and the panels if there is no single board.</li>
+      <li>If one release has only a panel, it finds the single board on it by its holes, cuts it out and compares that. It says why this is the board, and refuses if it is not sure.</li>
+      <li>A list shows what is missing: Gerbers, drill files, BOM, schematic, drawings, 3D models or a variant.</li>
+    </ul>
+  </section>
+  <section id="projects">
+    <span class="eyebrow">Projects</span>
+    <h2>Schematics by parts, values and nets</h2>
+    <pre class="code">etchy old/main.PrjPcb new/main.PrjPcb</pre>
+    <p>etchy reads Altium projects through <a href="docs.html#altium-projects">altium_monkey</a>, a free Python package that you install yourself. It lists changed nets, parts and values, and shows them on the sheet.</p>
+    <p><code class="inline">.PcbDoc</code> boards can't be read directly yet. Export Gerbers, or use the release zips.</p>
+  </section>
+  <section id="install">
+    <span class="eyebrow">Get it</span>
+    <h2>Install etchy</h2>
+    <p>etchy is free and open source (MIT or Apache-2.0). There is no account, no upload and no usage data.</p>
+    <pre class="code"><span class="c"># Windows</span>
+winget install Cimos.etchy
+<span class="c"># macOS, Apple Silicon</span>
+brew install --cask cimos/etchy/etchy</pre>
+    <p>Linux packages, command-line archives and a container are on the <a href="https://github.com/Cimos/etchy/releases/latest">release page</a>. The <a href="docs.html#install">docs</a> have the details.</p>
+  </section>
+  <section id="questions">
+    <span class="eyebrow">Questions</span>
+    <h2>What people ask</h2>
+    <h3>Do I need Altium to compare two releases?</h3>
+    <p>No. The Gerbers and drill files in the release are enough.</p>
+    <h3>Are my files uploaded?</h3>
+    <p>No. etchy runs on your own computer and works without a network.</p>
+    <h3>Can I compare a KiCad design with an Altium one?</h3>
+    <p>No. It compares two revisions of the same board, from the same program.</p>
+  </section>
+  <section class="also">
+    <span class="eyebrow">More</span>
+    <h2>Other comparisons</h2>
+      <a href="compare-gerber-files.html">Compare two sets of Gerber files</a>
+      <a href="kicad-pcb-diff.html">Compare two versions of a KiCad board or schematic</a>
+      <a href="docs.html#ci">Check every pull request with a GitHub Action</a>
+  </section>
+  </main>
+  <footer>
+    <svg width="22" height="22" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="cf" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cf)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cf)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cf)"/></svg>
+    <div><a href="https://github.com/Cimos/etchy/blob/main/LICENSE-MIT">MIT</a> / <a href="https://github.com/Cimos/etchy/blob/main/LICENSE-APACHE">Apache-2.0</a> · open source · © <a href="https://github.com/Cimos" target="_blank" rel="noopener">Cimos</a></div>
+    <div><a href="index.html">Home</a> · <a href="https://github.com/Cimos/etchy/issues">Issues</a> · <a href="https://github.com/Cimos/etchy/releases">Releases</a> · <a href="https://github.com/Cimos/etchy/blob/main/docs/TRUST.md">Trust</a></div>
+  </footer>
+</div>
+</body>
+</html>

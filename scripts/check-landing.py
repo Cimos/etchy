@@ -82,6 +82,21 @@ def main():
                 check(sum(int(row[5]) for row in index_rows) == int(removed_regions),
                       "index.html removed-region rows differ from its totals")
 
+    # Every page is in the sitemap, and links between them lead somewhere.
+    sitemap = (SITE / "sitemap.xml").read_text(encoding="utf-8")
+    for page in sorted(SITE.glob("*.html")):
+        name = "" if page == INDEX else page.name
+        check(f"<loc>https://cimos.github.io/etchy/{name}</loc>" in sitemap, f"{page.name} is not in sitemap.xml")
+        text = page.read_text(encoding="utf-8")
+        for link in re.findall(r'(?:href|src)="([^"]+)"', text):
+            if re.match(r"[a-z]+:|//", link):
+                continue
+            path, _, anchor = link.partition("#")
+            target = SITE / path if path else page
+            check(target.is_file(), f"{page.name} links to {link}, which is not there")
+            if anchor and target.is_file():
+                check(f'id="{anchor}"' in target.read_text(encoding="utf-8"), f"{page.name} links to {link}, but there is no such part")
+
     # No third-party font CDN at runtime (self-hosted requirement).
     check("fonts.googleapis.com" not in html, "index.html still references fonts.googleapis.com")
     check("fonts.gstatic.com" not in html, "index.html still references fonts.gstatic.com")
