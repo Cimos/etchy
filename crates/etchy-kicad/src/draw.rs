@@ -119,7 +119,7 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
     }
     // KiCad fills gaps in the mask that are narrower than this.
     if let Some(web) = tables.setup.solder_mask_min_width_nm.filter(|w| *w > 0) {
-        let half = Some(web / 2).filter(|_| web <= WIDEST_WEB);
+        let half = (web <= WIDEST_WEB).then_some(web / 2);
         let half = half.ok_or_else(|| invalid("solder_mask_min_width", tables.setup.raw.span))?;
         for name in ["F.Mask", "B.Mask"] {
             let Some(own) = sheet.on.get(name) else {
