@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-29
+
 ### Added
 - Boards saved by KiCad 6 and KiCad 8 are compared without KiCad too.
 - Without KiCad, etchy now draws text that is cut out of an area, and text in other fonts by the letters that KiCad saves in
@@ -622,7 +624,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/Cimos/etchy/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Cimos/etchy/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Cimos/etchy/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Cimos/etchy/compare/v0.6.0...v0.7.0
