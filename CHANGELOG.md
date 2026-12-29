@@ -10,7 +10,7 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ## [Unreleased]
 
 ### Added
-- Boards saved by KiCad 8 are compared without KiCad too.
+- Boards saved by KiCad 6 and KiCad 8 are compared without KiCad too.
 - Without KiCad, etchy now draws text that is cut out of an area, and text in other fonts by the letters that KiCad saves in
   the board. The font is not needed.
 
