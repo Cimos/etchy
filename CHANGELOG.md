@@ -10,8 +10,14 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ## [Unreleased]
 
 ### Added
+- Boards saved by KiCad 8 are compared without KiCad too.
 - Without KiCad, etchy now draws text that is cut out of an area, and text in other fonts by the letters that KiCad saves in
   the board. The font is not needed.
+
+### Fixed
+- Without KiCad, boards of KiCad 7 have openings in the mask over vias if the board's plot settings say so. A change of that
+  setting was not shown.
+- Without KiCad, plot settings in a board that change what a maker gets are named in a warning, as they are with KiCad.
 
 ## [0.9.0] - 2026-12-29
 

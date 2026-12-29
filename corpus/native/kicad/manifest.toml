@@ -475,13 +475,87 @@ oracle_commands = ["kicad-cli pcb export gerbers --layers F.SilkS --precision 6 
 expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 0, vias = 0, zones = 0, texts = 10 }
 differences = []
 
+[[fixtures]]
+id = "kicad8-openings"
+status = "present"
+path = "fixtures/kicad8/openings.kicad_pcb"
+sha256 = "717c5417898bc7d453cda4cc89091e7f50e7ab3557edbeb41560f2600521d765"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 8.0.8 from fixtures/kicad7/openings.kicad_pcb."
+header_version = "20240108"
+generator = "pcbnew"
+purpose = "Openings in the mask and paste, with every margin, on both sides."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad8_openings/gerbers/ fixtures/kicad8/openings.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 63, vias = 1, zones = 0, texts = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad8-webs"
+status = "present"
+path = "fixtures/kicad8/webs.kicad_pcb"
+sha256 = "58d55ac399761cc536dcd5661baee6500d1162022aa9dd67ae3ff8403d725119"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 8.0.8 from fixtures/kicad7/webs.kicad_pcb."
+header_version = "20240108"
+generator = "pcbnew"
+purpose = "Gaps in the mask that are too narrow to stay."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad8_webs/gerbers/ fixtures/kicad8/webs.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 11, vias = 0, zones = 0, texts = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad8-texts"
+status = "present"
+path = "fixtures/kicad8/texts.kicad_pcb"
+sha256 = "6a6d7414482c2c41fbc17f328796fa535e16be9dd481e0f64c5cf5b834a4f78c"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 8.0.8 from fixtures/kicad7/texts.kicad_pcb."
+header_version = "20240108"
+generator = "pcbnew"
+purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad8_texts/gerbers/ fixtures/kicad8/texts.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 175 }
+differences = []
+
+[[fixtures]]
+id = "kicad8-cut-out"
+status = "present"
+path = "fixtures/kicad8/cut_out.kicad_pcb"
+sha256 = "72e6438e037eb1f83389ac7a851379fba86d2bdc9e828e2a39c0cec72be03ba1"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 8.0.8 from fixtures/kicad7/cut_out.kicad_pcb."
+header_version = "20240108"
+generator = "pcbnew"
+purpose = "Text that is cut out of an area, on the board and in footprints on both sides."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad8_cut_out/gerbers/ fixtures/kicad8/cut_out.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 2, pads = 0, vias = 0, zones = 0, texts = 12 }
+differences = []
+
+[[fixtures]]
+id = "kicad8-rules"
+status = "present"
+path = "fixtures/kicad8/rules.kicad_pcb"
+sha256 = "4e7f6aca69ee102271472d3db9672ef080c022a62733514c81fc5a7bb6359790"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by hand for etchy; loaded and exported by KiCad 8.0.8."
+header_version = "20240108"
+generator = "pcbnew"
+purpose = "What KiCad 8 does as KiCad 7 or as KiCad 9: rings of holes on inner layers, margins of zero, cut corners, text without a thickness."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad8_rules/gerbers/ fixtures/kicad8/rules.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 5, pads = 19, vias = 2, zones = 0, texts = 5 }
+differences = []
+
 [[slots]]
 id = "kicad6"
 status = "pending"
 needed = "A licence-compatible board actually saved by KiCad 6, its exact file hash and producer evidence, plus an oracle exported by that pinned producer."
-
-[[slots]]
-id = "kicad8"
-status = "pending"
-needed = "A licence-compatible board actually saved by KiCad 8, its exact file hash and producer evidence, plus an oracle exported by that pinned producer."
-

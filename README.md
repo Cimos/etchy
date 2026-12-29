@@ -145,7 +145,7 @@ vias and zones. Every output, gate and waiver works as for Gerbers:
 etchy old/main.kicad_pcb new/main.kicad_pcb
 ```
 
-You don't need KiCad for this: etchy reads boards of KiCad 7, 9 and 10 by itself, and names what it can't draw. If KiCad 9
+You don't need KiCad for this: etchy reads boards of KiCad 7 to 10 by itself, and names what it can't draw. If KiCad 9
 or 10 is installed, that plots the outline, all copper, mask, paste, silkscreen and the drills instead. Then etchy
 checks that every track, via, pad, filled area and hole of the file is there, and
 stops if one is missing. Copper areas are used as saved: one that was never filled is

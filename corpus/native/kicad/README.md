@@ -18,9 +18,8 @@ Ubuntu's package copyright file assigns `demos/*` GPL-2+.
 These reduced files are not described as written or saved by KiCad. Each was
 loaded and successfully exported by `kicad-cli 7.0.11`. They isolate track and
 arc records, basic pad shapes, via spans, saved and absent zone fills, built-in
-stroke text, renamed layers, and a bottom-side footprint. KiCad 6 and 8
-remain pending (KiCad 9 is covered by the Mad_RP2040 boards below) because no installed producer or licence-compatible public file
-with sufficient producer evidence was available when this corpus was built.
+stroke text, renamed layers, and a bottom-side footprint. KiCad 8, 9 and 10
+have boards of their own, and KiCad 9 the Mad_RP2040 boards below. KiCad 6 is still missing.
 
 ## Mad_RP2040 boards
 

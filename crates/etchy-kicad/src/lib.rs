@@ -828,9 +828,9 @@ pub const VERSION_PROFILES: &[VersionProfile] = &[
     },
     VersionProfile {
         producer_major: 8,
-        header_dates: &[],
+        header_dates: &["20240108"],
         aliases: MODERN_ALIASES,
-        evidence: ProfileEvidence::NotYetVerified,
+        evidence: ProfileEvidence::Corpus,
     },
     VersionProfile {
         producer_major: 9,
@@ -1542,7 +1542,9 @@ mod objects;
 mod text;
 pub use board::{as_board, match_layers, without_drawings};
 pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn, UNFILLED};
-pub use load::{load, rules_warning, LoadError, LoadedBoard, FILL_NOT_CHECKED, READER};
+pub use load::{
+    load, plot_settings, rules_warning, LoadError, LoadedBoard, FILL_NOT_CHECKED, READER,
+};
 pub use objects::{
     compare_objects, millimetres, objects, Change, FieldChange, Object, ObjectChanges, ObjectKind,
     Status,

@@ -207,7 +207,15 @@ pub fn objects(board: &ParsedBoard) -> Result<Vec<Object>, Error> {
         nets.insert(parse_i64(value(own, 1)?)?, short(word(own, 2), own)?);
     }
     let setup = field(&board.root, "setup");
-    let vias = ViaRules::of(setup.map(items).unwrap_or_default(), &ViaRules::default())?;
+    let mut usual = ViaRules::default();
+    // Without a known version the board is not drawn either.
+    let producer = crate::version_profile(board).map_or(u8::MAX, |p| p.producer_major);
+    if crate::load::opens_vias(&board.root, producer) {
+        for side in [" in front", " on the back"] {
+            usual.0.insert(("covered by the mask", side), false);
+        }
+    }
+    let vias = ViaRules::of(setup.map(items).unwrap_or_default(), &usual)?;
     let mut out = vec![Object {
         kind: ObjectKind::Setting,
         name: "vias of the board".into(),

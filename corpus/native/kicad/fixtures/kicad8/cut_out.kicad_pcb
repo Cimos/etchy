@@ -1,0 +1,328 @@
+(kicad_pcb
+	(version 20240108)
+	(generator "pcbnew")
+	(generator_version "8.0")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(31 "B.Cu" signal)
+		(34 "B.Paste" user)
+		(35 "F.Paste" user)
+		(36 "B.SilkS" user "B.Silkscreen")
+		(37 "F.SilkS" user "F.Silkscreen")
+		(38 "B.Mask" user)
+		(39 "F.Mask" user)
+		(44 "Edge.Cuts" user)
+		(45 "Margin" user)
+		(46 "B.CrtYd" user "B.Courtyard")
+		(47 "F.CrtYd" user "F.Courtyard")
+	)
+	(setup
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no)
+		(pcbplotparams
+			(layerselection 0x00010fc_ffffffff)
+			(plot_on_all_layers_selection 0x0000000_00000000)
+			(disableapertmacros no)
+			(usegerberextensions no)
+			(usegerberattributes yes)
+			(usegerberadvancedattributes yes)
+			(creategerberjobfile yes)
+			(dashed_line_dash_ratio 12.000000)
+			(dashed_line_gap_ratio 3.000000)
+			(svgprecision 4)
+			(plotframeref no)
+			(viasonmask no)
+			(mode 1)
+			(useauxorigin no)
+			(hpglpennumber 1)
+			(hpglpenspeed 20)
+			(hpglpendiameter 15.000000)
+			(pdf_front_fp_property_popups yes)
+			(pdf_back_fp_property_popups yes)
+			(dxfpolygonmode yes)
+			(dxfimperialunits yes)
+			(dxfusepcbnewfont yes)
+			(psnegative no)
+			(psa4output no)
+			(plotreference yes)
+			(plotvalue yes)
+			(plotfptext yes)
+			(plotinvisibletext no)
+			(sketchpadsonfab no)
+			(subtractmaskfromsilk no)
+			(outputformat 1)
+			(mirror no)
+			(drillshape 1)
+			(scaleselection 1)
+			(outputdirectory "")
+		)
+	)
+	(net 0 "")
+	(footprint "etchy:front"
+		(layer "F.Cu")
+		(uuid "90000000-0000-0000-0000-000000000448")
+		(at 20 70 33)
+		(property "Reference" ""
+			(at 0 0 33)
+			(layer "F.SilkS")
+			(uuid "3c290a53-8b10-4f9a-b0d8-bfa543e1821e")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" ""
+			(at 0 0 33)
+			(layer "F.Fab")
+			(uuid "00f9f452-fa1e-40df-b953-acc5f53bba93")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 33)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "8a0b66f9-adc3-46c2-ad05-ed9ce28cd129")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 33)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "8443fbdd-a69e-4551-be15-0771b5fc584d")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 33)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "be102eda-962e-459a-9a98-1cd8aafdc48d")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(fp_text user "Ag8"
+			(at 3 2 80)
+			(layer "F.SilkS" knockout)
+			(uuid "90000000-0000-0000-0000-000000000447")
+			(effects
+				(font
+					(size 2 2)
+					(thickness 0.3)
+				)
+			)
+		)
+	)
+	(footprint "etchy:back"
+		(layer "B.Cu")
+		(uuid "90000000-0000-0000-0000-000000000450")
+		(at 60 70 -160)
+		(property "Reference" ""
+			(at 0 0 -160)
+			(layer "F.SilkS")
+			(uuid "21e8a46c-ae20-4a13-9835-4ec5b18f5f65")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" ""
+			(at 0 0 -160)
+			(layer "F.Fab")
+			(uuid "f0ee85d2-0d8b-4af7-b202-b072cd7670aa")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 -160)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "02b86e8c-dedc-4f4e-9248-84aa13d4260a")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 -160)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3a08af99-72ef-4f74-a136-0b00f65682c6")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 -160)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b7a9dbfc-e643-4806-ba3e-a98f2bc7869c")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(fp_text user "Ag8"
+			(at 3 2 80)
+			(layer "B.SilkS" knockout)
+			(uuid "90000000-0000-0000-0000-000000000449")
+			(effects
+				(font
+					(size 2 2)
+					(thickness 0.3)
+				)
+				(justify mirror)
+			)
+		)
+	)
+	(gr_text "Ag8"
+		(at 20 20 0)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000437")
+		(effects
+			(font
+				(size 2 2)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Ag8"
+		(at 40 20 30)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000438")
+		(effects
+			(font
+				(size 2 2)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Ag8"
+		(at 60 20 0)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000439")
+		(effects
+			(font
+				(size 1 2)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Ag8"
+		(at 80 20 0)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000440")
+		(effects
+			(font
+				(size 2 1)
+				(thickness 0.24)
+			)
+		)
+	)
+	(gr_text "Ag8"
+		(at 20 35 0)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000441")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.25)
+			)
+			(justify left bottom)
+		)
+	)
+	(gr_text "Ag8"
+		(at 40 35 -77)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000442")
+		(effects
+			(font
+				(size 2 2)
+				(thickness 0.5)
+			)
+			(justify right mirror)
+		)
+	)
+	(gr_text "two\nlines"
+		(at 60 35 45)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000443")
+		(effects
+			(font
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "a~{BAR}_{x}"
+		(at 80 35 0)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000444")
+		(effects
+			(font
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "..."
+		(at 20 50 0)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000445")
+		(effects
+			(font
+				(size 2 2)
+				(thickness 0.1)
+			)
+		)
+	)
+	(gr_text "Ag8"
+		(at 40 50 180)
+		(layer "F.SilkS" knockout)
+		(uuid "90000000-0000-0000-0000-000000000446")
+		(effects
+			(font
+				(size 2 2)
+				(thickness 0.2)
+			)
+			(justify top)
+		)
+	)
+)

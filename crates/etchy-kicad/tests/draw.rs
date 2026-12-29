@@ -262,7 +262,7 @@ fn the_copper_and_holes_of_a_real_board_are_as_released() {
 /// and gaps that are too narrow to stay.
 #[test]
 fn openings_in_mask_and_paste_are_as_kicad_plots_them() {
-    for kicad in ["kicad7", "kicad9", "kicad10"] {
+    for kicad in ["kicad7", "kicad8", "kicad9", "kicad10"] {
         // KiCad moves the sides of its polygons, and a round corner is off by a little twice then.
         // Where two round pads almost touch, it fills up to 0.05 mm less of the wedge.
         for (name, width) in [("openings", 14_000), ("webs", 45_000)] {
@@ -288,7 +288,7 @@ fn every_character_is_as_kicad_plots_it() {
 /// Every way that a text can be held, sized, turned and written, on both sides.
 #[test]
 fn text_is_as_kicad_plots_it() {
-    for kicad in ["kicad7", "kicad9", "kicad10"] {
+    for kicad in ["kicad7", "kicad8", "kicad9", "kicad10"] {
         let board = format!("fixtures/{kicad}/texts.kicad_pcb");
         let areas = check(&board, &format!("oracles/{kicad}_texts"), 2_000);
         for layer in ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS"] {
@@ -802,6 +802,7 @@ fn a_tangle_of_lines_is_refused() {
 fn cut_out_text_and_other_fonts_are_as_kicad_plots_them() {
     for (kicad, name) in [
         ("kicad7", "cut_out"),
+        ("kicad8", "cut_out"),
         ("kicad9", "cut_out"),
         ("kicad9", "letters"),
     ] {
@@ -838,4 +839,42 @@ fn letters_that_are_not_saved_are_said() {
         );
         assert!(drawn.layers[0].geometry.is_empty());
     }
+}
+
+/// What KiCad 8 does as KiCad 7 did, and not as KiCad 9.
+#[test]
+fn boards_of_kicad_8_follow_its_own_rules() {
+    let board = "fixtures/kicad8/rules.kicad_pcb";
+    let areas = check(board, "oracles/kicad8_rules", 14_000);
+    assert_eq!(areas.len(), 9, "{areas:?}");
+}
+
+/// Up to KiCad 8 a setting for plots says that the mask is open over vias.
+#[test]
+fn vias_are_open_if_an_old_board_says_so() {
+    let via = "(via (at 5 5) (size 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") (net 0))";
+    let layers = "(layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (39 \"F.Mask\" user))";
+    let board = |version: u32, answer: &str| {
+        let text = format!(
+            "(kicad_pcb (version {version}) (generator pcbnew) (general (thickness 1.6)) {layers} \
+             (setup (pcbplotparams (viasonmask {answer}))) (net 0 \"\") {via})"
+        );
+        let parsed = parse(text.as_bytes()).unwrap();
+        let changes = etchy_kicad::objects(&parsed).unwrap();
+        let drawn = draw(&parsed).unwrap();
+        (drawn.layers[2].geometry.area_mm2(), changes)
+    };
+    for version in [20221018, 20240108] {
+        let ((closed, old), (open, new)) = (board(version, "no"), board(version, "yes"));
+        assert_eq!(closed, 0.0);
+        assert!((open - 0.785).abs() < 0.01, "{open}");
+        assert_eq!(board(version, "true").0, open);
+        let changes = etchy_kicad::compare_objects(&old, &new);
+        assert_eq!(
+            changes.changes[0].line(),
+            "~ vias of the board: covered by the mask none -> no in front, no on the back"
+        );
+    }
+    // Later ones have it in the board, and not among the settings for plots.
+    assert_eq!(board(20241229, "yes").0, 0.0);
 }
