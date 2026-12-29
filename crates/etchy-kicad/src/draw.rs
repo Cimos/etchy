@@ -9,6 +9,7 @@ use std::f64::consts::FRAC_PI_2;
 
 use etchy_core::geo::{Contour, PolygonSet, Pt};
 use etchy_core::geom;
+use etchy_core::DrillTools;
 
 use crate::text::{self, Style};
 use crate::{
@@ -46,6 +47,10 @@ pub struct Drawn {
     /// In the order of the file's layer table. Layers with nothing on them are there too.
     pub layers: Vec<DrawnLayer>,
     pub holes: Vec<Holes>,
+    /// Where each footprint is, and how far it is turned in degrees, with Y pointing up.
+    pub parts: Vec<(Pt, f64)>,
+    /// Where the outline of the board has a gap or an end that nothing goes on from.
+    pub open_ends: Vec<Pt>,
     pub not_drawn: Vec<NotDrawn>,
 }
 
@@ -63,6 +68,8 @@ pub struct Holes {
     pub from: String,
     pub to: String,
     pub geometry: PolygonSet,
+    /// How many holes and slots there are of each size.
+    pub sizes: DrillTools,
 }
 
 /// Records of one sort that are not in the drawing.
@@ -100,6 +107,8 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
             .collect(),
         stack: stack(&tables.layers, board.root.span)?,
         holes: BTreeMap::new(),
+        parts: Vec::new(),
+        ends: Vec::new(),
         not_drawn: BTreeMap::new(),
         points_left: most_points,
     };
@@ -149,11 +158,12 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
     let holes = sheet
         .holes
         .iter()
-        .map(|((from, to, is_plated), contours)| Holes {
+        .map(|((from, to, is_plated), (contours, sizes))| Holes {
             is_plated: *is_plated,
             from: sheet.stack[*from].to_owned(),
             to: sheet.stack[*to].to_owned(),
             geometry: etchy_core::merge(contours),
+            sizes: sizes.clone(),
         });
     let holes = holes.collect();
     let not_drawn = sheet.not_drawn.into_iter();
@@ -166,6 +176,8 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
     Ok(Drawn {
         layers,
         holes,
+        parts: sheet.parts,
+        open_ends: open_ends(&sheet.ends),
         not_drawn: not_drawn.collect(),
     })
 }
@@ -401,7 +413,10 @@ struct Sheet<'a> {
     /// The copper layers from front to back.
     stack: Vec<&'a str>,
     /// By the first and last layer in the stack, and whether they are plated.
-    holes: BTreeMap<(usize, usize, bool), Vec<Contour>>,
+    holes: BTreeMap<(usize, usize, bool), (Vec<Contour>, DrillTools)>,
+    parts: Vec<(Pt, f64)>,
+    /// The ends of all lines of the outline that are not closed by themselves.
+    ends: Vec<P>,
     not_drawn: BTreeMap<(String, Option<String>, String), usize>,
     points_left: usize,
 }
@@ -452,6 +467,8 @@ impl Sheet<'_> {
             None => 0.0,
         };
         let place = Place::new(point(at, 1)?, degrees);
+        let (x, y) = place.at;
+        self.parts.push((Pt::new(x as i64, y as i64), degrees));
         let margins = Margins::of(items, &OWN_MARGINS, self.producer)?.or(self.board);
         // What is on these is for the footprint editor only.
         let private = items
@@ -509,7 +526,12 @@ impl Sheet<'_> {
         }
         let layer = record.layer()?;
         match self.shape(&record, place)? {
-            Ok(contours) => self.add(layer, contours, node.span)?,
+            Ok(contours) => {
+                if layer == "Edge.Cuts" {
+                    self.ends.extend(ends_of(&record, place)?);
+                }
+                self.add(layer, contours, node.span)?;
+            }
             Err(reason) => self.skip(name, Some(layer), reason),
         }
         Ok(())
@@ -886,7 +908,7 @@ impl Sheet<'_> {
             return Err(invalid("via", node.span));
         }
         let hole = dot(at, drill);
-        self.hole((from, to, true), hole, node.span)?;
+        self.hole((from, to, true), hole, (drill, drill), node.span)?;
         let own = covers(node.as_list().unwrap_or_default())?.unwrap_or(self.covers_vias);
         let open = size + 2.0 * self.board.mask.unwrap_or(0.0);
         for (layer, is_covered, is_there) in [
@@ -911,10 +933,20 @@ impl Sheet<'_> {
         &mut self,
         key: (usize, usize, bool),
         contour: Contour,
+        (w, h): P,
         span: Span,
     ) -> Result<(), Error> {
         self.spend(contour.len(), span)?;
-        self.holes.entry(key).or_default().push(contour);
+        let (contours, sizes) = self.holes.entry(key).or_default();
+        contours.push(contour);
+        // By the drill, which is the width of a slot, in um as for a drill file.
+        let size = (w.min(h) / 1e3).round() as i64;
+        let count = sizes.by_diameter_um.entry(size).or_default();
+        if w == h {
+            count.holes += 1;
+        } else {
+            count.slots += 1;
+        }
         Ok(())
     }
 
@@ -997,7 +1029,7 @@ impl Sheet<'_> {
             let hole = hole.filter(|h| h.0 > 0.0 && h.1 > 0.0);
             let hole = hole.ok_or_else(|| invalid("pad", node.span))?;
             let key = (0, self.stack.len() - 1, is_plated);
-            self.hole(key, slot(&place, (0.0, 0.0), hole), node.span)?;
+            self.hole(key, slot(&place, (0.0, 0.0), hole), hole, node.span)?;
         }
 
         // Which layers it is on.
@@ -1254,6 +1286,54 @@ impl Sheet<'_> {
         let contour = points.iter().map(|p| Pt::new(p.0 as i64, p.1 as i64));
         Ok(etchy_core::fill(&[contour.collect()]))
     }
+}
+
+/// How far two lines of an outline may be apart and still meet, in nm. KiCad takes 0.01 mm.
+const JOINED: f64 = 10_000.0;
+
+/// Where a line, arc or curve starts and ends. Other shapes are closed.
+fn ends_of(record: &Record, place: &Place) -> Result<Vec<P>, Error> {
+    let ends = match &record.name[3..] {
+        "line" | "arc" => vec![record.point("start")?, record.point("end")?],
+        "curve" => {
+            let points = record.points(0.0, 4)?;
+            vec![points[0], points[points.len() - 1]]
+        }
+        _ => vec![],
+    };
+    let ends: Vec<P> = ends.into_iter().map(|p| place.on_board(p)).collect();
+    // An arc that goes all the way round.
+    let is_closed = ends.len() == 2 && ends[0] == ends[1];
+    Ok(if is_closed { vec![] } else { ends })
+}
+
+/// The ends that do not meet exactly one other end.
+fn open_ends(ends: &[P]) -> Vec<Pt> {
+    let cell = |v: f64| (v / JOINED).floor() as i64;
+    let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    for (n, (x, y)) in ends.iter().enumerate() {
+        cells.entry((cell(*x), cell(*y))).or_default().push(n);
+    }
+    let is_open = |n: usize| {
+        let (x, y) = ends[n];
+        let mut others = 0;
+        for cx in cell(x) - 1..=cell(x) + 1 {
+            for cy in cell(y) - 1..=cell(y) + 1 {
+                // Two are enough to know.
+                for other in cells.get(&(cx, cy)).into_iter().flatten() {
+                    let (ox, oy) = ends[*other];
+                    others += u8::from(*other != n && (ox - x).hypot(oy - y) <= JOINED);
+                    if others > 1 {
+                        return true;
+                    }
+                }
+            }
+        }
+        others != 1
+    };
+    let open = (0..ends.len()).filter(|n| is_open(*n));
+    open.map(|n| Pt::new(ends[n].0 as i64, ends[n].1 as i64))
+        .collect()
 }
 
 /// A line with round ends through these points.
