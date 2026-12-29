@@ -67,14 +67,15 @@ struct Cli {
     /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad board
     /// (`.kicad_pcb`), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), an Altium
     /// project (`.PrjPcb`), or a git ref (see `--git` / the optional [SUBDIR] argument).
-    /// KiCad files need KiCad 9 or 10 installed; ETCHY_KICAD_CLI names its kicad-cli if
-    /// etchy can't find it. Altium projects need the Python package altium_monkey;
+    /// KiCad schematics need KiCad 9 or 10 installed, and boards don't; ETCHY_KICAD_CLI
+    /// names its kicad-cli if etchy can't find it. Altium projects need the Python package altium_monkey;
     /// ETCHY_ALTIUM_PYTHON names the Python that has it.
     old: PathBuf,
     /// New revision: the same kind of input as OLD.
     new: PathBuf,
     /// Optional: with git refs, the subdirectory in the repo where the fab files
-    /// live (default: the repo root). Its presence implies `--git`.
+    /// live (default: the repo root), or a KiCad board (`.kicad_pcb`). Its presence
+    /// implies `--git`.
     subdir: Option<PathBuf>,
     /// Treat OLD and NEW as git refs and read the committed Gerbers at each (no
     /// checkout). Git mode is explicit — `--git` or a [SUBDIR] — so a mistyped
@@ -1173,6 +1174,15 @@ fn load_board_git(
         files.push((name, bytes));
     }
     board_from_files(files)
+}
+
+/// A git ref from the command line. One that starts like an option is never passed on.
+fn git_ref(gitref: &Path) -> Result<&str> {
+    let name = gitref.to_str().context("a git ref has to be valid UTF-8")?;
+    if name.starts_with('-') || name.is_empty() {
+        anyhow::bail!("{name:?} is not a git ref");
+    }
+    Ok(name)
 }
 
 /// Run `git <args>` and return its stdout as text, failing loud on a non-zero exit.
