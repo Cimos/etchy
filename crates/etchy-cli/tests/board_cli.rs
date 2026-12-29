@@ -226,6 +226,37 @@ fn a_change_that_no_layer_shows_is_a_difference() {
     assert_eq!(etchy(&["--fail-on-objects", "0"]).code, 0);
 }
 
+/// The layers are still compared, and nobody is told that no object changed.
+#[test]
+fn a_list_that_cannot_be_made_is_a_warning() {
+    let folder = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(real("old")).unwrap();
+    let net = text.find("(net 1 \"").unwrap();
+    let own = &text[net..net + text[net..].find("\")").unwrap() + 2];
+    let long = text.replace(own, &format!("(net 1 \"{}\")", "N".repeat(1_001)));
+    std::fs::write(folder.path().join("long.kicad_pcb"), long).unwrap();
+    let etchy = |more: &[&str]| {
+        let pair = [
+            "long.kicad_pcb",
+            "long.kicad_pcb",
+            "--board-reader",
+            "built-in",
+        ];
+        run(folder.path(), None, &[&pair, more].concat())
+    };
+    let ran = etchy(&[]);
+    let said = "the list of changed objects can't be made";
+    assert!(
+        ran.stderr.contains(said) || ran.stdout.contains(said),
+        "{ran:?}"
+    );
+    assert!(!ran.stdout.contains("objects: none changed"), "{ran:?}");
+    // A gate that can't be checked must not pass.
+    let ran = etchy(&["--fail-on-objects", "5"]);
+    assert_eq!(ran.code, 2);
+    assert!(ran.stderr.contains(said), "{ran:?}");
+}
+
 #[test]
 fn the_reader_is_for_boards_only() {
     let _one = one_at_a_time();

@@ -41,7 +41,7 @@ pub(crate) fn board_from_kicad_file(
         fmt: None,
         warnings: loaded.warnings,
         kicad: Some(std::sync::Arc::new(KicadBoard {
-            objects: Ok(loaded.objects),
+            objects: loaded.objects.map_err(|e| e.to_string()),
             is_own: true,
             left_out: loaded.left_out,
         })),

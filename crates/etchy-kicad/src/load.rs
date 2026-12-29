@@ -18,7 +18,8 @@ pub const FILL_NOT_CHECKED: &str = "etchy's own reader can't check if the copper
 #[derive(Clone, Debug)]
 pub struct LoadedBoard {
     pub board: Board,
-    pub objects: Vec<Object>,
+    /// Or why they can't be listed. The drawn layers are right without them.
+    pub objects: Result<Vec<Object>, Error>,
     /// The KiCad that saved it, such as 9.
     pub saved_by: u8,
     /// Drawings with something on them that are not compared.
@@ -99,7 +100,7 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
     }
     Ok(LoadedBoard {
         board,
-        objects: objects(&parsed)?,
+        objects: objects(&parsed),
         saved_by,
         left_out,
         warnings,
