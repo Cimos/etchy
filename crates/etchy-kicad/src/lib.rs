@@ -1518,7 +1518,7 @@ fn mark_tree(consumption: &mut Consumption, node: &Node) {
 }
 
 mod draw;
-pub use draw::{draw, Drawn, DrawnLayer, NotDrawn};
+pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn};
 
 #[cfg(test)]
 mod tests;

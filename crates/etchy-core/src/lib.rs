@@ -106,6 +106,61 @@ pub fn fill(lines: &[Contour]) -> Vec<Contour> {
     boolean::fill_even_odd(lines)
 }
 
+/// These areas with their edge moved out by `by` nm, or in if it is negative. Corners that stick
+/// out get round when they move out and stay sharp when they move in.
+pub fn grow(contours: &[Contour], by: i64) -> Vec<Contour> {
+    let area = boolean::flatten(&merge(contours));
+    if by == 0 {
+        return area;
+    }
+    // A strip along each side, and a piece of a circle where the strips of two sides part.
+    let far = by.abs() as f64;
+    let mut border: Vec<Contour> = Vec::new();
+    for c in &area {
+        // Straight away from a side on the side that moves. The area is to the left.
+        let away = |a: Pt, b: Pt| {
+            let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let long = dx.hypot(dy).max(1.0) * (by.signum() as f64);
+            (dy / long, -dx / long)
+        };
+        let at = |p: Pt, (x, y): (f64, f64)| {
+            Pt::new(
+                p.x + (x * far).round() as i64,
+                p.y + (y * far).round() as i64,
+            )
+        };
+        for n in 0..c.len() {
+            let [a, b, next] = [0, 1, 2].map(|k| c[(n + k) % c.len()]);
+            let (own, other) = (away(a, b), away(b, next));
+            let strip = match by > 0 {
+                true => vec![a, at(a, own), at(b, own), b],
+                false => vec![a, b, at(b, own), at(a, own)],
+            };
+            border.push(strip);
+            let turn = (own.0 * other.1 - own.1 * other.0).atan2(own.0 * other.0 + own.1 * other.1);
+            if turn * (by.signum() as f64) <= 0.0 {
+                continue;
+            }
+            let step = std::f64::consts::TAU / CIRCLE_SEGMENTS as f64;
+            let steps = (turn.abs() / step).ceil().max(1.0) as u32;
+            let mut wedge = vec![b, at(b, own)];
+            wedge.extend((1..steps).map(|k| {
+                let (sin, cos) = (turn * f64::from(k) / f64::from(steps)).sin_cos();
+                at(b, (own.0 * cos - own.1 * sin, own.0 * sin + own.1 * cos))
+            }));
+            wedge.push(at(b, other));
+            if turn < 0.0 {
+                wedge.reverse();
+            }
+            border.push(wedge);
+        }
+    }
+    boolean::flatten(&match by > 0 {
+        true => boolean::union_grouped(&area, &border),
+        false => boolean::difference_grouped(&area, &border),
+    })
+}
+
 /// Whether a shape is nowhere wider than `width` nm, as is a difference that comes from rounding.
 pub fn is_no_wider_than(shape: &Shape, width: i64) -> bool {
     panel::is_rim(shape, width)
