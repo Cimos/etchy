@@ -1,4 +1,4 @@
-//! Draws the shapes, tracks, pads, vias and filled zones of a board, layer by layer.
+//! Draws the shapes, tracks, pads, vias, filled zones and texts of a board, layer by layer.
 //!
 //! The file has Y pointing down and etchy, like Gerber, has it pointing up, so every point is
 //! turned over when it is read. What can't be drawn is counted in [`Drawn::not_drawn`] and is
@@ -10,6 +10,7 @@ use std::f64::consts::FRAC_PI_2;
 use etchy_core::geo::{Contour, PolygonSet, Pt};
 use etchy_core::geom;
 
+use crate::text::{self, Style};
 use crate::{
     decode_tables, invalid, list_name, parse_f64, parse_mm_nm, value, Error, Layer, LayerKind,
     LimitKind, Node, ParsedBoard, Span, IGNORED_RULES,
@@ -171,6 +172,48 @@ const LATER: &str = "etchy can't draw this yet";
 const LAYERED: &str = "it has another shape on each layer";
 const UNFILLED: &str = "it was saved without a fill on this layer";
 const UNUSED: &str = "it has copper only on the layers that use it";
+
+/// A setting that is there without a value means yes.
+fn is_yes(node: &Node) -> bool {
+    match node.as_list().and_then(|l| l.get(1)) {
+        Some(word) => word.text() == Some("yes"),
+        None => true,
+    }
+}
+
+/// What the fields of a footprint say, by their names in capitals.
+fn fields_of(items: &[Node]) -> BTreeMap<String, &str> {
+    let mut out = BTreeMap::new();
+    for item in items {
+        if matches!(list_name(item), Some("property" | "fp_text")) {
+            let word = |n: usize| item.as_list().and_then(|l| l.get(n)?.text());
+            if let (Some(name), Some(says)) = (word(1), word(2)) {
+                if list_name(item) == Some("property") || matches!(name, "reference" | "value") {
+                    out.entry(name.to_uppercase()).or_insert(says);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Fills in `${REFERENCE}` and the like. `None` if one is not a field of the footprint, or has
+/// another one in it.
+fn with_values(text: &str, fields: &BTreeMap<String, &str>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        out.push_str(&rest[..at]);
+        let (name, after) = rest[at + 2..].split_once('}')?;
+        let says = fields.get(&name.to_uppercase())?;
+        if says.contains("${") {
+            return None;
+        }
+        out.push_str(says);
+        rest = after;
+    }
+    Some(out + rest)
+}
 
 /// Whether this is an area where copper or something else may not be.
 fn is_kept_free(zone: &Node) -> bool {
@@ -410,6 +453,7 @@ impl Sheet<'_> {
             .filter(|n| list_name(n) == Some("private_layers"));
         let private = private.flat_map(|n| &n.as_list().unwrap_or_default()[1..]);
         let private: Vec<&str> = private.filter_map(Node::text).collect();
+        let fields = fields_of(items);
         for child in items {
             let own = child.as_list().unwrap_or_default();
             let layer = own.iter().find(|n| list_name(n) == Some("layer"));
@@ -421,11 +465,10 @@ impl Sheet<'_> {
             }
             match list_name(child) {
                 Some("private_layers") => {}
-                Some(name @ ("fp_text" | "fp_text_box" | "property")) => {
-                    // Fields that are only data have no layer to be drawn on.
-                    if layer.is_some() {
-                        self.skip(name, layer, LATER);
-                    }
+                // Fields that are only data have no layer to be drawn on.
+                Some("property") if layer.is_none() => {}
+                Some(name @ ("fp_text" | "property")) => {
+                    self.text(child, name, 2, &place, &fields)?
                 }
                 Some(name) if name.starts_with("fp_") => self.graphic(child, name, &place)?,
                 Some("pad") => self.pad(child, &place, margins)?,
@@ -443,7 +486,10 @@ impl Sheet<'_> {
     }
 
     fn graphic(&mut self, node: &Node, name: &str, place: &Place) -> Result<(), Error> {
-        if let "text" | "text_box" = &name[3..] {
+        if name == "gr_text" {
+            return self.text(node, name, 1, place, &BTreeMap::new());
+        }
+        if name[3..] == *"text_box" {
             let own = node.as_list().unwrap_or_default();
             let layer = own.iter().find(|n| list_name(n) == Some("layer"));
             let layer = layer.map(|l| value(l, 1)).transpose()?;
@@ -533,6 +579,176 @@ impl Sheet<'_> {
             out.extend(line(&path, pen.width));
         }
         Ok(Ok(out))
+    }
+
+    /// A text, or one of the fields of a footprint. `words` come before what is in brackets, and
+    /// the last of them is what it says.
+    fn text(
+        &mut self,
+        node: &Node,
+        name: &str,
+        words: usize,
+        place: &Place,
+        fields: &BTreeMap<String, &str>,
+    ) -> Result<(), Error> {
+        let items = node.as_list().unwrap_or_default();
+        let said = items.get(words).and_then(Node::text);
+        let said = said.ok_or_else(|| invalid(name, node.span))?;
+        let known = [
+            "at",
+            "layer",
+            "effects",
+            "uuid",
+            "tstamp",
+            "hide",
+            "unlocked",
+            "locked",
+            "render_cache",
+            "show_name",
+            "do_not_autoplace",
+            "knockout",
+        ];
+        // KiCad 7 has these without brackets, and after the position.
+        let mut is_hidden = false;
+        for child in items.iter().skip(1 + words) {
+            let field = list_name(child).or(child.text()).unwrap_or_default();
+            let is_known = match child.as_list() {
+                Some(_) => known.contains(&field),
+                None => matches!(field, "hide" | "locked" | "unlocked"),
+            };
+            if !is_known {
+                return Err(unknown(name, field, child.span));
+            }
+            is_hidden |= field == "hide" && is_yes(child);
+        }
+        let record = Record { node, name };
+        let effects = record.need("effects")?;
+        let effects = Record::new(effects, "effects", &["font", "justify", "hide", "href"], 0)?;
+        is_hidden |= effects.get("hide")?.is_some_and(is_yes);
+        if is_hidden {
+            return Ok(());
+        }
+        let layer = record.layer()?;
+        let is_cut_out = record.need("layer")?.as_list().is_some_and(|l| l.len() > 2)
+            || record.get("knockout")?.is_some_and(is_yes);
+        if is_cut_out {
+            self.skip(name, Some(layer), "text that is cut out of an area");
+            return Ok(());
+        }
+        let font = effects.need("font")?;
+        let known = [
+            "size",
+            "thickness",
+            "face",
+            "bold",
+            "italic",
+            "line_spacing",
+            "color",
+        ];
+        let words = font.as_list().unwrap_or_default().iter().skip(1);
+        let words = words.filter(|n| n.as_list().is_none());
+        let old: Vec<&str> = words.filter_map(Node::text).collect();
+        if let Some(word) = old.iter().find(|w| !matches!(**w, "bold" | "italic")) {
+            return Err(unknown("font", word, font.span));
+        }
+        let brackets = font
+            .as_list()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(list_name);
+        if let Some(word) = brackets.into_iter().find(|w| !known.contains(w)) {
+            return Err(unknown("font", word, font.span));
+        }
+        let font = Record {
+            node: font,
+            name: "font",
+        };
+        if font.get("face")?.is_some() {
+            self.skip(name, Some(layer), "a font that is not KiCad's own");
+            return Ok(());
+        }
+        let size = font.need("size")?;
+        let (height, width) = (length_at(size, 1)?, length_at(size, 2)?);
+        let Some(pen) = font.get("thickness")?.map(length).transpose()? else {
+            self.skip(
+                name,
+                Some(layer),
+                "text that does not say how wide its lines are",
+            );
+            return Ok(());
+        };
+        if height == 0.0 || width == 0.0 || pen == 0.0 {
+            return Err(invalid("font", font.node.span));
+        }
+        let line_spacing = font.get("line_spacing")?.map(|n| parse_f64(value(n, 1)?));
+        let mut style = Style {
+            height,
+            width,
+            // KiCad draws no line wider than a quarter of the letters.
+            pen: pen.min(height.min(width) / 4.0),
+            is_italic: old.contains(&"italic") || font.get("italic")?.is_some_and(is_yes),
+            across: 0,
+            down: 0,
+            line_spacing: line_spacing.transpose()?.unwrap_or(1.0).clamp(0.0, 100.0),
+        };
+        let mut is_mirrored = false;
+        if let Some(justify) = effects.get("justify")? {
+            for word in justify.as_list().unwrap_or_default().iter().skip(1) {
+                match word.as_atom() {
+                    Some("left") => style.across = -1,
+                    Some("right") => style.across = 1,
+                    Some("top") => style.down = -1,
+                    Some("bottom") => style.down = 1,
+                    Some("mirror") => is_mirrored = true,
+                    _ => return Err(invalid("justify", justify.span)),
+                }
+            }
+        }
+        let Some(said) = with_values(said, fields) else {
+            self.skip(
+                name,
+                Some(layer),
+                "text with a value that is not in the board",
+            );
+            return Ok(());
+        };
+        let at = record.need("at")?;
+        let turn = at
+            .as_list()
+            .and_then(|l| l.get(3))
+            .filter(|n| n.text() != Some("unlocked"));
+        let turn = turn.map(parse_f64).transpose()?.unwrap_or(0.0);
+        let mut turn = turn.rem_euclid(360.0);
+        // A text of a footprint is not upside down, unless it is unlocked.
+        let is_free = record.get("unlocked")?.is_some_and(is_yes)
+            || (items.iter().chain(at.as_list().unwrap_or_default()))
+                .any(|n| n.as_atom() == Some("unlocked"));
+        if !name.starts_with("gr_") && !is_free && turn > 90.0 && turn <= 270.0 {
+            turn -= 180.0;
+        }
+        let own = Place::new(place.on_board(point(at, 1)?), turn);
+        // A letter has at most a few dozen lines, so this counts before they are made.
+        self.spend(said.len().saturating_mul(geom::CIRCLE_SEGMENTS), node.span)?;
+        let paths = match text::lines(&text::without_names(&said), &style) {
+            Ok(paths) => paths,
+            Err(char) => {
+                let why = format!(
+                    "a character that etchy has no shape for, U+{:04X}",
+                    char as u32
+                );
+                self.skip(name, Some(layer), &why);
+                return Ok(());
+            }
+        };
+        let side = if is_mirrored { -1.0 } else { 1.0 };
+        for path in paths {
+            let path: Vec<P> = (path.iter())
+                .map(|(x, y)| own.on_board((x * side, *y)))
+                .collect();
+            self.spend(path.len().saturating_mul(geom::CIRCLE_SEGMENTS), node.span)?;
+            self.add(layer, line(&path, style.pen).collect(), node.span)?;
+        }
+        Ok(())
     }
 
     /// The fill that was saved. etchy never fills a zone itself, and never takes its border for

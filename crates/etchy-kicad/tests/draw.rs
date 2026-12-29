@@ -251,6 +251,30 @@ fn openings_in_mask_and_paste_are_as_kicad_plots_them() {
     }
 }
 
+/// All characters of the font, in one export for each KiCad.
+#[test]
+fn every_character_is_as_kicad_plots_it() {
+    for kicad in ["kicad7", "kicad9"] {
+        let board = format!("fixtures/{kicad}/font.kicad_pcb");
+        let areas = check(&board, &format!("oracles/{kicad}_font"), 2_000);
+        assert!(areas["F.SilkS"] > 500.0, "{areas:?}");
+        assert!(drawn(&board).not_drawn.is_empty(), "{board}");
+    }
+}
+
+/// Every way that a text can be held, sized, turned and written, on both sides.
+#[test]
+fn text_is_as_kicad_plots_it() {
+    for kicad in ["kicad7", "kicad9"] {
+        let board = format!("fixtures/{kicad}/texts.kicad_pcb");
+        let areas = check(&board, &format!("oracles/{kicad}_texts"), 2_000);
+        for layer in ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS"] {
+            assert!(areas[layer] > 50.0, "{board} {layer}: {areas:?}");
+        }
+        assert!(drawn(&board).not_drawn.is_empty(), "{board}");
+    }
+}
+
 #[test]
 fn a_saved_fill_is_drawn_and_a_missing_one_is_said() {
     let areas = check(
@@ -300,9 +324,12 @@ fn what_is_not_drawn_is_counted() {
         let own = board.not_drawn.iter().filter(|n| n.record == record);
         own.map(|n| n.count).sum()
     };
-    assert_eq!(["zone", "gr_text"].map(count), [0, 3]);
+    assert_eq!(
+        ["zone", "gr_text", "fp_text", "property"].map(count),
+        [0; 4]
+    );
+    assert_eq!(count("dimension"), 1);
     assert_eq!(["pad", "via"].map(count), [0, 0]);
-    assert!(count("property") > 0 && count("fp_text") > 0);
 }
 
 /// A board with this in it.

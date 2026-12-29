@@ -299,6 +299,70 @@ oracle_commands = ["kicad-cli pcb export gerbers --layers F.Mask,B.Mask,F.Paste,
 expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 11, vias = 0, zones = 0, texts = 0 }
 differences = ["KiCad fills up to 0.05 mm less into the wedge between two round openings."]
 
+[[fixtures]]
+id = "kicad7-texts"
+status = "present"
+path = "fixtures/kicad7/texts.kicad_pcb"
+sha256 = "00b722959c98f5fe83f0739d8e43ab36a7246741b65494b47f23e6ae30c03e62"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,B.Cu,F.SilkS,B.SilkS --precision 6 --output oracles/kicad7_texts/gerbers/ fixtures/kicad7/texts.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 155 }
+differences = []
+
+[[fixtures]]
+id = "kicad7-font"
+status = "present"
+path = "fixtures/kicad7/font.kicad_pcb"
+sha256 = "f3022a7ae99d0cc36cf4222f1538d7358450fb88447fe7b71551bea79bcefa80"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Every character that etchy has a shape for."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.SilkS --precision 6 --output oracles/kicad7_font/gerbers/ fixtures/kicad7/font.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 0, pads = 0, vias = 0, zones = 0, texts = 40 }
+differences = []
+
+[[fixtures]]
+id = "kicad9-texts"
+status = "present"
+path = "fixtures/kicad9/texts.kicad_pcb"
+sha256 = "0c349cb33d37396b4754bbd92d678168382289583caccb822d387122d0d1b60a"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 9.0.7."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,B.Cu,F.SilkS,B.SilkS --precision 6 --output oracles/kicad9_texts/gerbers/ fixtures/kicad9/texts.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 155 }
+differences = []
+
+[[fixtures]]
+id = "kicad9-font"
+status = "present"
+path = "fixtures/kicad9/font.kicad_pcb"
+sha256 = "0ab49ef0cde10d4d1adf2a9e2e5af40a2ab079b98b584071b1b31bd4b512e2f3"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 9.0.7."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "Every character that etchy has a shape for."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.SilkS --precision 6 --output oracles/kicad9_font/gerbers/ fixtures/kicad9/font.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 0, pads = 0, vias = 0, zones = 0, texts = 40 }
+differences = []
+
 [[slots]]
 id = "kicad6"
 status = "pending"

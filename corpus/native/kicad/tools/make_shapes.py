@@ -114,6 +114,7 @@ def kicad9(board: str) -> str:
         ('(1 "In1.Cu" signal)', '(4 "In1.Cu" signal)'),
         ('(2 "In2.Cu" power)', '(6 "In2.Cu" power)'),
         (" (tstamp ", " (uuid "),
+        (" unlocked) (layer", ") (unlocked yes) (layer"),
     ]:
         board = board.replace(old, new)
     return board
@@ -150,6 +151,70 @@ def web_board() -> str:
     out += [f'(pad "" smd circle (at {x} {y}) (size 1 1) (layers "F.Cu" "F.Mask") {uid()})' for x, y in round_]
     lines = "\n    ".join(out)
     parts.append(f'  (footprint "etchy:webs" (layer "F.Cu") {uid()} (at 20 20 20)\n    {lines}\n  )')
+    return "\n".join(parts) + "\n)\n"
+
+
+def texts(prefix: str, layer: str, x: float, y: float) -> list[str]:
+    """One text for each rule: where it is held, how it is written, and what is in it."""
+    out = []
+    mirror = "mirror" if layer.startswith("B.") else ""
+
+    def add(text: str, dx: float, dy: float, turn: float = 0, size: str = "1.5 1.5", pen: str = "0.2",
+            font: str = "", justify: str = "") -> None:
+        justify = f"{justify} {mirror}".strip()
+        justify = f" (justify {justify})" if justify else ""
+        effects = f"(effects (font (size {size}) (thickness {pen}){font}){justify})"
+        head = f"({prefix}_text {'user ' if prefix == 'fp' else ''}"
+        # KiCad 7 writes the word after the angle.
+        free = " unlocked" if prefix == "fp" and dy == 8 else ""
+        out.append(f'{head}"{text}" (at {x + dx:g} {y + dy:g} {turn:g}{free}) (layer "{layer}") {uid()} {effects})')
+
+    for n, across in enumerate(["left", "", "right"]):
+        for m, down in enumerate(["top", "", "bottom"]):
+            add(f"Eg{n}{m}", 8 * n, 4 * m, justify=f"{across} {down}".strip())
+    add("two\\nlines gj", 0, 14, justify="left top")
+    add("three\\nlines\\nof it", 10, 14)
+    add("in\\nright", 20, 14, justify="right bottom")
+    add("wide W", 0, 22, size="1 2")
+    add("tall T", 9, 22, size="2 1", pen="0.12")
+    add("Tilt", 16, 22, font=" italic")
+    add("Bold", 22, 22, pen="0.3", font=" bold")
+    add("thick", 0, 38, pen="0.9")
+    add("a{slash}b{lt}c", 8, 38)
+    add("up_{side~{X}}", 18, 38, font=" italic")
+    add("turned", 0, 27, turn=30)
+    add("over", 8, 27, turn=135, justify="left")
+    add("around", 14, 27, turn=-90)
+    for n, angle in enumerate([90, 91, 180, 270, 271]):
+        add(f"r{angle}", 32, 4 * n, turn=angle, justify="left")
+    add("a~{BAR}b", 0, 34)
+    add("x_{12}y", 8, 34)
+    add("x^{3}y", 14, 34)
+    add("\\u00b5\\u03a9 \\u00b10.5 \\u00e9\\u00c4\\u0416".encode().decode("unicode_escape"), 22, 34)
+    return out
+
+
+def font_board() -> str:
+    """Every character that etchy has a shape for, 64 to a line."""
+    data = (ROOT / "../../../crates/etchy-kicad/font/newstroke.txt").read_text(encoding="utf-8")
+    codes = [int(line.split(" ")[0], 16) for line in data.splitlines()]
+    # These mean something in a text, or in the file.
+    codes = [c for c in codes if chr(c) not in '~^_{}$"\\\\']
+    parts = [HEAD]
+    for n in range(0, len(codes), 64):
+        text = "".join(map(chr, codes[n:n + 64]))
+        effects = "(effects (font (size 1 1) (thickness 0.1)) (justify left))"
+        parts.append(f'  (gr_text "{text}" (at 10 {10 + n // 32} 0) (layer "F.SilkS") {uid()} {effects})')
+    return "\n".join(parts) + "\n)\n"
+
+
+def text_board() -> str:
+    parts = [HEAD]
+    for n, layer in enumerate(["F.SilkS", "B.SilkS"]):
+        parts += ["  " + t for t in texts("gr", layer, 10 + 40 * n, 10)]
+    for name, side, at in [("front", "F", "110 30 33.3"), ("back", "B", "160 30 285.5"), ("half", "B", "40 80 180")]:
+        lines = "\n    ".join(texts("fp", f"{side}.Cu", -10, -10))
+        parts.append(f'  (footprint "etchy:{name}" (layer "{side}.Cu") {uid()} (at {at})\n    {lines}\n  )')
     return "\n".join(parts) + "\n)\n"
 
 
@@ -219,7 +284,7 @@ if __name__ == "__main__":
     (folder / "kicad7/curves.kicad_pcb").write_text(curves(), encoding="utf-8")
     (folder / "kicad7/pads.kicad_pcb").write_text(pad_board(), encoding="utf-8")
     (folder / "kicad9").mkdir(exist_ok=True)
-    for name, board in [("openings", opening_board()), ("webs", web_board())]:
+    for name, board in [("openings", opening_board()), ("webs", web_board()), ("texts", text_board()), ("font", font_board())]:
         (folder / f"kicad7/{name}.kicad_pcb").write_text(board, encoding="utf-8")
         newer = kicad9(board)
         if name == "openings":
