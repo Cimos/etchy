@@ -50,7 +50,8 @@ each difference must be classified in `manifest.toml`.
 the Mad_RP2040 v0.0.1 board without its pads, vias, zones and texts, so that KiCad 9.0.7 plots only what
 `crates/etchy-kicad/src/draw.rs` draws. `crates/etchy-kicad/tests/draw.rs` compares every layer.
 
-`pads.kicad_pcb` has 19 forms of pads and three kinds of vias. The copper and holes of the two complete Mad_RP2040
+`pads.kicad_pcb` has 19 forms of pads and three kinds of vias. `openings.kicad_pcb` and `webs.kicad_pcb` test the mask
+and paste, for KiCad 7 and 9. The copper, holes, mask and paste of the two complete Mad_RP2040
 boards, with their zones, are compared with the Gerbers and drill files of their releases, which are the demo packs.
 
 ## Mad_RP2040 schematics

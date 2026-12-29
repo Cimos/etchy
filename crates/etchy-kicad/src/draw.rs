@@ -67,7 +67,7 @@ pub struct NotDrawn {
 }
 
 /// Draws the lines, arcs, circles, rectangles, polygons and curves of the board and its
-/// footprints, the tracks, the copper of pads and vias, zones as they were filled when the board
+/// footprints, the tracks, pads and vias with their openings in the mask and paste, zones as they were filled when the board
 /// was saved, and all holes.
 ///
 /// # Errors
@@ -78,8 +78,12 @@ pub fn draw(board: &ParsedBoard) -> Result<Drawn, Error> {
 
 pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result<Drawn, Error> {
     let tables = decode_tables(board)?;
+    let producer = tables.profile.producer_major;
+    let setup = tables.setup.raw.as_list().unwrap_or_default();
     let mut sheet = Sheet {
-        producer: tables.profile.producer_major,
+        producer,
+        board: Margins::of(setup, &BOARD_MARGINS, producer)?,
+        covers_vias: covers(setup)?.unwrap_or((true, true)),
         on: tables
             .layers
             .iter()
@@ -105,6 +109,23 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
             | "net" | "net_class" | "group" => {}
             _ if IGNORED_RULES.iter().any(|(known, _)| *known == name) => {}
             _ => return Err(unknown("kicad_pcb", name, node.span)),
+        }
+    }
+    // KiCad fills gaps in the mask that are narrower than this.
+    if let Some(web) = tables.setup.solder_mask_min_width_nm.filter(|w| *w > 0) {
+        let half = Some(web / 2).filter(|w| *w <= FURTHEST);
+        let half = half.ok_or_else(|| invalid("solder_mask_min_width", tables.setup.raw.span))?;
+        for name in ["F.Mask", "B.Mask"] {
+            let Some(own) = sheet.on.get(name) else {
+                continue;
+            };
+            let points: usize = own.iter().map(Vec::len).sum();
+            // Each side turns into a strip and a piece of a circle, twice.
+            sheet.spend(points.saturating_mul(16), tables.setup.raw.span)?;
+            let closed = etchy_core::grow(&etchy_core::grow(&sheet.on[name], half), -half);
+            if let Some(own) = sheet.on.get_mut(name) {
+                own.extend(closed);
+            }
         }
     }
     let mut on = sheet.on;
@@ -141,7 +162,6 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
 }
 
 const LATER: &str = "etchy can't draw this yet";
-const MASK: &str = "etchy can't draw openings in the mask and paste yet";
 const LAYERED: &str = "it has another shape on each layer";
 const UNFILLED: &str = "it was saved without a fill on this layer";
 const UNUSED: &str = "it has copper only on the layers that use it";
@@ -189,6 +209,99 @@ fn too_much(span: Span) -> Error {
     }
 }
 
+/// How much larger openings in the mask and paste are than the copper. What is not given comes
+/// from the footprint, and then from the board.
+#[derive(Clone, Copy, Default)]
+struct Margins {
+    mask: Option<f64>,
+    paste: Option<f64>,
+    /// Of the width and height of the pad.
+    paste_ratio: Option<f64>,
+}
+
+const BOARD_MARGINS: [&[&str]; 3] = [
+    &["pad_to_mask_clearance"],
+    &["pad_to_paste_clearance"],
+    &["pad_to_paste_clearance_ratio"],
+];
+const OWN_MARGINS: [&[&str]; 3] = [
+    &["solder_mask_margin"],
+    &["solder_paste_margin"],
+    &["solder_paste_margin_ratio", "solder_paste_ratio"],
+];
+
+impl Margins {
+    fn of(items: &[Node], names: &[&[&str]; 3], producer: u8) -> Result<Self, Error> {
+        let find = |names: &[&str]| -> Result<Option<&Node>, Error> {
+            let mut found = items
+                .iter()
+                .filter(|n| list_name(n).is_some_and(|n| names.contains(&n)));
+            match (found.next(), found.next()) {
+                (_, Some(twice)) => Err(invalid("margin that is there twice,", twice.span)),
+                (first, None) => Ok(first),
+            }
+        };
+        // Up to KiCad 7, none at all means that it comes from the next level.
+        let is_given = |v: &f64| producer > 7 || *v != 0.0;
+        let nm = |names: &[&str]| -> Result<Option<f64>, Error> {
+            let Some(node) = find(names)? else {
+                return Ok(None);
+            };
+            let nm = parse_mm_nm(value(node, 1)?)?;
+            match (-FURTHEST..=FURTHEST).contains(&nm) {
+                true => Ok(Some(nm as f64).filter(is_given)),
+                false => Err(Error::IntegerOverflow { span: node.span }),
+            }
+        };
+        let ratio = find(names[2])?.map(|n| match parse_f64(value(n, 1)?)? {
+            ratio if ratio.abs() <= 1.0 => Ok(ratio),
+            _ => Err(invalid("ratio of the paste", n.span)),
+        });
+        Ok(Self {
+            mask: nm(names[0])?,
+            paste: nm(names[1])?,
+            paste_ratio: ratio.transpose()?.filter(is_given),
+        })
+    }
+
+    fn or(self, next: Self) -> Self {
+        Self {
+            mask: self.mask.or(next.mask),
+            paste: self.paste.or(next.paste),
+            paste_ratio: self.paste_ratio.or(next.paste_ratio),
+        }
+    }
+
+    /// How far each side of the opening for a pad moves out.
+    fn mask(&self, (w, h): P) -> P {
+        let by = self.mask.unwrap_or(0.0).max(-w.min(h) / 2.0);
+        (by, by)
+    }
+
+    fn paste(&self, (w, h): P) -> P {
+        let (by, ratio) = (self.paste.unwrap_or(0.0), self.paste_ratio.unwrap_or(0.0));
+        let side = |size: f64| (by + (size * ratio).round()).max(-size / 2.0);
+        (side(w), side(h))
+    }
+}
+
+/// Whether vias are covered in front and on the back, if this says so.
+fn covers(items: &[Node]) -> Result<Option<(bool, bool)>, Error> {
+    let Some(node) = crate::optional_node(items, "tenting")? else {
+        return Ok(None);
+    };
+    let mut out = (false, false);
+    for word in node.as_list().unwrap_or_default().iter().skip(1) {
+        match word.as_atom() {
+            Some("front") => out.0 = true,
+            Some("back") => out.1 = true,
+            Some("none") => {}
+            _ => return Err(invalid("tenting", word.span)),
+        }
+    }
+    Ok(Some(out))
+}
+
 type P = (f64, f64);
 
 /// Where a footprint is and how far it is turned. What is on the back is already mirrored in
@@ -227,6 +340,9 @@ struct Sheet<'a> {
     /// The KiCad that saved the board, such as 9.
     producer: u8,
     on: BTreeMap<&'a str, Vec<Contour>>,
+    board: Margins,
+    /// Whether vias are covered by the mask in front and on the back.
+    covers_vias: (bool, bool),
     /// The copper layers from front to back.
     stack: Vec<&'a str>,
     /// By the first and last layer in the stack, and whether they are plated.
@@ -281,6 +397,7 @@ impl Sheet<'_> {
             None => 0.0,
         };
         let place = Place::new(point(at, 1)?, degrees);
+        let margins = Margins::of(items, &OWN_MARGINS, self.producer)?.or(self.board);
         // What is on these is for the footprint editor only.
         let private = items
             .iter()
@@ -305,7 +422,7 @@ impl Sheet<'_> {
                     }
                 }
                 Some(name) if name.starts_with("fp_") => self.graphic(child, name, &place)?,
-                Some("pad") => self.pad(child, &place)?,
+                Some("pad") => self.pad(child, &place, margins)?,
                 // What is kept free has nothing to draw.
                 Some("zone") if is_kept_free(child) => {}
                 Some(name @ ("zone" | "image" | "dimension")) => {
@@ -539,7 +656,16 @@ impl Sheet<'_> {
         }
         let hole = dot(at, drill);
         self.hole((from, to, true), hole, node.span)?;
-        self.skip("via", None, MASK);
+        let own = covers(node.as_list().unwrap_or_default())?.unwrap_or(self.covers_vias);
+        let open = size + 2.0 * self.board.mask.unwrap_or(0.0);
+        for (layer, is_covered, is_there) in [
+            ("F.Mask", own.0, from == 0),
+            ("B.Mask", own.1, to == self.stack.len() - 1),
+        ] {
+            if !is_covered && is_there && open > 0.0 && self.on.contains_key(layer) {
+                self.add(layer, vec![dot(at, open)], node.span)?;
+            }
+        }
         if let Some(reason) = record.has_other_copper()? {
             self.skip("via", None, reason);
             return Ok(());
@@ -561,7 +687,7 @@ impl Sheet<'_> {
         Ok(())
     }
 
-    fn pad(&mut self, node: &Node, footprint: &Place) -> Result<(), Error> {
+    fn pad(&mut self, node: &Node, footprint: &Place, margins: Margins) -> Result<(), Error> {
         let known = [
             "at",
             "size",
@@ -646,7 +772,7 @@ impl Sheet<'_> {
         // Which layers it is on.
         let layers = record.need("layers")?;
         let mut copper = vec![false; self.stack.len()];
-        let mut has_openings = false;
+        let mut openings = Vec::new();
         for name in layers.as_list().unwrap_or_default().iter().skip(1) {
             let name = name.text().unwrap_or_default();
             match name {
@@ -657,24 +783,50 @@ impl Sheet<'_> {
                 }
                 _ => match self.stack.iter().position(|own| *own == name) {
                     Some(depth) => copper[depth] = true,
-                    None => {
-                        let is_opening = name.ends_with(".Mask") || name.ends_with(".Paste");
-                        let is_known = is_opening
-                            || name.strip_prefix("*.").is_some_and(|n| !n.is_empty())
-                            || self.on.contains_key(name);
-                        if !is_known {
-                            return Err(invalid(&format!("layer {name:?} of a pad"), layers.span));
-                        }
-                        if !is_opening {
+                    None => match name {
+                        "*.Mask" => openings.extend(["F.Mask", "B.Mask"]),
+                        "*.Paste" => openings.extend(["F.Paste", "B.Paste"]),
+                        "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste" => openings.push(name),
+                        _ if self.on.contains_key(name) || name.starts_with("*.") => {
                             self.skip("pad", Some(name), LATER);
                         }
-                        has_openings |= is_opening;
-                    }
+                        _ => {
+                            let what = format!("layer {name:?} of a pad");
+                            return Err(invalid(&what, layers.span));
+                        }
+                    },
                 },
             }
         }
-        if has_openings {
-            self.skip("pad", None, MASK);
+        let shape = value(node, 3)?.text().unwrap_or_default();
+        if record.get("padstack")?.is_some() {
+            self.skip("pad", None, LAYERED);
+            return Ok(());
+        }
+        // A pad with no copper is an opening of just its size.
+        let own = Margins::of(
+            node.as_list().unwrap_or_default(),
+            &OWN_MARGINS,
+            self.producer,
+        )?;
+        let margins = match copper.contains(&true) {
+            true => own.or(margins),
+            false => Margins::default(),
+        };
+        openings.sort_unstable();
+        openings.dedup();
+        for layer in openings.into_iter().filter(|l| !l.is_empty()) {
+            if !self.on.contains_key(layer) {
+                continue;
+            }
+            let by = match layer.ends_with("Mask") {
+                true => margins.mask(size),
+                false => margins.paste(size),
+            };
+            match self.pad_shape(&record, shape, size, offset, &place, by)? {
+                Ok(contours) => self.add(layer, contours, node.span)?,
+                Err(reason) => self.skip("pad", Some(layer), reason),
+            }
         }
         // KiCad 9 and 10 give a plated hole a ring on every layer, also where the file says
         // `F&B.Cu`, and KiCad 7 does not. What KiCad 8 does has to be seen before it is accepted.
@@ -682,7 +834,6 @@ impl Sheet<'_> {
             copper.fill(true);
         }
         // It leaves out the ring of a hole that has none.
-        let shape = value(node, 3)?.text().unwrap_or_default();
         let is_bare = sort == "np_thru_hole"
             && matches!(shape, "circle" | "oval")
             && offset == (0.0, 0.0)
@@ -699,7 +850,7 @@ impl Sheet<'_> {
             self.skip("pad", None, reason);
             return Ok(());
         }
-        let contours = match self.pad_shape(&record, shape, size, offset, &place)? {
+        let contours = match self.pad_shape(&record, shape, size, offset, &place, (0.0, 0.0))? {
             Ok(contours) => contours,
             Err(reason) => {
                 self.skip("pad", None, reason);
@@ -712,6 +863,7 @@ impl Sheet<'_> {
         Ok(())
     }
 
+    /// The shape of a pad with its sides moved out by `by`.
     fn pad_shape(
         &mut self,
         record: &Record,
@@ -719,10 +871,45 @@ impl Sheet<'_> {
         size: P,
         offset: P,
         place: &Place,
+        by: P,
     ) -> Result<Result<Vec<Contour>, &'static str>, Error> {
         let span = record.node.span;
         if size.0 == 0.0 || size.1 == 0.0 {
             return Err(invalid("size of a pad", span));
+        }
+        // KiCad makes a polygon of these and moves its sides, and gives the others another size.
+        // KiCad 9 does the first with cut corners only if all sides move out by the same.
+        let is_cut = shape == "roundrect" && record.get("chamfer")?.is_some();
+        let is_even = by.0 == by.1 && by.0 > 0.0;
+        let is_moved =
+            matches!(shape, "trapezoid" | "custom") || (is_cut && (self.producer < 9 || is_even));
+        if by != (0.0, 0.0) && is_moved {
+            let own = self.pad_shape(record, shape, size, offset, place, (0.0, 0.0))?;
+            return match own {
+                Ok(own) => {
+                    let points: usize = own.iter().map(Vec::len).sum();
+                    self.spend(points.saturating_mul(8), span)?;
+                    let mut out = etchy_core::grow(&own, by.0 as i64);
+                    if shape == "custom" {
+                        // The anchor gets another size as well, which is not the same if the
+                        // paste goes by the width and the height.
+                        let anchor = record.need("options")?.as_list().unwrap_or_default();
+                        let anchor = anchor.iter().find(|n| list_name(n) == Some("anchor"));
+                        let anchor = anchor.map(|n| value(n, 1)).transpose()?;
+                        let is_circle = anchor.and_then(Node::text) == Some("circle");
+                        let anchor = if is_circle { "circle" } else { "rect" };
+                        let anchor = self.pad_shape(record, anchor, size, offset, place, by)?;
+                        out.extend(anchor.unwrap_or_default());
+                    }
+                    Ok(Ok(out))
+                }
+                reason => Ok(reason),
+            };
+        }
+        let size = (size.0 + 2.0 * by.0, size.1 + 2.0 * by.1);
+        if size.0 <= 0.0 || size.1 <= 0.0 {
+            // The opening has closed.
+            return Ok(Ok(vec![]));
         }
         let least = size.0.min(size.1);
         let ratio = |field: &str| -> Result<f64, Error> {
@@ -736,7 +923,7 @@ impl Sheet<'_> {
         let path = match shape {
             "circle" => return Ok(Ok(vec![slot(place, offset, (size.0, size.0))])),
             "oval" => return Ok(Ok(vec![slot(place, offset, size)])),
-            "rect" => corners(size, 0.0, 0.0, [false; 4]),
+            "rect" => corners(size, by.0.clamp(0.0, least / 2.0), 0.0, [false; 4]),
             "roundrect" => {
                 let mut cut = [false; 4];
                 if let Some(chamfer) = record.get("chamfer")? {

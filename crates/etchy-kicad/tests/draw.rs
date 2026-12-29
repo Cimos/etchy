@@ -193,6 +193,10 @@ fn the_copper_and_holes_of_a_real_board_are_as_released() {
             ("In1.Cu", "Mad_RP2040.gl2"),
             ("In2.Cu", "Mad_RP2040.gl3"),
             ("B.Cu", "Mad_RP2040.gbl"),
+            ("F.Paste", "Mad_RP2040.gtp"),
+            ("B.Paste", "Mad_RP2040.gbp"),
+            ("F.Mask", "Mad_RP2040.gts"),
+            ("B.Mask", "Mad_RP2040.gbs"),
         ] {
             let own = board
                 .layers
@@ -200,7 +204,7 @@ fn the_copper_and_holes_of_a_real_board_are_as_released() {
                 .find(|l| l.layer.internal_name == layer)
                 .unwrap();
             let theirs = polygonize_gerber(&std::fs::read(demo(file)).unwrap()).unwrap();
-            assert!(own.geometry.area_mm2() > 500.0, "{side} {layer}");
+            assert!(own.geometry.area_mm2() > 1.0, "{side} {layer}");
             let wrong = differences(&own.geometry, &theirs, POLYGONS);
             assert!(
                 wrong.is_empty(),
@@ -227,6 +231,22 @@ fn the_copper_and_holes_of_a_real_board_are_as_released() {
                 "{side} {file}: {} differences",
                 wrong.len()
             );
+        }
+    }
+}
+
+/// Openings that are larger and smaller than the pad, by the board, the footprint and the pad,
+/// and gaps that are too narrow to stay.
+#[test]
+fn openings_in_mask_and_paste_are_as_kicad_plots_them() {
+    for kicad in ["kicad7", "kicad9"] {
+        // KiCad moves the sides of its polygons, and a round corner is off by a little twice then.
+        // Where two round pads almost touch, it fills up to 0.05 mm less of the wedge.
+        for (name, width) in [("openings", 14_000), ("webs", 45_000)] {
+            let board = format!("fixtures/{kicad}/{name}.kicad_pcb");
+            let areas = check(&board, &format!("oracles/{kicad}_{name}"), width);
+            assert!(areas["F.Mask"] > 10.0, "{board}: {areas:?}");
+            assert!(drawn(&board).not_drawn.is_empty(), "{board}");
         }
     }
 }
@@ -281,15 +301,7 @@ fn what_is_not_drawn_is_counted() {
         own.map(|n| n.count).sum()
     };
     assert_eq!(["zone", "gr_text"].map(count), [0, 3]);
-    // The openings in the mask and paste are missing, and nothing else of these.
-    for record in ["pad", "via"] {
-        let own = board.not_drawn.iter().filter(|n| n.record == record);
-        assert!(own.clone().count() == 1 && count(record) >= 232, "{record}");
-        assert!(
-            own.clone().all(|n| n.reason.contains("mask and paste")),
-            "{record}"
-        );
-    }
+    assert_eq!(["pad", "via"].map(count), [0, 0]);
     assert!(count("property") > 0 && count("fp_text") > 0);
 }
 
@@ -446,6 +458,47 @@ fn copper_that_depends_on_the_layer_is_said() {
             assert_eq!(drawn.layers[0].geometry.is_empty(), says.is_some());
         }
     }
+}
+
+/// What the pad says goes before the footprint. None at all is a size in KiCad 9, and means that
+/// it comes from the footprint in KiCad 7.
+#[test]
+fn the_size_of_an_opening_comes_from_the_nearest_that_has_one() {
+    let open = |version: &str, footprint: &str, pad: &str| {
+        let pad =
+            format!("(pad \"1\" smd rect (at 0 0) (size 2 2) (layers \"F.Cu\" \"F.Mask\") {pad})");
+        let body = format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") {footprint} {pad})");
+        let text = String::from_utf8(board(&body))
+            .unwrap()
+            .replace("20221018", version);
+        let text = text.replace("(setup)", "(setup (pad_to_mask_clearance -0.5))");
+        let text = text.replace("(44 \"Edge", "(39 \"F.Mask\" user) (44 \"Edge");
+        let drawn = draw(&parse(text.as_bytes()).unwrap())?;
+        Ok::<f64, Error>(drawn.layers[2].geometry.area_mm2())
+    };
+    let margin = |by: &str| format!("(solder_mask_margin {by})");
+    for version in ["20221018", "20241229"] {
+        assert_eq!(open(version, "", "").unwrap(), 1.0);
+        assert_eq!(open(version, &margin("-0.25"), "").unwrap(), 2.25);
+        assert_eq!(
+            open(version, &margin("-0.25"), &margin("-0.75")).unwrap(),
+            0.25
+        );
+        // It closes and does not turn inside out.
+        assert_eq!(open(version, "", &margin("-3")).unwrap(), 0.0);
+        assert!(open(version, "", &format!("{0} {0}", margin("-1"))).is_err());
+        assert!(open(version, "", &margin("-3000")).is_err());
+    }
+    assert_eq!(
+        open("20221018", &margin("-0.25"), &margin("0")).unwrap(),
+        2.25
+    );
+    assert_eq!(
+        open("20241229", &margin("-0.25"), &margin("0")).unwrap(),
+        4.0
+    );
+    let via = "(via (at 0 0) (size 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") (tenting maybe))";
+    assert!(on(via).unwrap_err().to_string().contains("tenting"));
 }
 
 #[test]

@@ -235,6 +235,70 @@ oracle_commands = ["tools/export_oracle.sh fixtures/kicad7/pads.kicad_pcb oracle
 expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 57, vias = 3, zones = 0, texts = 0 }
 differences = ["KiCad writes custom pads and round corners next to a cut one as polygons, up to 8 um inside the round shape.", "KiCad 9 and 10 give a plated pad on F&B.Cu a ring on the inner layers too, and KiCad 7 does not. etchy follows the version that saved the file."]
 
+[[fixtures]]
+id = "kicad7-openings"
+status = "present"
+path = "fixtures/kicad7/openings.kicad_pcb"
+sha256 = "d3d1ef94a1461c74535509eadb4ab1fb7f0e49ad1097ee22c2ec6fb003459cf9"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Openings in the mask and paste of 19 forms of pads, whose sizes come from the board, the footprint and the pad, growing and shrinking."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.Mask,B.Mask,F.Paste,B.Paste --precision 6 --output oracles/kicad7_openings/gerbers/ fixtures/kicad7/openings.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 63, vias = 1, zones = 0, texts = 0 }
+differences = ["KiCad moves the sides of polygons that are not exact to begin with, which gives up to 14 um on a custom pad.", "KiCad 9 gives pads with cut corners another size where KiCad 7 moves their sides. etchy follows the version that saved the file."]
+
+[[fixtures]]
+id = "kicad7-webs"
+status = "present"
+path = "fixtures/kicad7/webs.kicad_pcb"
+sha256 = "93e6ba7e47ba3d64b5fb893053b0299f67c7c9db6920c0cd993ba8a8bd5e9831"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Openings with less mask between them than the board allows, which KiCad joins."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.Mask,B.Mask,F.Paste,B.Paste --precision 6 --output oracles/kicad7_webs/gerbers/ fixtures/kicad7/webs.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 11, vias = 0, zones = 0, texts = 0 }
+differences = ["KiCad fills up to 0.05 mm less into the wedge between two round openings."]
+
+[[fixtures]]
+id = "kicad9-openings"
+status = "present"
+path = "fixtures/kicad9/openings.kicad_pcb"
+sha256 = "af9d358a325a9456b3ecc9509d6cac8dae7418a760a298ca026c21964ab9815f"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 9.0.7."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "Openings in the mask and paste of 19 forms of pads, whose sizes come from the board, the footprint and the pad, growing and shrinking."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.Mask,B.Mask,F.Paste,B.Paste --precision 6 --output oracles/kicad9_openings/gerbers/ fixtures/kicad9/openings.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 63, vias = 5, zones = 0, texts = 0 }
+differences = ["KiCad moves the sides of polygons that are not exact to begin with, which gives up to 14 um on a custom pad.", "KiCad 9 gives pads with cut corners another size where KiCad 7 moves their sides. etchy follows the version that saved the file."]
+
+[[fixtures]]
+id = "kicad9-webs"
+status = "present"
+path = "fixtures/kicad9/webs.kicad_pcb"
+sha256 = "1f2001b4cbaf64547aaac0feaf0e4da77b51eab5fd620ab32580f417ea91a5e1"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 9.0.7."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "Openings with less mask between them than the board allows, which KiCad joins."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.Mask,B.Mask,F.Paste,B.Paste --precision 6 --output oracles/kicad9_webs/gerbers/ fixtures/kicad9/webs.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 11, vias = 0, zones = 0, texts = 0 }
+differences = ["KiCad fills up to 0.05 mm less into the wedge between two round openings."]
+
 [[slots]]
 id = "kicad6"
 status = "pending"
