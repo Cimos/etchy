@@ -114,6 +114,7 @@ etchy log v1.0..HEAD hardware/board.kicad_pcb</pre>
   with:
     path: hardware/board.kicad_pcb
     comment: true</pre>
+    <p><strong>Fill the zones before you save.</strong> KiCad keeps the copper of each zone in the board file. Without KiCad, etchy compares that copper as saved. If a track was moved and the zones were not filled again, etchy shows the moved track, but not what the zones around it will look like. Press <kbd>B</kbd> in KiCad to fill all zones, then save. etchy warns that it could not check this. With KiCad 10 installed it does check.</p>
     <p>For a KiCad schematic, check out both versions.</p>
   </section>
   <section id="install">
