@@ -372,6 +372,39 @@ jobs:
           upload-report: "false"
           build-from-source: "true"
 
+      # Two commits of one board, as in a pull request of a KiCad project.
+      - name: Commit two versions of a board
+        if: matrix.build-from-source == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name ci && git config user.email ci@example.com
+          mkdir "a project"
+          for side in old new; do
+            cp "corpus/native/kicad/mad_rp2040/$side/Mad_RP2040.kicad_pcb" "a project/main.kicad_pcb"
+            git add "a project" && git commit -qm "$side"
+          done
+
+      - name: Run the Action (a board between commits)
+        id: refs
+        if: matrix.build-from-source == 'true'
+        uses: ./
+        with:
+          path: a project/main.kicad_pcb
+          old: HEAD~1
+          fail-on-diff: "false"
+          upload-report: "false"
+          build-from-source: "true"
+
+      - name: Check the board between commits
+        if: matrix.build-from-source == 'true'
+        env:
+          CHANGED: ${{ steps.refs.outputs.changed }}
+          REPORT: ${{ steps.refs.outputs.report-dir }}
+        run: |
+          set -euo pipefail
+          [ "$CHANGED" = "true" ]
+          grep -q 'objects changed: 9 footprints' "$REPORT/summary.md"
+
       - name: Check the KiCad boards
         if: matrix.build-from-source == 'true'
         env:

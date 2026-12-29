@@ -567,13 +567,17 @@ fn options_for_other_inputs_are_refused() {
         assert_eq!(ran.code, 2, "{ran:?}");
         assert!(ran.stderr.contains("PDF inputs only"), "{ran:?}");
     }
-    for args in [
-        &["a", "b", "new/main.kicad_pcb"][..],
-        &[PAIR[0], PAIR[1], "--git"],
+    // Refs that git does not know, and files where refs belong.
+    for (args, says) in [
+        (
+            &["a", "b", "new/main.kicad_pcb"][..],
+            "a:new/main.kicad_pcb",
+        ),
+        (&[PAIR[0], PAIR[1], "--git"], "with git refs"),
     ] {
         let ran = b.etchy(args);
         assert_eq!(ran.code, 2, "{ran:?}");
-        assert!(ran.stderr.contains("git refs"), "{ran:?}");
+        assert!(ran.stderr.contains(says), "{ran:?}");
     }
     assert_eq!(b.read("log.txt"), "");
 }
@@ -719,4 +723,91 @@ fn design_rules_that_are_not_followed_are_said() {
         ran.stderr.contains("they are different for the two boards"),
         "{ran:?}"
     );
+}
+
+/// Two commits of a board are compared without a checkout and without KiCad.
+#[test]
+fn a_board_is_compared_between_git_refs() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let quiet = ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+        let out = Command::new("git")
+            .args([&who[..], &quiet, args].concat())
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q"]);
+    fs::create_dir_all(repo.path().join("hw/rules")).unwrap();
+    let board = repo.path().join("hw/main board.kicad_pcb");
+    for (side, by) in [("old", "0.05"), ("new", "0.3")] {
+        fs::copy(real(side), &board).unwrap();
+        let rule = format!("(rule m (constraint solder_mask_expansion (opt {by}mm)))\n");
+        fs::write(board.with_extension("kicad_dru"), rule).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", side]);
+    }
+    fs::remove_file(&board).unwrap();
+    let etchy = |folder: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_etchy"))
+            .current_dir(repo.path().join(folder))
+            .args(args)
+            .env_remove("ETCHY_KICAD_CLI")
+            .output()
+            .unwrap();
+        Ran {
+            code: out.status.code().unwrap(),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::from_utf8(out.stderr).unwrap(),
+        }
+    };
+    let ran = etchy("", &["HEAD~1", "HEAD", "hw/main board.kicad_pcb"]);
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(ran.stdout.contains("10 of 13 layer(s) changed"), "{ran:?}");
+    assert!(
+        ran.stdout.contains("objects changed: 9 footprints"),
+        "{ran:?}"
+    );
+    assert!(ran.stderr.contains("they are different"), "{ran:?}");
+    // The path is from the current folder.
+    let ran = etchy("hw", &["HEAD", "HEAD", "main board.kicad_pcb"]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    for (args, says) in [
+        (
+            &["HEAD~1", "HEAD", "hw/other.kicad_pcb"][..],
+            "other.kicad_pcb",
+        ),
+        (&["HEAD~9", "HEAD", "hw/main board.kicad_pcb"], "HEAD~9"),
+        (
+            &[
+                "HEAD~1",
+                "HEAD",
+                "hw/main board.kicad_pcb",
+                "--board-reader",
+                "kicad",
+            ],
+            "check out both revisions",
+        ),
+        (
+            &["--git", "a.kicad_pcb", "b.kicad_pcb"],
+            "give the KiCad board after them",
+        ),
+    ] {
+        let ran = etchy("", args);
+        assert_eq!(ran.code, 2, "{ran:?}");
+        assert!(ran.stderr.contains(says), "{says}: {ran:?}");
+    }
+    // Without Git LFS there is only the note that stands for the board.
+    fs::write(
+        &board,
+        "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n",
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "lfs"]);
+    let ran = etchy("", &["HEAD~1", "HEAD", "hw/main board.kicad_pcb"]);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(ran.stderr.contains("Git LFS"), "{ran:?}");
 }

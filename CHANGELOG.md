@@ -9,7 +9,13 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-30
+
 ### Added
+- KiCad boards can be compared between two git commits: `etchy main HEAD hardware/board.kicad_pcb`. No checkout and no KiCad
+  are needed, and boards in Git LFS work too.
+- The GitHub Action has a `path`: with only the path of a board or a Gerber folder, it compares a pull request with the
+  branch it goes into.
 - Without KiCad, etchy now draws pads and vias that only have copper on the layers that use them, by the rule of KiCad 7 to 10.
 
 ### Fixed
@@ -630,7 +636,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/Cimos/etchy/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Cimos/etchy/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Cimos/etchy/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Cimos/etchy/compare/v0.7.0...v0.8.0
