@@ -42,9 +42,9 @@ altium_monkey the user has installed. Design in
 [`superpowers/specs/2026-12-23-kicad-altium-compare-design.md`](superpowers/specs/2026-12-23-kicad-altium-compare-design.md).
 A schematic is also checked against its board. All of it works in the command line and
 the viewer.
-**Later:** a built-in KiCad board reader that needs no other program (#122,
-[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)), and
-Altium `.PcbDoc` boards.
+**Being built:** a KiCad board reader that needs no other program (#122,
+[`design/native-cad-ingestion/`](design/native-cad-ingestion/plan.md)),
+and later Altium `.PcbDoc` boards.
 
 ---
 

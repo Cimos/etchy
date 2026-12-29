@@ -95,6 +95,22 @@ pub fn polygonize_gerber(bytes: &[u8]) -> Result<PolygonSet> {
     resolve_layer(bytes)
 }
 
+/// Everything that is inside at least one of these contours. Outer ones go counter-clockwise.
+pub fn merge(contours: &[Contour]) -> PolygonSet {
+    boolean::difference_grouped(contours, &[])
+}
+
+/// The filled inside of closed lines, whichever way round they go, as contours for [`merge`].
+/// A line inside another leaves a hole.
+pub fn fill(lines: &[Contour]) -> Vec<Contour> {
+    boolean::fill_even_odd(lines)
+}
+
+/// Whether a shape is nowhere wider than `width` nm, as is a difference that comes from rounding.
+pub fn is_no_wider_than(shape: &Shape, width: i64) -> bool {
+    panel::is_rim(shape, width)
+}
+
 /// Compare two revisions, returning just the numeric report. The pure entry point
 /// the CLI calls; delegates to [`compare_detailed`].
 pub fn compare(old: &Board, new: &Board) -> Result<DiffReport> {

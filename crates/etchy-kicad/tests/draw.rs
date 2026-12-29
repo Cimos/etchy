@@ -1,0 +1,266 @@
+//! Compares what etchy draws with the Gerbers that KiCad made of the same board.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use etchy_core::{diff_layer, is_no_wider_than, polygonize_gerber, PolygonSet, Shape};
+use etchy_kicad::{draw, parse, Drawn, Error, LimitKind};
+
+fn corpus(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/native/kicad")
+        .join(path)
+}
+
+fn drawn(path: &str) -> Drawn {
+    draw(&parse(&std::fs::read(corpus(path)).unwrap()).unwrap()).unwrap()
+}
+
+/// What KiCad has and etchy does not, or the other way round, if it is wider than `width` nm.
+fn differences(own: &PolygonSet, gerber: &Path, width: i64) -> Vec<Shape> {
+    let theirs = polygonize_gerber(&std::fs::read(gerber).unwrap()).unwrap();
+    let diff = diff_layer(&theirs, own);
+    let all = diff.added.shapes.into_iter().chain(diff.removed.shapes);
+    all.filter(|s| !is_no_wider_than(s, width)).collect()
+}
+
+/// Every layer that KiCad plotted is the same here. Gives the area of each in mm2.
+fn check(board: &str, oracle: &str, width: i64) -> BTreeMap<String, f64> {
+    let drawn = drawn(board);
+    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for file in std::fs::read_dir(corpus(oracle).join("gerbers")).unwrap() {
+        let path = file.unwrap().path();
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        if !stem.ends_with("-job") {
+            files.insert(stem.rsplit_once('-').unwrap().1.replace('_', "."), path);
+        }
+    }
+    let mut areas = BTreeMap::new();
+    for own in &drawn.layers {
+        let name = &own.layer.internal_name;
+        let label = own.layer.user_name.as_ref().unwrap_or(name);
+        let Some(file) = files.remove(label).or_else(|| files.remove(name)) else {
+            continue;
+        };
+        let wrong = differences(&own.geometry, &file, width);
+        let first = wrong.first().and_then(|s| s.first()?.first());
+        assert!(
+            wrong.is_empty(),
+            "{board} {name}: {} differences, first at {first:?}",
+            wrong.len()
+        );
+        areas.insert(name.clone(), own.geometry.area_mm2());
+    }
+    assert!(files.is_empty(), "not checked: {files:?}");
+    areas
+}
+
+#[test]
+fn every_shape_is_as_kicad_plots_it() {
+    let areas = check("fixtures/kicad7/shapes.kicad_pcb", "oracles/shapes", 2_000);
+    // Nothing is compared with nothing, apart from the two layers that are empty.
+    let empty: Vec<&str> = areas
+        .iter()
+        .filter(|a| *a.1 == 0.0)
+        .map(|a| a.0.as_str())
+        .collect();
+    assert_eq!(empty, ["B.Mask", "F.Paste"]);
+    assert_eq!(areas.len(), 9);
+    assert!(drawn("fixtures/kicad7/shapes.kicad_pcb")
+        .not_drawn
+        .is_empty());
+}
+
+/// KiCad draws a curve as a few straight lines, up to 0.03 mm away from it. etchy stays within
+/// 1 um, so the corners of KiCad's lines are on the curve and what is between them is not.
+#[test]
+fn curves_go_through_the_points_that_kicad_plots() {
+    check("fixtures/kicad7/curves.kicad_pcb", "oracles/curves", 30_000);
+    for (file, p) in [
+        (
+            "curves-F_Cu.gtl",
+            [(0.0, 4.0), (1.0, 7.0), (3.0, 1.0), (4.0, 5.0)],
+        ),
+        (
+            "curves-B_Cu.gbl",
+            [(0.0, 0.0), (8.0, 0.0), (8.0, 6.0), (0.0, 6.0)],
+        ),
+    ] {
+        let text = std::fs::read_to_string(corpus("oracles/curves/gerbers").join(file)).unwrap();
+        let points: Vec<(f64, f64)> = text
+            .lines()
+            .filter_map(|l| {
+                let (x, y) = l.strip_prefix('X')?.split_once('Y')?;
+                let y: f64 = y.split('D').next()?.parse().ok()?;
+                Some((x.parse::<f64>().ok()? / 1e6, -y / 1e6))
+            })
+            .collect();
+        assert!(points.len() > 5, "{file}: {points:?}");
+        for (x, y) in points {
+            let off = |n: i32| {
+                let t = f64::from(n) / 100_000.0;
+                let s = 1.0 - t;
+                let k = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+                let at = |of: fn(&(f64, f64)) -> f64| -> f64 {
+                    k.iter().zip(&p).map(|(k, p)| k * of(p)).sum()
+                };
+                (at(|p| p.0) - x).hypot(at(|p| p.1) - y)
+            };
+            let least = (0..=100_000).map(off).fold(f64::MAX, f64::min);
+            assert!(least < 0.0002, "{file} {x} {y}: {least} mm off");
+        }
+    }
+}
+
+#[test]
+fn tracks_are_as_kicad_plots_them() {
+    let areas = check(
+        "fixtures/kicad7/track_arc.kicad_pcb",
+        "oracles/track_arc",
+        2_000,
+    );
+    assert!(areas["F.Cu"] > 6.0, "{areas:?}");
+}
+
+#[test]
+fn a_real_board_is_as_kicad_plots_it() {
+    let board = "fixtures/kicad9/mad_rp2040_shapes.kicad_pcb";
+    let areas = check(board, "oracles/mad_rp2040_shapes", 3_000);
+    for layer in ["F.Cu", "B.Cu", "B.SilkS", "Edge.Cuts", "B.Fab", "B.CrtYd"] {
+        assert!(areas[layer] > 0.5, "{layer}: {areas:?}");
+    }
+    assert!(drawn(board).not_drawn.is_empty());
+}
+
+#[test]
+fn what_is_not_drawn_is_counted() {
+    let board = drawn("mad_rp2040/new/Mad_RP2040.kicad_pcb");
+    let count = |record: &str| -> usize {
+        let own = board.not_drawn.iter().filter(|n| n.record == record);
+        own.map(|n| n.count).sum()
+    };
+    assert_eq!(
+        ["pad", "via", "zone", "gr_text"].map(count),
+        [470, 232, 486, 3]
+    );
+    assert!(count("property") > 0 && count("fp_text") > 0);
+}
+
+/// A board with this in it.
+fn board(body: &str) -> Vec<u8> {
+    let layers = r#"(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))"#;
+    let head = "(kicad_pcb (version 20221018) (generator pcbnew) (general (thickness 1.6))";
+    format!("{head} {layers} (setup) {body})").into_bytes()
+}
+
+fn on(body: &str) -> Result<Drawn, Error> {
+    draw(&parse(&board(body)).unwrap())
+}
+
+#[test]
+fn what_is_not_known_is_an_error() {
+    let line = |more: &str| format!("(gr_line (start 0 0) (end 1 0) (width 0.1) {more})");
+    assert!(on(&line("(layer \"F.Cu\")")).is_ok());
+    for (body, says) in [
+        (line("(layer \"F.Cu\") (glow 1)"), "glow"),
+        (line("(layer \"F.Cu\") bright"), "bright"),
+        (line("(layer \"In7.Cu\")"), "In7.Cu"),
+        (line("(layer \"F.Cu\") (layer \"B.Cu\")"), "duplicate"),
+        (line(""), "layer of gr_line"),
+        ("(gr_star (layer \"F.Cu\"))".into(), "gr_star"),
+        ("(hologram)".into(), "hologram"),
+        (
+            "(footprint \"a\" (at 0 0) (layer \"F.Cu\") (magnet 1))".into(),
+            "magnet",
+        ),
+        ("(footprint \"a\" (layer \"F.Cu\"))".into(), "footprint"),
+        (
+            "(gr_line (start 0 0) (end 3000 0) (width 0.1) (layer \"F.Cu\"))".into(),
+            "overflow",
+        ),
+        (
+            "(gr_line (start 0 0) (end 1 0) (width -1) (layer \"F.Cu\"))".into(),
+            "width",
+        ),
+        (
+            "(gr_curve (pts (xy 0 0) (xy 1 1)) (width 0.1) (layer \"F.Cu\"))".into(),
+            "gr_curve",
+        ),
+    ] {
+        let error = on(&body).unwrap_err().to_string();
+        assert!(error.contains(says), "{body}: {error}");
+    }
+}
+
+#[test]
+fn what_can_not_be_drawn_says_why() {
+    let reason = |body: &str| {
+        let drawn = on(body).unwrap();
+        assert!(drawn.layers.iter().all(|l| l.geometry.is_empty()), "{body}");
+        assert_eq!(drawn.not_drawn.len(), 1, "{body}");
+        drawn.not_drawn[0].reason.clone()
+    };
+    let shape = |name: &str, fields: &str| format!("({name} {fields} (layer \"F.Cu\"))");
+    let dash = "(start 0 0) (end 1 0) (stroke (width 0.1) (type dash))";
+    assert!(reason(&shape("gr_line", dash)).contains("dashed"));
+    assert!(reason(&shape("gr_line", "(start 0 0) (end 1 0) (width 0)")).contains("width"));
+    let square = "(pts (xy 0 0) (xy 1 0) (xy 1 1)) (width 0.1)";
+    assert!(reason(&shape("gr_poly", square)).contains("does not say"));
+    assert!(reason(&shape("gr_poly", &format!("{square} (fill hatch)"))).contains("hatched"));
+    let private = "(footprint \"a\" (at 0 0) (private_layers \"F.Cu\") (layer \"B.Cu\") \
+                   (fp_line (start 0 0) (end 1 0) (width 0.1) (layer \"F.Cu\")))";
+    assert!(reason(private).contains("footprint editor"));
+}
+
+#[test]
+fn arcs_that_are_hardly_arcs_are_drawn() {
+    let area = |fields: &str| {
+        let body = format!("(gr_arc {fields} (width 0.2) (layer \"F.Cu\"))");
+        on(&body).unwrap().layers[0].geometry.area_mm2()
+    };
+    // Straight, almost straight, all the way round, and a single point.
+    assert!((area("(start 0 0) (mid 5 0) (end 10 0)") - 2.031).abs() < 0.002);
+    assert!((area("(start 0 0) (mid 5 0.000001) (end 10 0)") - 2.031).abs() < 0.002);
+    let ring = std::f64::consts::PI * (1.1_f64.powi(2) - 0.9_f64.powi(2));
+    assert!((area("(start 1 0) (mid -1 0) (end 1 0)") - ring).abs() < 0.01);
+    assert!((area("(start 1 1) (mid 1 1) (end 1 1)") - 0.0314).abs() < 0.001);
+}
+
+#[test]
+fn a_filled_polygon_is_the_same_whichever_way_it_goes_round() {
+    let area = |points: &str| {
+        let body = format!("(gr_poly (pts {points}) (width 0) (fill solid) (layer \"F.Cu\"))");
+        on(&body).unwrap().layers[0].geometry.area_mm2()
+    };
+    assert_eq!(area("(xy 0 0) (xy 2 0) (xy 2 1) (xy 0 1)"), 2.0);
+    assert_eq!(area("(xy 0 1) (xy 2 1) (xy 2 0) (xy 0 0)"), 2.0);
+    // One side is half a circle.
+    let round = area("(xy 0 0) (arc (start 2 0) (mid 3 1) (end 2 2)) (xy 0 2)");
+    assert!(
+        (round - 4.0 - std::f64::consts::FRAC_PI_2).abs() < 0.01,
+        "{round}"
+    );
+}
+
+#[test]
+fn a_board_that_turns_into_too_much_is_refused() {
+    let curves: String = (0..12_000)
+        .map(|n| {
+            format!(
+                "(gr_circle (center {} 0) (end {} 1000) (width 0.01) (layer \"F.Cu\"))",
+                n as f64 / 100.0,
+                n as f64 / 100.0
+            )
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    let error = on(&curves).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::LimitExceeded {
+            limit: LimitKind::DrawnPoints,
+            ..
+        }
+    ));
+    assert!(start.elapsed().as_secs() < 30);
+}

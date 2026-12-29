@@ -44,6 +44,12 @@ made with the PCBWay plot profile, so native projection is expected to differ
 where that profile applies plot settings (for example mask subtraction on silk);
 each difference must be classified in `manifest.toml`.
 
+## Boards for shapes and tracks
+
+`tools/make_shapes.py` writes three boards. `shapes.kicad_pcb` and `curves.kicad_pcb` are made up. The third is
+the Mad_RP2040 v0.0.1 board without its pads, vias, zones and texts, so that KiCad 9.0.7 plots only what
+`crates/etchy-kicad/src/draw.rs` draws. `crates/etchy-kicad/tests/draw.rs` compares every layer.
+
 ## Mad_RP2040 schematics
 
 `mad_rp2040_sheets/old/` and `mad_rp2040_sheets/new/` hold the schematic and project files of
