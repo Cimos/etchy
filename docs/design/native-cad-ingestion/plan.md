@@ -22,7 +22,7 @@ for near ones in NCAD-OBJ-3 and 4 is left out, as it guesses. The command line, 
 viewer and the web viewer use it if there is no suitable KiCad. All 25 demo boards of KiCad 7 and 10 that are in the format of KiCad 7 or 9 and below 6 MB
 were compared with the Gerbers of those versions, with `examples/against_gerbers.rs`: every file is the same,
 apart from dimensions, which etchy says it did not draw. Boards
-of KiCad 7, 9 and 10 are read. For KiCad 6 and 8 a real board and its export are still needed.
+of KiCad 7, 8, 9 and 10 are read. For KiCad 6 a real board and its export are still needed.
 
 ## Release proposal
 

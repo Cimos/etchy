@@ -99,7 +99,10 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
     let mut sheet = Sheet {
         producer,
         board: Margins::of(setup, &BOARD_MARGINS, producer)?,
-        covers_vias: covers(setup).map(|(a, b)| (a.unwrap_or(true), b.unwrap_or(true)))?,
+        covers_vias: {
+            let usual = !crate::load::opens_vias(&board.root, producer);
+            covers(setup).map(|(a, b)| (a.unwrap_or(usual), b.unwrap_or(usual)))?
+        },
         on: tables
             .layers
             .iter()
@@ -318,8 +321,8 @@ impl Margins {
                 (first, None) => Ok(first),
             }
         };
-        // Up to KiCad 7, none at all means that it comes from the next level.
-        let is_given = |v: &f64| producer > 7 || *v != 0.0;
+        // Up to KiCad 8, none at all means that it comes from the next level.
+        let is_given = |v: &f64| producer > 8 || *v != 0.0;
         let nm = |names: &[&str]| -> Result<Option<f64>, Error> {
             let Some(node) = find(names)? else {
                 return Ok(None);
@@ -854,7 +857,7 @@ impl Sheet<'_> {
             high = (high.0.max(x), high.1.max(y));
         }
         // Measured in what these versions plot.
-        let part = if self.producer < 9 { 7.0 } else { 9.0 };
+        let part = if self.producer < 8 { 7.0 } else { 9.0 };
         let by = (style.pen / 2.0).max(style.height / part);
         let corners = [
             (low.0 - by, low.1 - by),
@@ -1198,7 +1201,7 @@ impl Sheet<'_> {
             }
         }
         // KiCad 9 and 10 give a plated hole a ring on every layer, also where the file says
-        // `F&B.Cu`, and KiCad 7 does not. What KiCad 8 does has to be seen before it is accepted.
+        // `F&B.Cu`, and KiCad 7 and 8 do not.
         if is_plated && self.producer >= 9 && copper.contains(&true) {
             copper.fill(true);
         }

@@ -1,5 +1,7 @@
 //! Reads one board file for a comparison: what is drawn, what is missing, and the objects.
 
+use std::collections::BTreeMap;
+
 use etchy_core::Board;
 
 use crate::{
@@ -103,6 +105,15 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
             millimetres(-at.y),
         ));
     }
+    let settings = plot_settings(&parsed.root).into_iter();
+    let settings: Vec<String> = settings.map(|(n, t)| format!("{n} {t}")).collect();
+    if !settings.is_empty() {
+        warnings.push(format!(
+            "the board has plot settings that etchy does not use, so the maker's files can differ \
+             from what is compared: {}",
+            settings.join(", ")
+        ));
+    }
     let has_fills = has_fills(&parsed.root);
     Ok(LoadedBoard {
         has_fills,
@@ -112,6 +123,56 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
         left_out,
         warnings,
     })
+}
+
+/// Settings for Gerbers that a board has saved and etchy does not use, where they differ
+/// from what it does use. They change what a maker gets.
+pub fn plot_settings(root: &Node) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    for (name, text) in saved_settings(root) {
+        let is_on = matches!(text, "yes" | "true");
+        let differs = match name {
+            "subtractmaskfromsilk"
+            | "useauxorigin"
+            | "mirror"
+            | "psnegative"
+            | "plotinvisibletext" => is_on,
+            "plotreference" | "plotvalue" | "plotfptext" | "excludeedgelayer" => !is_on,
+            // A bit for each layer that is drawn on all the others.
+            "plot_on_all_layers_selection" => text
+                .trim_start_matches("0x")
+                .bytes()
+                .any(|b| b != b'0' && b != b'_'),
+            "gerberprecision" => text != "6",
+            _ => false,
+        };
+        if differs {
+            found.insert(name.to_string(), text.to_string());
+        }
+    }
+    found
+}
+
+/// The settings for plots in a board: the name of each and its first word.
+fn saved_settings(root: &Node) -> impl Iterator<Item = (&str, &str)> {
+    fn lists<'a>(node: &'a Node, name: &'static str) -> impl Iterator<Item = &'a Node> {
+        let own = node.as_list().unwrap_or_default().iter();
+        own.filter(move |n| list_name(n) == Some(name))
+    }
+    let setup = lists(root, "setup").flat_map(|n| lists(n, "pcbplotparams"));
+    let lines = setup.flat_map(|n| n.as_list().unwrap_or_default());
+    lines.filter_map(|line| {
+        let text = line.as_list()?.get(1).and_then(Node::text);
+        Some((list_name(line)?, text.unwrap_or_default()))
+    })
+}
+
+/// Whether the mask is open over all vias. Up to KiCad 8 that is a setting for plots, which KiCad 9
+/// takes over into the board.
+pub(crate) fn opens_vias(root: &Node, producer: u8) -> bool {
+    producer < 9
+        && saved_settings(root)
+            .any(|(name, text)| name == "viasonmask" && matches!(text, "yes" | "true"))
 }
 
 fn has_fills(node: &Node) -> bool {

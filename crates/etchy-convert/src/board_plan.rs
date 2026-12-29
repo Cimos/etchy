@@ -247,7 +247,7 @@ pub(crate) fn plan_tree(root: &Node) -> Result<BoardPlan, ConvertError> {
             .push("the board has no outline: nothing is drawn on Edge.Cuts".into());
     }
     plan.notes.extend(notes(root));
-    plan.plot_settings = plot_settings(root);
+    plan.plot_settings = etchy_kicad::plot_settings(root);
     let through = (String::from("F.Cu"), String::from("B.Cu"));
     for file in plan.holes.keys() {
         match file {
@@ -853,39 +853,6 @@ impl Reader<'_> {
         }
         Ok(())
     }
-}
-
-/// Settings for Gerbers that a board has saved and etchy does not use, where they differ
-/// from what it does use. They change what a maker gets.
-fn plot_settings(root: &Node) -> BTreeMap<String, String> {
-    let setup = lists(root, "setup").flat_map(|n| lists(n, "pcbplotparams"));
-    let mut found = BTreeMap::new();
-    for line in setup.flat_map(|n| n.as_list().unwrap_or_default()) {
-        let (Some(name), Some(words)) = (head(line), line.as_list()) else {
-            continue;
-        };
-        let text = words.get(1).and_then(Node::text).unwrap_or_default();
-        let is_on = matches!(text, "yes" | "true");
-        let differs = match name {
-            "subtractmaskfromsilk"
-            | "useauxorigin"
-            | "mirror"
-            | "psnegative"
-            | "plotinvisibletext" => is_on,
-            "plotreference" | "plotvalue" | "plotfptext" | "excludeedgelayer" => !is_on,
-            // A bit for each layer that is drawn on all the others.
-            "plot_on_all_layers_selection" => text
-                .trim_start_matches("0x")
-                .bytes()
-                .any(|b| b != b'0' && b != b'_'),
-            "gerberprecision" => text != "6",
-            _ => false,
-        };
-        if differs {
-            found.insert(name.to_string(), text.to_string());
-        }
-    }
-    found
 }
 
 /// What KiCad puts in none of the files.

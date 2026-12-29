@@ -85,7 +85,7 @@ etchy deliberately does **not** do.
 - **Explicit non-goals:** DRC and IPC-2581 / ODB++ ingestion.
 - **Schematics and KiCad boards (from 0.5.0):** see [Schematics](#schematics) and
   [KiCad boards](#kicad-boards).
-- **etchy's own board reader:** draws boards of KiCad 7, 9 and 10 without KiCad. See
+- **etchy's own board reader:** draws boards of KiCad 7 to 10 without KiCad. See
   [Without KiCad](#without-kicad). Boards of other versions, and Altium `.PcbDoc`, are refused.
 
 ## Release zips
@@ -716,13 +716,14 @@ and KiCad up to 3 GB beside that.
 If there is no KiCad, or it is older than the board, etchy draws the board itself.
 
 - **It is compared with KiCad.** Tests draw made-up boards with every shape, pad, text and letter, and the two revisions of a
-  real board, and compare each layer with what KiCad 7, 9 and 10 plot. Differences are a few um, where KiCad draws round
+  real board, and compare each layer with what KiCad 7, 8, 9 and 10 plot. Differences are a few um, where KiCad draws round
   shapes with corners, and a little more at the corners of mask openings if the board has a least width for the mask. 25 demo boards of KiCad were compared once by hand.
 - **Nothing is left out without a word.** A record that etchy does not know is an error. One that it knows and can't draw is a
   warning: dimensions, text boxes, text in a font whose letters KiCad has not saved in the board, zones in a footprint, and pads or vias
   with copper only on the layers that use it.
 - **Settings of an export don't count,** such as silkscreen that is cut at the mask. So a board file and Gerbers of the same
-  board can differ, and etchy does not compare one with the other.
+  board can differ, and etchy does not compare one with the other. Those that change what a maker gets are named in a warning.
+  One is followed: up to KiCad 8 it says if the mask is open over vias, and KiCad 9 takes it into the board.
 - **It can't see if the fill of a zone is out of date.** The result says so, unless no board has such a zone.
 - **It does not follow design rules beside the board.** Those of KiCad 10 can change the openings in the mask and paste.
   If there are such rules, a warning says so, and if they differ between the two boards.
