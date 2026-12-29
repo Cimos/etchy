@@ -840,9 +840,9 @@ pub const VERSION_PROFILES: &[VersionProfile] = &[
     },
     VersionProfile {
         producer_major: 10,
-        header_dates: &[],
+        header_dates: &["20260206"],
         aliases: MODERN_ALIASES,
-        evidence: ProfileEvidence::NotYetVerified,
+        evidence: ProfileEvidence::Corpus,
     },
 ];
 
@@ -1378,6 +1378,24 @@ const KNOWN_CHILDREN: &[&str] = &[
     "min_spacing",
     "base_line",
     "corner_radius_percent",
+    // New in KiCad 10.
+    "units",
+    "unit",
+    "pins",
+    "point",
+    "duplicate_pad_numbers_are_jumpers",
+    "tenting",
+    "covering",
+    "plugging",
+    "capping",
+    "filling",
+    "front",
+    "back",
+    "is_time_domain",
+    "last_tuning_length",
+    "target_delay",
+    "target_delay_max",
+    "target_delay_min",
 ];
 
 pub fn inventory(board: &ParsedBoard, strictness: Strictness) -> Result<Inventory, Error> {
