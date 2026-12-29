@@ -105,7 +105,15 @@
     <p>If the Gerbers are in the repository, etchy can compare two commits without checking them out, and list what changed in each commit of a range:</p>
     <pre class="code">etchy v1.0 HEAD fab/
 etchy log v1.0..HEAD fab/</pre>
-    <p>KiCad files between two commits are not supported yet. Check out both versions for that.</p>
+    <p>A KiCad board works the same way, without a checkout and without KiCad:</p>
+    <pre class="code">etchy main HEAD hardware/board.kicad_pcb</pre>
+    <p>And the GitHub Action shows on every pull request what changed on the board. It only needs to know where the board is:</p>
+    <pre class="code">- uses: actions/checkout@v4
+- uses: Cimos/etchy@v0.9.2
+  with:
+    path: hardware/board.kicad_pcb
+    comment: true</pre>
+    <p>For a KiCad schematic, check out both versions.</p>
   </section>
   <section id="install">
     <span class="eyebrow">Get it</span>
