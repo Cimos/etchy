@@ -38,3 +38,6 @@ deploy/feedback/screenshots/
 # Python (deploy/ tooling)
 __pycache__/
 *.pyc
+
+# The web viewer, built for the site.
+/site/app/
