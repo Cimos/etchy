@@ -13,9 +13,41 @@ pub(crate) struct LoadedBoard {
     /// Load notices for this revision (an assumed drill format, a skipped demo
     /// layer), shown in the warnings chip with the diff warnings (#449).
     pub(crate) warnings: Vec<String>,
+    /// What only a KiCad board has, whatever read it.
+    pub(crate) kicad: Option<std::sync::Arc<KicadBoard>>,
     /// Set for a KiCad board that was opened directly.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) native: Option<std::sync::Arc<NativeInfo>>,
+}
+
+pub(crate) struct KicadBoard {
+    /// Footprints, pads, tracks, vias and zones, or why they can't be listed.
+    pub(crate) objects: Result<Vec<etchy_kicad::Object>, String>,
+    /// Whether etchy drew the board, and no KiCad plotted it.
+    pub(crate) is_own: bool,
+    pub(crate) left_out: Vec<String>,
+}
+
+/// Reads a KiCad board without KiCad.
+pub(crate) fn board_from_kicad_file(
+    label: String,
+    bytes: &[u8],
+    allow_unfilled_zones: bool,
+) -> Result<LoadedBoard, etchy_kicad::LoadError> {
+    let loaded = etchy_kicad::load(bytes, allow_unfilled_zones)?;
+    Ok(LoadedBoard {
+        label,
+        board: loaded.board,
+        fmt: None,
+        warnings: loaded.warnings,
+        kicad: Some(std::sync::Arc::new(KicadBoard {
+            objects: Ok(loaded.objects),
+            is_own: true,
+            left_out: loaded.left_out,
+        })),
+        #[cfg(not(target_arch = "wasm32"))]
+        native: None,
+    })
 }
 
 /// How the user's KiCad read a board.
@@ -29,6 +61,7 @@ pub(crate) struct NativeInfo {
     pub(crate) fill: etchy_convert::FillCheck,
     /// What is compared besides the plots.
     pub(crate) design: std::sync::Arc<etchy_convert::DesignFacts>,
+    pub(crate) file: std::path::PathBuf,
 }
 
 /// One loaded schematic PDF revision (#63): the raw bytes, rasterized when both
@@ -69,6 +102,7 @@ impl LoadedRelease {
             Err(e) => anyhow::bail!("{}: {e}", self.label),
         };
         Ok(LoadedBoard {
+            kicad: None,
             label: self.label.clone(),
             board,
             fmt,
@@ -212,7 +246,8 @@ pub(crate) fn install_web_folder_drop_guard(ctx: egui::Context) {
 /// The computed comparison of two sources: a geometric board diff, or a per-page
 /// PDF pixel diff (#63).
 pub(crate) enum ComputedDiff {
-    Board(BoardDiff),
+    /// With the changed objects if both are KiCad boards.
+    Board(BoardDiff, Option<Box<objects::ObjectList>>),
     Pdf(PdfView),
     #[cfg(not(target_arch = "wasm32"))]
     Circuit(Box<circuitview::CircuitView>),
@@ -262,8 +297,20 @@ pub(crate) fn compute_diff(
     match (old, new) {
         (LoadedSource::Board(o), LoadedSource::Board(n)) => {
             #[cfg(not(target_arch = "wasm32"))]
+            let (o, n) = &with_one_reader(o, n)?;
+            #[cfg(not(target_arch = "wasm32"))]
             check_same_kind(o, n)?;
-            Ok(ComputedDiff::Board(diff_from_sources(o, n)?))
+            #[cfg(target_arch = "wasm32")]
+            if o.kicad.is_some() != n.kicad.is_some() {
+                anyhow::bail!(
+                    "a KiCad board can only be compared with another KiCad board, and one of {} \
+                     and {} is not",
+                    o.label,
+                    n.label
+                );
+            }
+            let list = objects::ObjectList::new(o, n).map(Box::new);
+            Ok(ComputedDiff::Board(diff_from_sources(o, n)?, list))
         }
         (LoadedSource::Pdf(o), LoadedSource::Pdf(n)) => Ok(ComputedDiff::Pdf(
             pdfview::build_pdf_view_fitted(&o.bytes, &n.bytes, pdf_dpi)?,
@@ -297,6 +344,37 @@ pub(crate) fn compute_diff(
              or two board revisions"
         ),
     }
+}
+
+/// If etchy had to read one of two KiCad boards by itself, it reads the other one too.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_one_reader(
+    old: &LoadedBoard,
+    new: &LoadedBoard,
+) -> anyhow::Result<(LoadedBoard, LoadedBoard)> {
+    let is_own = |b: &LoadedBoard| b.kicad.as_ref().map(|k| k.is_own);
+    let again = |b: &LoadedBoard| -> anyhow::Result<LoadedBoard> {
+        let Some(native) = &b.native else {
+            return Ok(b.clone());
+        };
+        let bytes = std::fs::read(&native.file)?;
+        // KiCad read it, so zones without copper are allowed or there are none.
+        let mut board = board_from_kicad_file(b.label.clone(), &bytes, true)?;
+        board.native = Some(std::sync::Arc::new(NativeInfo {
+            read_with: etchy_kicad::READER.into(),
+            left_out: Vec::new(),
+            folders: native.folders.clone(),
+            fill: etchy_convert::FillCheck::default(),
+            design: Default::default(),
+            file: native.file.clone(),
+        }));
+        Ok(board)
+    };
+    Ok(match (is_own(old), is_own(new)) {
+        (Some(true), Some(false)) => (old.clone(), again(new)?),
+        (Some(false), Some(true)) => (again(old)?, new.clone()),
+        _ => (old.clone(), new.clone()),
+    })
 }
 
 /// Two boards have to be plotted by the same KiCad, or both be Gerbers that were
@@ -389,10 +467,21 @@ fn add_load_warnings(d: &mut BoardDiff, old: &LoadedBoard, new: &LoadedBoard) {
 pub(crate) fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<BoardDiff> {
     #[cfg(not(target_arch = "wasm32"))]
     let (old, new) = &with_matching_drills(old, new)?;
-    let mut d = etchy_core::compare_detailed(&old.board, &new.board)?;
+    let own = [old, new].map(|side| side.kicad.as_deref().filter(|k| k.is_own));
+    let mut d = if let [Some(_), Some(_)] = own {
+        let (mut a, mut b) = (old.board.clone(), new.board.clone());
+        etchy_kicad::match_layers(&mut a, &mut b);
+        etchy_core::compare_detailed(&a, &b)?
+    } else {
+        etchy_core::compare_detailed(&old.board, &new.board)?
+    };
     add_load_warnings(&mut d, old, new);
+    if let [Some(o), Some(n)] = own {
+        let notes = own_reader_notes(&o.left_out, &n.left_out);
+        d.report.warnings.splice(0..0, notes);
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    if let (Some(o), Some(n)) = (&old.native, &new.native) {
+    if let (Some(o), Some(n), [None, None]) = (&old.native, &new.native, own) {
         // What can hide a change comes first.
         let (mut first, unchecked) = etchy_convert::fill_warnings(&o.fill, &n.fill);
         first.extend(unchecked);
@@ -404,11 +493,29 @@ pub(crate) fn diff_from_sources(old: &LoadedBoard, new: &LoadedBoard) -> anyhow:
         first.extend(etchy_convert::compare_designs(&o.design, &n.design));
         d.report.warnings.splice(0..0, first);
     }
-    #[cfg(not(target_arch = "wasm32"))]
     for warning in &mut d.report.warnings {
         *warning = etchy_circuit::clean(warning);
     }
     Ok(d)
+}
+
+/// What there is to know about boards that etchy read by itself.
+fn own_reader_notes(old: &[String], new: &[String]) -> [String; 2] {
+    let list = |layers: &[String]| match layers {
+        [] => "none".to_string(),
+        layers => layers.join(", "),
+    };
+    let left_out = match old == new {
+        true => list(old),
+        false => format!("old {}; new {}", list(old), list(new)),
+    };
+    [
+        etchy_kicad::FILL_NOT_CHECKED.into(),
+        format!(
+            "Read with {}. Layers left out: {left_out}.",
+            etchy_kicad::READER
+        ),
+    ]
 }
 
 /// Two KiCad boards with the same drill files, some of them empty, so that holes are only
@@ -443,8 +550,16 @@ pub(crate) fn single_from_source(src: &LoadedSource) -> anyhow::Result<BoardDiff
         LoadedSource::Board(b) => {
             let mut d = etchy_core::view_single(&b.board)?;
             d.report.warnings.splice(0..0, b.warnings.iter().cloned());
+            if let Some(own) = b.kicad.as_ref().filter(|k| k.is_own) {
+                let notes = own_reader_notes(&own.left_out, &own.left_out);
+                d.report.warnings.splice(0..0, notes);
+            }
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(native) = &b.native {
+            if let Some(native) = b
+                .native
+                .as_ref()
+                .filter(|_| b.kicad.as_ref().is_none_or(|k| !k.is_own))
+            {
                 let left_out = &native.left_out;
                 let line = etchy_convert::how_read(&native.read_with, left_out, left_out);
                 let (stale, unchecked) = etchy_convert::fill_warnings(&native.fill, &native.fill);
@@ -621,14 +736,24 @@ pub(crate) fn basename(name: &str) -> String {
 /// drop and web file-pick paths and native loose-file drops; pure over bytes,
 /// so it's unit-tested on native too.
 pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<DroppedSources> {
-    if let Some((name, _)) = files.iter().find(|(name, _)| is_board_name(name)) {
-        // Beside Gerbers it is only one more file of the folder.
-        if files.len() == 1 {
-            anyhow::bail!(
-                "{name} is a KiCad board, which needs KiCad to read it; use the desktop viewer or \
-                 the command line"
-            );
-        }
+    // Beside Gerbers a board is only one more file of the folder.
+    if matches!(files.len(), 1 | 2) && files.iter().all(|(name, _)| is_board_name(name)) {
+        let mut files = files;
+        files.sort_by(|a, b| opening::revision_cmp(&a.0, &b.0));
+        let read = |(name, bytes): &(String, Vec<u8>)| -> anyhow::Result<LoadedSource> {
+            let label = derive_label(std::path::Path::new(name));
+            let board = board_from_kicad_file(label, bytes, false);
+            Ok(LoadedSource::Board(
+                board.map_err(|e| anyhow::anyhow!("{name}: {e}"))?,
+            ))
+        };
+        return Ok(match &files[..] {
+            [old, new] => DroppedSources::Pair {
+                old: read(old)?,
+                new: read(new)?,
+            },
+            _ => DroppedSources::One(read(&files[0])?),
+        });
     }
     let schematic = |name: &str| {
         let name = name.to_ascii_lowercase();
@@ -684,6 +809,7 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
     }
     let board_source = |(board, fmt, warnings), label: String| {
         LoadedSource::Board(LoadedBoard {
+            kicad: None,
             label,
             board,
             fmt,
@@ -849,6 +975,40 @@ pub(crate) fn input_label(path: &std::path::Path) -> String {
     }
 }
 
+/// The oldest KiCad that etchy can have boards plotted by.
+#[cfg(not(target_arch = "wasm32"))]
+const OLDEST_KICAD: u8 = 9;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn own_reader(
+    path: &std::path::Path,
+    label: String,
+    how: &ReadHow,
+    why: &str,
+) -> anyhow::Result<LoadedSource> {
+    use etchy_convert::ConvertError::UnfilledZones;
+    let bytes = std::fs::read(path)?;
+    match board_from_kicad_file(label, &bytes, how.allow_unfilled_zones) {
+        Ok(mut board) => {
+            board.native = Some(std::sync::Arc::new(NativeInfo {
+                read_with: etchy_kicad::READER.into(),
+                left_out: Vec::new(),
+                folders: etchy_convert::board_folders(path)?,
+                fill: etchy_convert::FillCheck::default(),
+                design: Default::default(),
+                file: path.into(),
+            }));
+            board
+                .warnings
+                .insert(0, format!("KiCad was not used: {why}"));
+            Ok(LoadedSource::Board(board))
+        }
+        // With this one the viewer offers to go on.
+        Err(e @ etchy_kicad::LoadError::Unfilled(_)) => Err(UnfilledZones(e.to_string()).into()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Native: load one revision from a filesystem path — a schematic `.pdf` (#63),
 /// or a Gerber directory / `.zip` fab pack. Shared by the CLI-args seed and the
 /// Open file dialog so both route PDFs identically.
@@ -871,7 +1031,32 @@ pub(crate) fn load_source_any(
         }));
     }
     if is_board(path) {
-        let kicad = etchy_convert::find_kicad(&how.find)?;
+        // One that was chosen has to work.
+        let is_chosen =
+            how.find.explicit.is_some() || std::env::var_os("ETCHY_KICAD_CLI").is_some();
+        let kicad = match etchy_convert::find_kicad(&how.find) {
+            Err(e) if is_chosen || how.cancel.is_cancelled() => return Err(e.into()),
+            Err(e) => return own_reader(path, label, how, &e.to_string()),
+            Ok(kicad) => kicad,
+        };
+        let has = kicad
+            .version
+            .split('.')
+            .next()
+            .and_then(|v| v.parse::<u8>().ok());
+        // An older one can't open the board.
+        let needs = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| etchy_kicad::parse(&bytes).ok())
+            .and_then(|board| etchy_kicad::version_profile(&board).ok())
+            .map_or(OLDEST_KICAD, |v| v.producer_major.max(OLDEST_KICAD));
+        if !is_chosen && has.is_some_and(|has| has < needs) {
+            let why = format!(
+                "version {} is too old, KiCad {needs} is needed",
+                kicad.version
+            );
+            return own_reader(path, label, how, &why);
+        }
         let options = etchy_convert::BoardOptions {
             forbidden: how.find.forbidden.clone(),
             allow_unfilled_zones: how.allow_unfilled_zones,
@@ -879,7 +1064,16 @@ pub(crate) fn load_source_any(
         let plotted = etchy_convert::load_board(path, &kicad, &options, &how.cancel)?;
         let (board, fmt, more) = etchy_core::board_from_bytes(plotted.files)?;
         let warnings = plotted.warnings.into_iter().chain(more).collect();
+        let objects = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| etchy_kicad::parse(&bytes).map_err(|e| e.to_string()))
+            .and_then(|board| etchy_kicad::objects(&board).map_err(|e| e.to_string()));
         return Ok(LoadedSource::Board(LoadedBoard {
+            kicad: Some(std::sync::Arc::new(KicadBoard {
+                objects,
+                is_own: false,
+                left_out: Vec::new(),
+            })),
             label,
             board,
             fmt,
@@ -890,6 +1084,7 @@ pub(crate) fn load_source_any(
                 folders: plotted.folders,
                 fill: plotted.fill,
                 design: plotted.design,
+                file: path.into(),
             })),
         }));
     }
@@ -917,6 +1112,7 @@ pub(crate) fn load_source_any(
     }
     let (board, fmt, warnings) = loader::load_source(path)?;
     Ok(LoadedSource::Board(LoadedBoard {
+        kicad: None,
         label,
         board,
         fmt,

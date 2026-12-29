@@ -1170,6 +1170,19 @@ impl ViewApp {
             }
             self.pending_change_frame = false;
         }
+        if let Some(list) = self.objects.as_mut().filter(|l| l.go_there) {
+            list.go_there = false;
+            if let Some(bb) = list.boxes().map(Some).fold(None, union_bbox) {
+                // A small one is shown with what is around it.
+                let near = 2_000_000;
+                let bb = [bb[0] - near, bb[1] - near, bb[2] + near, bb[3] + near];
+                let frame_rect = match self.mode {
+                    Mode::Split => split_rects(rect, 0.5, 6.0).0,
+                    _ => rect,
+                };
+                frame_change(&mut self.cam, bb, frame_rect);
+            }
+        }
 
         // Camera + tool input (swipe divider, measure clicks, panning, wheel
         // zoom), shared with the PDF canvas (#63).
@@ -1493,6 +1506,19 @@ impl ViewApp {
                     self.change_cursor + 1,
                     self.diff.report.layers[self.selected].regions.len()
                 ));
+            }
+        }
+        if let Some(list) = &self.objects {
+            let split = split_rects(rect, 0.5, 6.0);
+            let views: &[Rect] = match self.mode {
+                Mode::Split => &[split.0, split.1],
+                _ => &[rect],
+            };
+            for view in views {
+                let painter = painter.with_clip_rect(*view);
+                for bb in list.boxes() {
+                    draw_change_outline(&painter, &self.cam, *view, bb);
+                }
             }
         }
         self.canvas_trailing(&painter, &response, rect, extra_chips);

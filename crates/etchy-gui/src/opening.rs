@@ -1277,6 +1277,7 @@ mod tests {
             let files = vec![("board-F_Cu.gtl".to_string(), gerber.to_vec())];
             let (board, fmt, warnings) = loader::board_from_bytes(files).unwrap();
             Some(LoadedSource::Board(LoadedBoard {
+                kicad: None,
                 label: label.into(),
                 board,
                 fmt,

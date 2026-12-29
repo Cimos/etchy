@@ -1537,10 +1537,12 @@ fn mark_tree(consumption: &mut Consumption, node: &Node) {
 
 mod board;
 mod draw;
+mod load;
 mod objects;
 mod text;
 pub use board::{as_board, match_layers, without_drawings};
 pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn, UNFILLED};
+pub use load::{load, LoadError, LoadedBoard, FILL_NOT_CHECKED, READER};
 pub use objects::{
     compare_objects, millimetres, objects, Change, FieldChange, Object, ObjectChanges, ObjectKind,
     Status,

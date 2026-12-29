@@ -47,6 +47,9 @@ eframe = { workspace = true, features = [
 ] }
 egui.workspace = true
 anyhow.workspace = true
+# Reads KiCad boards without KiCad, also on the web.
+etchy-kicad = { path = "../etchy-kicad" }
+etchy-circuit = { path = "../etchy-circuit" }
 # Settings (#52) are serialized via eframe's storage; serde derive lives here.
 serde.workspace = true
 # Zip fab-pack reader (#120). default-features=false + deflate keeps it lean and
@@ -65,7 +68,6 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 # Schematics (0.5.0) need the user's KiCad or altium_monkey, so they are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-etchy-circuit = { path = "../etchy-circuit" }
 etchy-convert = { path = "../etchy-convert" }
 # Draws the sheets that KiCad or altium_monkey give as SVG (0.6.0). Both write text as lines,
 # so it needs no fonts, and the only pictures in them are PNG. MIT/Apache-2.0.
