@@ -137,14 +137,16 @@ etchy runs your own `kicad-cli` on a copy, so the design folder is not touched. 
 `ETCHY_KICAD_CLI` to its full path if it isn't found. `--format json|md` and `--html`
 work here too.
 
-**KiCad boards** — compared layer by layer with no Gerber export first (needs KiCad 9 or 10 installed). Every output, gate and waiver works as for Gerbers:
+**KiCad boards** — compared layer by layer with no Gerber export first, with a list of the changed footprints, pads, tracks,
+vias and zones. Every output, gate and waiver works as for Gerbers:
 
 ```sh
 etchy old/main.kicad_pcb new/main.kicad_pcb
 ```
 
-KiCad plots the outline, all copper, mask, paste, silkscreen and the drills. etchy
-then checks that every track, via, pad, filled area and hole of the file is there, and
+You don't need KiCad for this: etchy reads boards of KiCad 7, 9 and 10 by itself, and names what it can't draw. If KiCad 9
+or 10 is installed, that plots the outline, all copper, mask, paste, silkscreen and the drills instead. Then etchy
+checks that every track, via, pad, filled area and hole of the file is there, and
 stops if one is missing. Copper areas are used as saved: one that was never filled is
 an error, unless you give `--allow-unfilled-zones`. KiCad 10 also fills the zones of a copy
 again, and if that changes the copper, the result says that the fill is out of date, on which

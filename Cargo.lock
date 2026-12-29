@@ -969,6 +969,7 @@ dependencies = [
  "etchy-circuit",
  "etchy-convert",
  "etchy-core",
+ "etchy-kicad",
  "etchy-pdf",
  "serde",
  "serde_json",

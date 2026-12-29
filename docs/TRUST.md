@@ -85,11 +85,8 @@ etchy deliberately does **not** do.
 - **Explicit non-goals:** DRC and IPC-2581 / ODB++ ingestion.
 - **Schematics and KiCad boards (from 0.5.0):** see [Schematics](#schematics) and
   [KiCad boards](#kicad-boards).
-- **Built-in board reader (planned, after 0.5.0):** KiCad `.kicad_pcb`, then Altium
-  `.PcbDoc`, parsed directly. The result describes the board file under etchy's published
-  rules, not a fab pack: plot and export settings are not applied. Every record
-  is drawn, deliberately skipped and counted, or an error; see
-  [`design/native-cad-ingestion/spec.md`](design/native-cad-ingestion/spec.md).
+- **etchy's own board reader:** draws boards of KiCad 7, 9 and 10 without KiCad. See
+  [Without KiCad](#without-kicad). Boards of other versions, and Altium `.PcbDoc`, are refused.
 
 ## Release zips
 
@@ -713,6 +710,20 @@ an error only if it would have been plotted.
 Files from before KiCad 6 are refused, and so are formats newer than KiCad 10. A large board
 takes much memory: KiCad's largest demo, of 85 MB, 2.4 GB when it is compared with itself,
 and KiCad up to 3 GB beside that.
+
+### Without KiCad
+
+If there is no KiCad, or it is older than the board, etchy draws the board itself.
+
+- **It is compared with KiCad.** Tests draw made-up boards with every shape, pad, text and letter, and the two revisions of a
+  real board, and compare each layer with what KiCad 7, 9 and 10 plot. Differences are a few um, where KiCad draws round
+  shapes with corners. 25 demo boards of KiCad were compared once by hand.
+- **Nothing is left out without a word.** A record that etchy does not know is an error. One that it knows and can't draw is a
+  warning: dimensions, text boxes, fonts of their own, text that is cut out of an area, zones in a footprint, and pads or vias
+  with copper only on the layers that use it.
+- **Settings of an export don't count,** such as silkscreen that is cut at the mask. So a board file and Gerbers of the same
+  board can differ, and etchy does not compare one with the other.
+- **It can't see if the fill of a zone is out of date.** The result says so.
 
 ## Found a silent miss?
 

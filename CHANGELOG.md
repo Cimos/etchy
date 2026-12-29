@@ -9,6 +9,20 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- KiCad boards are compared without KiCad, if it is not installed: etchy now has its own reader for boards that KiCad 7, 9
+  or 10 has saved. It draws copper, mask, paste, silkscreen, outline and holes as KiCad plots them. What it can't draw yet
+  is named in a warning: dimensions, fonts of their own, text that is cut out of an area, and pads or vias with copper only on
+  the layers that use it. `--board-reader kicad` and `built-in` choose one (#122).
+- A list of what changed on a KiCad board: footprints, pads, tracks, vias, zones and keepouts, with what is different about
+  each. `--no-objects` leaves it out.
+
+### Changed
+- **Checks of KiCad boards can fail now where they passed before.** A change in that list is a difference (exit 1) even if no
+  layer looks different, such as a pad on another net or a net with another name. Locking something is not. Use
+  `--no-objects` to go by the layers only, as before. Gates like `--fail-on-area` still do that, and the new
+  `--fail-on-objects N` adds the list to them.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added

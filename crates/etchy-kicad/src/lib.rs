@@ -1539,8 +1539,8 @@ mod board;
 mod draw;
 mod objects;
 mod text;
-pub use board::{as_board, match_layers};
-pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn};
+pub use board::{as_board, match_layers, without_drawings};
+pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn, UNFILLED};
 pub use objects::{
     compare_objects, millimetres, objects, Change, FieldChange, Object, ObjectChanges, ObjectKind,
     Status,
