@@ -13,9 +13,9 @@ ground-up in **Rust**. Successor to the Python tool gerber-diff (frozen at
 `Cimos/Gerber-Diff-Tool` v0.11). `etchy old/ new/` → crisp SVG overlay + change
 heatmap + JSON magnitudes, on any Gerber/Excellon fab pack.
 
-**Status (2026-12-28):** v0.8.0 is released: KiCad and Altium schematics
-compared by parts, values and nets, and KiCad boards, through installed tools, with
-changes shown on the drawn schematic sheet.
+**Status (2026-12-29):** v0.9.0 is released: KiCad and Altium schematics
+compared by parts, values and nets, through installed tools, with changes shown on the drawn
+schematic sheet, and KiCad boards with or without KiCad.
 
 ## Decisions that constrain the work (from `docs/PRODUCT_DISCOVERY.md`)
 
@@ -31,7 +31,7 @@ changes shown on the drawn schematic sheet.
   KiCad schematics and Altium projects compared as circuits (parts, values, nets),
   and KiCad boards, by running the KiCad or altium_monkey the user has installed —
   see `docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`. The
-  built-in KiCad board reader (`docs/design/native-cad-ingestion/`) comes later.
+  built-in KiCad board reader (`docs/design/native-cad-ingestion/`) is used if there is no suitable KiCad.
   **Non-goals:** IPC-2581/ODB++, DRC, judging whether a change is correct, prices
   or stock, KiCad against Altium. Hold this line — don't drift into an
   ECAD-review tool.
@@ -46,7 +46,7 @@ changes shown on the drawn schematic sheet.
 | `etchy-cli` | binary `etchy` — primary CLI/CI surface. Exit codes: 0 no diff · 1 diff · 2 error. |
 | `etchy-gui` | native egui viewer (separate binary; never compiled headless). |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; uses pure-Rust `hayro`). |
-| `etchy-kicad` | bounded `.kicad_pcb` S-expression parser (for the later built-in board reader). |
+| `etchy-kicad` | reads and draws `.kicad_pcb` files without KiCad, and lists the objects that changed. |
 | `etchy-circuit` | parts and nets: model, comparison, rebuild check, reports. **Pure logic**: no files, processes or printing. |
 | `etchy-convert` | finds and runs the user's KiCad or altium_monkey, and checks what it returns. Native only, never in the web build. |
 
@@ -65,6 +65,6 @@ changes shown on the drawn schematic sheet.
 See `docs/ROADMAP.md` "Where we are" and `docs/REQUIREMENTS.md` for statuses.
 KiCad and Altium designs shipped in 0.5.0 (
 `docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). 0.6.0 shows
-changes on the schematic sheet, 0.7.0 compares release zips, and 0.8.0 a single board
-with one on a panel. Open: WSLg clicks (#203).
-v0.8.0 is released (2026-12-28); the container is on ghcr and the repo is public.
+changes on the schematic sheet, 0.7.0 compares release zips, 0.8.0 a single board
+with one on a panel, and 0.9.0 KiCad boards without KiCad. Open: WSLg clicks (#203).
+v0.9.0 is released (2026-12-29); the container is on ghcr and the repo is public.

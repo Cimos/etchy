@@ -25,7 +25,7 @@ Linux packages, command-line archives and a container are on the
 [compare Altium releases](https://cimos.github.io/etchy/altium-compare.html) ·
 [docs](https://cimos.github.io/etchy/docs.html)
 
-> **Status: v0.8.0.** etchy would rather stop with an error than miss a change. What it can't do is
+> **Status: v0.9.0.** etchy would rather stop with an error than miss a change. What it can't do is
 > written down in [`docs/TRUST.md`](docs/TRUST.md). It is the successor of
 > [gerber-diff](https://github.com/Cimos/Gerber-Diff-Tool), which is frozen at v0.11.
 
@@ -88,7 +88,7 @@ add the Action to a repo (full recipe in
 [`docs/ci-recipes/etchy-pr-diff.yml`](docs/ci-recipes/etchy-pr-diff.yml)):
 
 ```yaml
-      - uses: Cimos/etchy@v0.8.0
+      - uses: Cimos/etchy@v0.9.0
         with:
           old: fab/rev-a
           new: fab/rev-b
@@ -96,7 +96,8 @@ add the Action to a repo (full recipe in
 ```
 
 The job grants `pull-requests: write`; etchy supplies its own token and posts a
-sticky per-layer table (added / removed mm² and region counts).
+sticky per-layer table (added / removed mm² and region counts). `old` and `new` can also be two
+`.kicad_pcb` files: the runner needs no KiCad.
 
 **History over a git range** — `etchy log` walks the commits that touch the fab
 pack and prints, per commit, which layers changed and by how much (no checkout;
@@ -190,8 +191,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.8.0
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.8.0 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.9.0
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.0 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.
