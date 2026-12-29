@@ -20,6 +20,8 @@ pub(crate) struct Style {
     /// -1 is held at the top, 0 in the middle and 1 at the bottom.
     pub down: i8,
     pub line_spacing: f64,
+    /// The KiCad that saved the board.
+    pub producer: u8,
 }
 
 /// One character: where it starts and ends, and its lines, in 1/21 of the height.
@@ -143,6 +145,41 @@ fn items(line: &str) -> Vec<Item> {
     out
 }
 
+/// Whether KiCad 6 draws a text in another way than later ones: marks that never end, have nothing in
+/// them, or have brackets, a tab or another raised part in them, marks in a text that leans or beside a
+/// tab, and tabs that change where a text starts.
+pub(crate) fn is_odd_in_kicad_6(text: &str, style: &Style) -> bool {
+    let has_mark = ["~{", "^{", "_{"].iter().any(|m| text.contains(m));
+    let has_tab = text.contains('\t');
+    if has_mark && (has_tab || style.is_italic) {
+        return true;
+    }
+    let marked = |line: &str| {
+        let chars: Vec<char> = line.chars().collect();
+        let mut open: Vec<char> = Vec::new();
+        for (n, c) in chars.iter().enumerate() {
+            let before = n.checked_sub(1).map_or(' ', |n| chars[n]);
+            let is_mark = *c == '{' && matches!(before, '~' | '^' | '_');
+            let is_raised = open.iter().any(|m| *m != '~');
+            match c {
+                '{' if is_mark => {
+                    if (before != '~' && is_raised) || chars.get(n + 1) == Some(&'}') {
+                        return true;
+                    }
+                    open.push(before);
+                }
+                '{' | '\t' if !open.is_empty() => return true,
+                '}' if !open.is_empty() => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
+        !open.is_empty()
+    };
+    (has_tab && style.across != -1) || text.split('\n').any(marked)
+}
+
 /// Counts the characters since the last mark, as a tab goes to the next fourth column from there.
 #[derive(Default)]
 struct Columns {
@@ -208,10 +245,15 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
     let text = text.strip_suffix('\n').unwrap_or(text);
     let rows: Vec<&str> = text.split('\n').collect();
     let step = style.height * 1.61 * style.line_spacing;
-    let tall = style.height * 1.17 + step * (rows.len() - 1) as f64;
+    // KiCad 6 takes a line for as high as its letters, and has it a little further up.
+    let (line, up) = match style.producer {
+        6 => (style.height, style.height * 2.0 / 21.0),
+        _ => (style.height * 1.17, 0.052 * style.pen),
+    };
+    let tall = line + step * (rows.len() - 1) as f64;
     // Where the first line stands, with Y pointing down.
     let top = style.height
-        - 0.052 * style.pen
+        - up
         - match style.down {
             -1 => 0.0,
             0 => tall / 2.0,
@@ -239,12 +281,24 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
                 Item::BarFrom | Item::BarTo => {}
             }
         }
-        let side = style.pen / 1.52;
+        let side = match style.producer {
+            6 => style.pen * 0.65,
+            _ => style.pen / 1.52,
+        };
         let mut x = match style.across {
             -1 => side,
             0 => -wide / 2.0,
             _ => -wide - side,
         };
+        // KiCad 6 counts the lean of the letters as a part of the width.
+        if style.producer == 6 && style.is_italic {
+            x += style.height
+                * match style.across {
+                    -1 => 0.010_87,
+                    0 => -0.088_73,
+                    _ => -0.188_3,
+                };
+        }
         let y = top + step * n as f64;
         // Italic letters lean by an eighth of how far they are above their own line, and bars do
         // not.
@@ -261,7 +315,11 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
                 Item::NewPart => columns = Columns { from: x, count: 0 },
                 Item::BarTo => {
                     let from = bars.pop().unwrap_or(x);
-                    let (up, trim) = (style.height * 1.23, style.width * 0.1);
+                    // Those of KiCad 6 are a little higher and as wide as the letters.
+                    let (up, trim) = match style.producer {
+                        6 => (style.height * 1.234_7, 0.0),
+                        _ => (style.height * 1.23, style.width * 0.1),
+                    };
                     let at = |x: f64| (x, up - y);
                     out.push(vec![at(from + trim), at(x - trim)]);
                 }
@@ -329,6 +387,7 @@ mod tests {
     #[test]
     fn brackets_that_do_not_match_are_only_brackets() {
         let style = Style {
+            producer: 9,
             height: 1e6,
             width: 1e6,
             pen: 1e5,

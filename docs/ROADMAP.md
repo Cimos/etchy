@@ -93,6 +93,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.7.0 — release zips | ✅ done | Two release zips are matched, compared and checked for what is missing; the viewer starts small; released 2026-12-27 |
 | 0.8.0 — one board out of a panel | ✅ done | A single board is found on a panel by its holes, cut out and compared, with the evidence for it; released 2026-12-28 |
 | 0.9.0 — KiCad boards without KiCad | ✅ done | etchy reads and draws boards of KiCad 7, 9 and 10 by itself, on the command line, in the viewer and on the web, and lists the changed footprints, pads, tracks, vias and zones (#122); released 2026-12-29 |
+| 0.9.1 — KiCad 6 and 8 | ✅ done | Boards of KiCad 6 and 8 are read too, cut-out text and other fonts are drawn, and openings over vias in older boards are compared; released 2026-12-29 |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the

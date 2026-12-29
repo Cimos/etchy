@@ -816,9 +816,9 @@ const MODERN_ALIASES: TokenAliases = TokenAliases {
 pub const VERSION_PROFILES: &[VersionProfile] = &[
     VersionProfile {
         producer_major: 6,
-        header_dates: &[],
+        header_dates: &["20211014"],
         aliases: MODERN_ALIASES,
-        evidence: ProfileEvidence::NotYetVerified,
+        evidence: ProfileEvidence::Corpus,
     },
     VersionProfile {
         producer_major: 7,

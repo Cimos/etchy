@@ -746,6 +746,7 @@ impl Sheet<'_> {
             is_italic: old.contains(&"italic") || font.get("italic")?.is_some_and(is_yes),
             across: 0,
             down: 0,
+            producer: self.producer,
             line_spacing: line_spacing.transpose()?.unwrap_or(1.0).clamp(0.0, 100.0),
         };
         let mut is_mirrored = false;
@@ -783,8 +784,12 @@ impl Sheet<'_> {
         let is_free = record.get("unlocked")?.is_some_and(is_yes)
             || (items.iter().chain(at.as_list().unwrap_or_default()))
                 .any(|n| n.as_atom() == Some("unlocked"));
-        if !name.starts_with("gr_") && !is_free && turn > 90.0 && turn <= 270.0 {
-            turn -= 180.0;
+        if !name.starts_with("gr_") && !is_free {
+            if self.producer == 6 {
+                turn %= 180.0;
+            } else if turn > 90.0 && turn <= 270.0 {
+                turn -= 180.0;
+            }
         }
         let own = Place::new(place.on_board(point(at, 1)?), turn);
         // A letter has at most a few dozen lines, so this counts before they are made.
@@ -809,6 +814,14 @@ impl Sheet<'_> {
                 shapes.extend(self.area(&points, node.span)?);
             }
             return self.text_shapes(layer, shapes, is_cut_out, &style, turn, node.span);
+        }
+        if self.producer == 6 && text::is_odd_in_kicad_6(&said, &style) {
+            self.skip(
+                name,
+                Some(layer),
+                "marks or tabs that KiCad 6 draws in its own way",
+            );
+            return Ok(());
         }
         let paths = match text::lines(&said, &style) {
             Ok(paths) => paths,
@@ -1313,9 +1326,12 @@ impl Sheet<'_> {
                 }
                 // Of a larger or smaller opening. KiCad 10 moves the round corners out or in like
                 // the sides if these all move by the same, and the ratio stays the same if not.
+                // KiCad 6 always moves them like the sides on the left and right.
                 let mut round = ratio("roundrect_rratio")?;
-                if self.producer >= 10 && !is_cut && by.0 == by.1 {
-                    let own = round * (least - 2.0 * by.0) / least;
+                let is_moved = self.producer == 6 || (self.producer >= 10 && by.0 == by.1);
+                if is_moved && !is_cut && by != (0.0, 0.0) {
+                    let before = (size.0 - 2.0 * by.0).min(size.1 - 2.0 * by.1);
+                    let own = round * before / least;
                     round = (own + by.0).clamp(0.0, least / 2.0);
                 }
                 corners(size, round, ratio("chamfer_ratio")?, cut)

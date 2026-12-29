@@ -56,9 +56,9 @@ def main() -> int:
             fail(f"duplicate id: {slot['id']}")
         seen.add(slot["id"])
 
-    if not data.get("fixtures") or not data.get("slots"):
-        fail("manifest must contain present fixtures and pending slots")
-    print(f"validated {len(data['fixtures'])} fixtures and {len(data['slots'])} pending slots")
+    if not data.get("fixtures"):
+        fail("manifest must contain fixtures")
+    print(f"validated {len(data['fixtures'])} fixtures and {len(data.get('slots', []))} pending slots")
     return 0
 
 

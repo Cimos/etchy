@@ -25,7 +25,7 @@ Linux packages, command-line archives and a container are on the
 [compare Altium releases](https://cimos.github.io/etchy/altium-compare.html) ·
 [docs](https://cimos.github.io/etchy/docs.html)
 
-> **Status: v0.9.0.** etchy would rather stop with an error than miss a change. What it can't do is
+> **Status: v0.9.1.** etchy would rather stop with an error than miss a change. What it can't do is
 > written down in [`docs/TRUST.md`](docs/TRUST.md). It is the successor of
 > [gerber-diff](https://github.com/Cimos/Gerber-Diff-Tool), which is frozen at v0.11.
 
@@ -88,7 +88,7 @@ add the Action to a repo (full recipe in
 [`docs/ci-recipes/etchy-pr-diff.yml`](docs/ci-recipes/etchy-pr-diff.yml)):
 
 ```yaml
-      - uses: Cimos/etchy@v0.9.0
+      - uses: Cimos/etchy@v0.9.1
         with:
           old: fab/rev-a
           new: fab/rev-b
@@ -145,7 +145,7 @@ vias and zones. Every output, gate and waiver works as for Gerbers:
 etchy old/main.kicad_pcb new/main.kicad_pcb
 ```
 
-You don't need KiCad for this: etchy reads boards of KiCad 7 to 10 by itself, and names what it can't draw. If KiCad 9
+You don't need KiCad for this: etchy reads boards of KiCad 6 to 10 by itself, and names what it can't draw. If KiCad 9
 or 10 is installed, that plots the outline, all copper, mask, paste, silkscreen and the drills instead. Then etchy
 checks that every track, via, pad, filled area and hole of the file is there, and
 stops if one is missing. Copper areas are used as saved: one that was never filled is
@@ -191,8 +191,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.9.0
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.0 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.9.1
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.1 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.

@@ -262,7 +262,7 @@ fn the_copper_and_holes_of_a_real_board_are_as_released() {
 /// and gaps that are too narrow to stay.
 #[test]
 fn openings_in_mask_and_paste_are_as_kicad_plots_them() {
-    for kicad in ["kicad7", "kicad8", "kicad9", "kicad10"] {
+    for kicad in ["kicad6", "kicad7", "kicad8", "kicad9", "kicad10"] {
         // KiCad moves the sides of its polygons, and a round corner is off by a little twice then.
         // Where two round pads almost touch, it fills up to 0.05 mm less of the wedge.
         for (name, width) in [("openings", 14_000), ("webs", 45_000)] {
@@ -288,7 +288,7 @@ fn every_character_is_as_kicad_plots_it() {
 /// Every way that a text can be held, sized, turned and written, on both sides.
 #[test]
 fn text_is_as_kicad_plots_it() {
-    for kicad in ["kicad7", "kicad8", "kicad9", "kicad10"] {
+    for kicad in ["kicad6", "kicad7", "kicad8", "kicad9", "kicad10"] {
         let board = format!("fixtures/{kicad}/texts.kicad_pcb");
         let areas = check(&board, &format!("oracles/{kicad}_texts"), 2_000);
         for layer in ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS"] {
@@ -864,7 +864,7 @@ fn vias_are_open_if_an_old_board_says_so() {
         let drawn = draw(&parsed).unwrap();
         (drawn.layers[2].geometry.area_mm2(), changes)
     };
-    for version in [20221018, 20240108] {
+    for version in [20211014, 20221018, 20240108] {
         let ((closed, old), (open, new)) = (board(version, "no"), board(version, "yes"));
         assert_eq!(closed, 0.0);
         assert!((open - 0.785).abs() < 0.01, "{open}");
@@ -877,4 +877,41 @@ fn vias_are_open_if_an_old_board_says_so() {
     }
     // Later ones have it in the board, and not among the settings for plots.
     assert_eq!(board(20241229, "yes").0, 0.0);
+}
+
+/// Pads of KiCad 6, and texts that it draws in a way of its own.
+#[test]
+fn boards_of_kicad_6_follow_its_own_rules() {
+    let areas = check(
+        "fixtures/kicad6/pads.kicad_pcb",
+        "oracles/kicad6_pads",
+        POLYGONS,
+    );
+    assert_eq!(areas.len(), 6, "{areas:?}");
+    let text = |said: &str, more: &str| {
+        let font = format!("(font (size 1 1) (thickness 0.1){more})");
+        let layers = "(layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))";
+        let text = format!(
+            "(kicad_pcb (version 20211014) (generator pcbnew) (general (thickness 1.6)) {layers} \
+             (setup) (net 0 \"\") (gr_text \"{said}\" (at 5 5) (layer \"F.Cu\") (effects {font})))"
+        );
+        draw(&parse(text.as_bytes()).unwrap()).unwrap()
+    };
+    for plain in [
+        "a~{b}",
+        "a^{b}c_{d}",
+        "~{a^{b}}",
+        "^{~{b}}",
+        "a{b}",
+        "a{slash}b",
+    ] {
+        assert!(text(plain, "").not_drawn.is_empty(), "{plain}");
+    }
+    for odd in ["^{a_{b}}", "^{a", "~{}", "~{a{b}c}", "a{tab}b"] {
+        let drawn = text(odd, "");
+        assert!(drawn.not_drawn[0].reason.contains("KiCad 6"), "{odd}");
+        assert!(drawn.layers[0].geometry.is_empty());
+    }
+    assert!(!text("a~{b}", " italic").not_drawn.is_empty());
+    assert!(text("ab", " italic").not_drawn.is_empty());
 }

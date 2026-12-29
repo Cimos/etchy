@@ -555,7 +555,66 @@ oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/
 expected_inventory = { segments = 0, arcs = 0, footprints = 5, pads = 19, vias = 2, zones = 0, texts = 5 }
 differences = []
 
-[[slots]]
-id = "kicad6"
-status = "pending"
-needed = "A licence-compatible board actually saved by KiCad 6, its exact file hash and producer evidence, plus an oracle exported by that pinned producer."
+[[fixtures]]
+id = "kicad6-openings"
+status = "present"
+path = "fixtures/kicad6/openings.kicad_pcb"
+sha256 = "05b72065816c684cbe9cac795b5185a6d40c5108e238f3c8d7d697afae0c0415"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 6.0.11 from fixtures/kicad7/openings.kicad_pcb in the words of KiCad 6."
+header_version = "20211014"
+generator = "pcbnew"
+purpose = "Openings in the mask and paste, with every margin, on both sides."
+oracle_commands = ["PLOT_CONTROLLER of pcbnew 6.0.11: Gerber X2, precision 6, no drill marks, vias covered by the mask"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 63, vias = 1, zones = 0, texts = 6 }
+differences = []
+
+[[fixtures]]
+id = "kicad6-webs"
+status = "present"
+path = "fixtures/kicad6/webs.kicad_pcb"
+sha256 = "20e709dc1ff6516cd8f1e1589572ba5b52d93d15b99c2b5355cd6fba5faf99ea"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 6.0.11 from fixtures/kicad7/webs.kicad_pcb in the words of KiCad 6."
+header_version = "20211014"
+generator = "pcbnew"
+purpose = "Gaps in the mask that are too narrow to stay."
+oracle_commands = ["PLOT_CONTROLLER of pcbnew 6.0.11: Gerber X2, precision 6, no drill marks, vias covered by the mask"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 11, vias = 0, zones = 0, texts = 2 }
+differences = []
+
+[[fixtures]]
+id = "kicad6-texts"
+status = "present"
+path = "fixtures/kicad6/texts.kicad_pcb"
+sha256 = "1e950a49d9188c56609934075c8696486c58517883262864154d9724ea3b1a45"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 6.0.11 from fixtures/kicad7/texts.kicad_pcb in the words of KiCad 6."
+header_version = "20211014"
+generator = "pcbnew"
+purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
+oracle_commands = ["PLOT_CONTROLLER of pcbnew 6.0.11: Gerber X2, precision 6, no drill marks, vias covered by the mask"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 181 }
+differences = []
+
+[[fixtures]]
+id = "kicad6-pads"
+status = "present"
+path = "fixtures/kicad6/pads.kicad_pcb"
+sha256 = "802de9abcbdbc25c5e215477c78a8c0df07b39d8a50c27fbda84bce846df90b3"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Saved by KiCad 6.0.11 from fixtures/kicad7/pads.kicad_pcb in the words of KiCad 6."
+header_version = "20211014"
+generator = "pcbnew"
+purpose = "Pads of every shape on four copper layers."
+oracle_commands = ["PLOT_CONTROLLER of pcbnew 6.0.11: Gerber X2, precision 6, no drill marks, vias covered by the mask"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 57, vias = 3, zones = 0, texts = 6 }
+differences = []
