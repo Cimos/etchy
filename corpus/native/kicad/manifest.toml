@@ -618,3 +618,83 @@ purpose = "Pads of every shape on four copper layers."
 oracle_commands = ["PLOT_CONTROLLER of pcbnew 6.0.11: Gerber X2, precision 6, no drill marks, vias covered by the mask"]
 expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 57, vias = 3, zones = 0, texts = 6 }
 differences = []
+
+[[fixtures]]
+id = "kicad7-unused-layers"
+status = "present"
+path = "fixtures/kicad7/unused_layers.kicad_pcb"
+sha256 = "e90519c7cd8b764cf3ac536760b074cbd89c3c10ec70f599d8a123fe68d776b0"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by hand for etchy; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Vias and pads that are only on the copper layers that use them, with everything that can touch them."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad7_unused_layers/gerbers/ fixtures/kicad7/unused_layers.kicad_pcb"]
+expected_inventory = { segments = 23, arcs = 1, footprints = 2, pads = 10, vias = 56, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad7-small-rings"
+status = "present"
+path = "fixtures/kicad7/small_rings.kicad_pcb"
+sha256 = "ed7888d7a03f1159085a0f95105ff7d11caff95ffbe0442925f5459e0e6b6765"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by hand for etchy; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Holes with a pad that is smaller than, as large as and larger than the hole."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad7_small_rings/gerbers/ fixtures/kicad7/small_rings.kicad_pcb"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 1, pads = 11, vias = 0, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad8-unused-layers"
+status = "present"
+path = "fixtures/kicad8/unused_layers.kicad_pcb"
+sha256 = "806a287b427ea56f397852c0d4e5def2c4bf40f54a5fac87b1d06260f285b1d9"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "The board of KiCad 7, saved again by KiCad 8.0.8; loaded and exported by KiCad 8.0.8."
+header_version = "20240108"
+generator = "pcbnew"
+purpose = "Vias and pads that are only on the copper layers that use them, with everything that can touch them."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad8_unused_layers/gerbers/ fixtures/kicad8/unused_layers.kicad_pcb"]
+expected_inventory = { segments = 23, arcs = 1, footprints = 2, pads = 10, vias = 56, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad9-unused-layers"
+status = "present"
+path = "fixtures/kicad9/unused_layers.kicad_pcb"
+sha256 = "f13a09838ee754e335687bc886ccd9f8982ea8ebf234dabfa16f44ac465f78f0"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "The board of KiCad 7, saved again by KiCad 9.0.7; loaded and exported by KiCad 9.0.7."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "Vias and pads that are only on the copper layers that use them, with everything that can touch them."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad9_unused_layers/gerbers/ fixtures/kicad9/unused_layers.kicad_pcb"]
+expected_inventory = { segments = 23, arcs = 1, footprints = 2, pads = 10, vias = 56, zones = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad10-unused-layers"
+status = "present"
+path = "fixtures/kicad10/unused_layers.kicad_pcb"
+sha256 = "904d848f13b412362a90041657bc4d798fed4d8d76a781fb81918baafda1680a"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/manifest.toml"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "The board of KiCad 7, saved again by KiCad 10.0.5; loaded and exported by KiCad 10.0.5."
+header_version = "20260206"
+generator = "pcbnew"
+purpose = "Vias and pads that are only on the copper layers that use them, with everything that can touch them."
+oracle_commands = ["kicad-cli pcb export gerbers --precision 6 --output oracles/kicad10_unused_layers/gerbers/ fixtures/kicad10/unused_layers.kicad_pcb"]
+expected_inventory = { segments = 23, arcs = 1, footprints = 2, pads = 10, vias = 56, zones = 0 }
+differences = []

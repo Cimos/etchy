@@ -485,28 +485,46 @@ fn a_plated_pad_on_both_sides_follows_the_kicad_that_saved_it() {
     }
 }
 
-/// Which layers have copper is not in the file for these, so the hole is drawn and the copper
-/// is said to be missing.
+/// Nothing touches these, so they only have a hole. Of KiCad 6 that is not known, and what is on
+/// each layer of a padstack is not drawn yet.
 #[test]
-fn copper_that_depends_on_the_layer_is_said() {
+fn copper_that_depends_on_the_layer_is_drawn_or_said() {
     let through = "(at 0 0) (size 1 1) (drill 0.5) (layers \"*.Cu\")";
-    for (field, says) in [
-        ("(remove_unused_layers)", Some("layers that use it")),
-        ("(remove_unused_layers yes)", Some("layers that use it")),
-        ("(remove_unused_layers no)", None),
-        ("(padstack (mode front_inner_back))", Some("another shape")),
+    for (version, field, says, is_empty) in [
+        ("20221018", "(remove_unused_layers)", None, true),
+        ("20221018", "(remove_unused_layers yes)", None, true),
+        (
+            "20221018",
+            "(remove_unused_layers) (keep_end_layers)",
+            None,
+            false,
+        ),
+        ("20221018", "(remove_unused_layers no)", None, false),
+        (
+            "20211014",
+            "(remove_unused_layers)",
+            Some("layers that use it"),
+            true,
+        ),
+        (
+            "20221018",
+            "(padstack (mode front_inner_back))",
+            Some("another shape"),
+            true,
+        ),
     ] {
         for body in [
             format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") (pad \"1\" thru_hole circle {through} {field}))"),
             format!("(via (at 0 0) (size 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") {field})"),
         ] {
-            let drawn = on(&body).unwrap();
+            let text = String::from_utf8(board(&body)).unwrap().replace("20221018", version);
+            let drawn = draw(&parse(text.as_bytes()).unwrap()).unwrap();
             assert_eq!(drawn.holes[0].geometry.shapes.len(), 1);
             let own = drawn.not_drawn.iter().map(|n| n.reason.as_str());
             let own: Vec<&str> = own.filter(|r| !r.contains("mask")).collect();
             assert_eq!(own.len(), usize::from(says.is_some()), "{body}: {own:?}");
             assert!(says.is_none_or(|says| own[0].contains(says)), "{own:?}");
-            assert_eq!(drawn.layers[0].geometry.is_empty(), says.is_some());
+            assert_eq!(drawn.layers[0].geometry.is_empty(), is_empty, "{body}");
         }
     }
 }
@@ -914,4 +932,25 @@ fn boards_of_kicad_6_follow_its_own_rules() {
     }
     assert!(!text("a~{b}", " italic").not_drawn.is_empty());
     assert!(text("ab", " italic").not_drawn.is_empty());
+}
+
+/// Vias and pads that are only on the copper layers that use them, by what touches their hole.
+#[test]
+fn unused_layers_are_left_out_as_kicad_does() {
+    for kicad in ["kicad7", "kicad8", "kicad9", "kicad10"] {
+        let board = format!("fixtures/{kicad}/unused_layers.kicad_pcb");
+        let areas = check(&board, &format!("oracles/{kicad}_unused_layers"), 2_000);
+        assert_eq!(areas.len(), 4, "{areas:?}");
+        assert!(drawn(&board).not_drawn.is_empty(), "{board}");
+    }
+}
+
+#[test]
+fn a_ring_that_is_no_larger_than_its_hole_is_no_copper() {
+    let areas = check(
+        "fixtures/kicad7/small_rings.kicad_pcb",
+        "oracles/kicad7_small_rings",
+        2_000,
+    );
+    assert!(areas["F.Cu"] > 1.0, "{areas:?}");
 }

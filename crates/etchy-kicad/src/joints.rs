@@ -1,0 +1,167 @@
+//! Which copper layers a via or a pad is on, if it only is on those that use it.
+//!
+//! KiCad 7, 9 and 10 go by this: it is on the layers that it shares with a track, a via or a pad
+//! that it touches, and on those where its fill of a zone is saved to reach it. Where it has no
+//! copper by itself only its hole counts. Nets do not matter.
+
+type P = (f64, f64);
+
+/// All points that are nearer than `round` to a point, a path or an area.
+#[derive(Clone, Debug)]
+pub(crate) struct Shape {
+    pub points: Vec<P>,
+    pub is_area: bool,
+    pub round: f64,
+}
+
+/// A track, a via or a pad.
+#[derive(Clone, Debug)]
+pub(crate) struct Joint {
+    /// One bit for each copper layer that it can be on, from the front.
+    pub on: u64,
+    /// Those on which it has copper whatever touches it.
+    pub always: u64,
+    pub copper: Vec<Shape>,
+    pub hole: Option<Shape>,
+}
+
+impl Shape {
+    fn sides(&self) -> impl Iterator<Item = (P, P)> + '_ {
+        let n = self.points.len();
+        let count = match (n, self.is_area) {
+            (1, _) => 1,
+            (_, true) => n,
+            _ => n - 1,
+        };
+        (0..count).map(move |k| (self.points[k], self.points[(k + 1) % n]))
+    }
+
+    /// Left, bottom, right and top.
+    fn around(&self) -> [f64; 4] {
+        let far = f64::INFINITY;
+        self.points.iter().fold([far, far, -far, -far], |b, p| {
+            [
+                b[0].min(p.0 - self.round),
+                b[1].min(p.1 - self.round),
+                b[2].max(p.0 + self.round),
+                b[3].max(p.1 + self.round),
+            ]
+        })
+    }
+
+    fn holds(&self, (x, y): P) -> bool {
+        self.is_area
+            && self.sides().fold(false, |is_in, ((ax, ay), (bx, by))| {
+                let crosses = (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax;
+                is_in != crosses
+            })
+    }
+
+    fn touches(&self, other: &Self) -> bool {
+        if self.points.is_empty() || other.points.is_empty() {
+            return false;
+        }
+        let reach = self.round + other.round;
+        self.holds(other.points[0])
+            || other.holds(self.points[0])
+            || self
+                .sides()
+                .any(|a| other.sides().any(|b| apart(a, b) < reach))
+    }
+}
+
+/// The least distance of two lines.
+fn apart((a, b): (P, P), (c, d): (P, P)) -> f64 {
+    let turn = |a: P, b: P, c: P| (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    if turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0 {
+        return 0.0;
+    }
+    let to_line = |p: P, a: P, b: P| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let long = dx * dx + dy * dy;
+        let at = match long > 0.0 {
+            true => (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / long).clamp(0.0, 1.0),
+            false => 0.0,
+        };
+        (p.0 - a.0 - at * dx).hypot(p.1 - a.1 - at * dy)
+    };
+    to_line(a, c, d)
+        .min(to_line(b, c, d))
+        .min(to_line(c, a, b))
+        .min(to_line(d, a, b))
+}
+
+impl Joint {
+    fn on_layer(&self, is_copper: bool) -> &[Shape] {
+        match is_copper {
+            true => &self.copper,
+            false => self.hole.as_slice(),
+        }
+    }
+
+    fn sides(&self) -> usize {
+        self.copper.iter().map(|s| s.points.len()).sum()
+    }
+
+    fn around(&self) -> [f64; 4] {
+        let far = f64::INFINITY;
+        let all = self.copper.iter().chain(&self.hole).map(Shape::around);
+        all.fold([far, far, -far, -far], |a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+    }
+
+    /// Whether the two meet on a layer that both are on.
+    fn meets(&self, other: &Self) -> bool {
+        let both = self.on & other.on;
+        [(true, true), (true, false), (false, true), (false, false)]
+            .into_iter()
+            .any(|(own, theirs)| {
+                let mine = if own { self.always } else { !self.always };
+                let others = if theirs { other.always } else { !other.always };
+                both & mine & others != 0
+                    && self
+                        .on_layer(own)
+                        .iter()
+                        .any(|a| other.on_layer(theirs).iter().any(|b| a.touches(b)))
+            })
+    }
+}
+
+/// The layers of each joint, without those that nothing uses. `None` if that takes more than
+/// `looks`.
+pub(crate) fn used(joints: &[Joint], looks: &mut usize) -> Option<Vec<u64>> {
+    let mut out: Vec<u64> = joints.iter().map(|j| j.always & j.on).collect();
+    let boxes: Vec<[f64; 4]> = joints.iter().map(Joint::around).collect();
+    let mut asked: Vec<usize> = (0..joints.len())
+        .filter(|n| joints[*n].on & !joints[*n].always != 0)
+        .collect();
+    asked.sort_by(|a, b| boxes[*a][0].total_cmp(&boxes[*b][0]));
+    let widest = asked.iter().map(|n| boxes[*n][2] - boxes[*n][0]);
+    let widest = widest.fold(0.0, f64::max);
+    for (m, other) in joints.iter().enumerate() {
+        let near = boxes[m];
+        let first = asked.partition_point(|n| boxes[*n][0] < near[0] - widest);
+        for n in &asked[first..] {
+            let own = boxes[*n];
+            if own[0] > near[2] {
+                break;
+            }
+            *looks = looks.checked_sub(1)?;
+            let is_far = own[2] < near[0] || own[3] < near[1] || own[1] > near[3];
+            if *n == m || is_far {
+                continue;
+            }
+            *looks = looks.checked_sub(joints[*n].sides().saturating_mul(other.sides()))?;
+            if joints[*n].meets(other) {
+                out[*n] |= joints[*n].on & other.on;
+            }
+        }
+    }
+    Some(out)
+}

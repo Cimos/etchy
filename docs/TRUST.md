@@ -719,8 +719,8 @@ If there is no KiCad, or it is older than the board, etchy draws the board itsel
   real board, and compare each layer with what KiCad 6, 7, 8, 9 and 10 plot. Differences are a few um, where KiCad draws round
   shapes with corners, and a little more at the corners of mask openings if the board has a least width for the mask. 25 demo boards of KiCad were compared once by hand.
 - **Nothing is left out without a word.** A record that etchy does not know is an error. One that it knows and can't draw is a
-  warning: dimensions, text boxes, text in a font whose letters KiCad has not saved in the board, some marks and tabs in texts of KiCad 6, zones in a footprint, and pads or vias
-  with copper only on the layers that use it.
+  warning: dimensions, text boxes, text in a font whose letters KiCad has not saved in the board, some marks and tabs in texts of KiCad 6, zones in a footprint, pads or vias
+  with another shape on each layer, and in boards of KiCad 6 those with copper only on the layers that use it.
 - **Settings of an export don't count,** such as silkscreen that is cut at the mask. So a board file and Gerbers of the same
   board can differ, and etchy does not compare one with the other. Those that change what a maker gets are named in a warning.
   One is followed: up to KiCad 8 it says if the mask is open over vias, and KiCad 9 takes it into the board.
