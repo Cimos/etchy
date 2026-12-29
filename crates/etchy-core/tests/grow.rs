@@ -2,13 +2,17 @@
 
 use std::f64::consts::PI;
 
-use etchy_core::{fill, grow, merge, Contour, Pt};
+use etchy_core::{fill, merge, Contour, Pt};
 
 const MM: i64 = 1_000_000;
 
 fn rect(x: i64, y: i64, w: i64, h: i64) -> Contour {
     let at = |x: i64, y: i64| Pt::new(x, y);
     vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)]
+}
+
+fn grow(contours: &[Contour], by: i64) -> Vec<Contour> {
+    etchy_core::grow(contours, by).unwrap()
 }
 
 fn area(contours: &[Contour]) -> f64 {
@@ -94,4 +98,17 @@ fn the_same_as_with_circles_along_the_edge() {
             );
         }
     }
+}
+
+/// The check comes before the merge, which is what takes the memory.
+#[test]
+fn a_tangle_is_not_merged_first() {
+    let bar = |n: i64| {
+        let at = n * 5_000;
+        [rect(at, 0, 1_000, 40 * MM), rect(0, at, 40 * MM, 1_000)]
+    };
+    let bars: Vec<Contour> = (0..4_000).flat_map(bar).collect();
+    let started = std::time::Instant::now();
+    assert!(etchy_core::grow(&bars, MM).is_err());
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }

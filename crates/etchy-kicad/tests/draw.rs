@@ -590,9 +590,12 @@ fn a_mask_that_no_board_has_is_refused_at_once() {
     let web = |mm: &str| format!("(setup (solder_mask_min_width {mm}))");
     let error = with(&web("1000"), &body).unwrap_err().to_string();
     assert!(error.contains("solder_mask_min_width"), "{error}");
-    // The most that is allowed joins all of them, and does not take long.
-    let all = with(&web("2"), &body).unwrap();
-    assert_eq!(all.layers[2].geometry.shapes.len(), 1);
+    // One that is wider than their gaps joins all of them, and does not take long. Real boards have
+    // 0.1 to 0.25 mm.
+    for wide in ["0.2", "0.5", "2"] {
+        let all = with(&web(wide), &body).unwrap();
+        assert_eq!(all.layers[2].geometry.shapes.len(), 1, "{wide}");
+    }
     let line = "(gr_line (start 0 0) (end 1 1) (width 0.1))";
     let custom = |lines: usize, margin: &str| {
         let shape = "smd custom (at 0 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\")";
