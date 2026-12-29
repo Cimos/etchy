@@ -24,6 +24,12 @@ const FURTHEST_DRAWN: i64 = 4 * FURTHEST;
 const LARGEST_RADIUS: f64 = 1e15;
 /// How far a curve and the lines that stand for it may be apart, in nm.
 const CURVE_ERROR: f64 = 1_000.0;
+/// The widest strip of mask that KiCad may close, and the most that the sides of a pad move, in
+/// nm. Far more than on any board, and little enough that only neighbours can touch.
+const WIDEST_WEB: i64 = 2_000_000;
+const FURTHEST_MOVE: f64 = 20_000_000.0;
+/// Points of a single pad whose sides move.
+const MOST_MOVED: usize = 50_000;
 /// Points in all that a board may turn into.
 const MOST_POINTS: usize = if cfg!(target_arch = "wasm32") {
     10_000_000
@@ -113,7 +119,7 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
     }
     // KiCad fills gaps in the mask that are narrower than this.
     if let Some(web) = tables.setup.solder_mask_min_width_nm.filter(|w| *w > 0) {
-        let half = Some(web / 2).filter(|w| *w <= FURTHEST);
+        let half = Some(web / 2).filter(|_| web <= WIDEST_WEB);
         let half = half.ok_or_else(|| invalid("solder_mask_min_width", tables.setup.raw.span))?;
         for name in ["F.Mask", "B.Mask"] {
             let Some(own) = sheet.on.get(name) else {
@@ -888,6 +894,12 @@ impl Sheet<'_> {
             return match own {
                 Ok(own) => {
                     let points: usize = own.iter().map(Vec::len).sum();
+                    if points > MOST_MOVED {
+                        return Err(too_much(span));
+                    }
+                    if by.0.abs() > FURTHEST_MOVE {
+                        return Err(invalid("margin of a pad", span));
+                    }
                     self.spend(points.saturating_mul(8), span)?;
                     let mut out = etchy_core::grow(&own, by.0 as i64);
                     if shape == "custom" {

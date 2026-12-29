@@ -502,6 +502,46 @@ fn the_size_of_an_opening_comes_from_the_nearest_that_has_one() {
 }
 
 #[test]
+fn a_mask_that_no_board_has_is_refused_at_once() {
+    let start = std::time::Instant::now();
+    let pads: String = (0..3_000)
+        .map(|n| {
+            let (x, y) = (n % 60, n / 60);
+            format!("(pad \"1\" smd circle (at {x} {y}) (size 0.9 0.9) (layers \"F.Mask\"))")
+        })
+        .collect();
+    let with = |setup: &str, body: &str| {
+        let text = String::from_utf8(board(body))
+            .unwrap()
+            .replace("(setup)", setup);
+        let text = text.replace("(44 \"Edge", "(39 \"F.Mask\" user) (44 \"Edge");
+        draw(&parse(text.as_bytes()).unwrap())
+    };
+    let body = format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") {pads})");
+    let web = |mm: &str| format!("(setup (solder_mask_min_width {mm}))");
+    let error = with(&web("1000"), &body).unwrap_err().to_string();
+    assert!(error.contains("solder_mask_min_width"), "{error}");
+    // The most that is allowed joins all of them, and does not take long.
+    let all = with(&web("2"), &body).unwrap();
+    assert_eq!(all.layers[2].geometry.shapes.len(), 1);
+    let line = "(gr_line (start 0 0) (end 1 1) (width 0.1))";
+    let custom = |lines: usize, margin: &str| {
+        let shape = "smd custom (at 0 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\")";
+        let options = "(options (clearance outline) (anchor circle))";
+        let lines = line.repeat(lines);
+        let pad = format!("(pad \"1\" {shape} {margin} {options} (primitives {lines}))");
+        with(
+            "(setup)",
+            &format!("(footprint \"a\" (at 0 0) (layer \"F.Cu\") {pad})"),
+        )
+    };
+    assert!(custom(2, "(solder_mask_margin 0.1)").is_ok());
+    assert!(custom(2, "(solder_mask_margin 500)").is_err());
+    assert!(custom(2_000, "(solder_mask_margin 0.1)").is_err());
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+#[test]
 fn arcs_that_are_hardly_arcs_are_drawn() {
     let area = |fields: &str| {
         let body = format!("(gr_arc {fields} (width 0.2) (layer \"F.Cu\"))");
