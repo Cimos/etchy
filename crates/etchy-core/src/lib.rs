@@ -383,6 +383,14 @@ fn diff_one_layer(
         ),
     };
 
+    // Each side was checked on its own, but the two can cross each other far more often.
+    let both: Vec<&[Contour]> = a
+        .shapes
+        .iter()
+        .chain(&b.shapes)
+        .map(Vec::as_slice)
+        .collect();
+    tangle::check(&both)?;
     let mut d = diff_layer(&a, &b); // removed = a−b, added = b−a
     let mut rims = 0;
     if let Some(width) = rim {

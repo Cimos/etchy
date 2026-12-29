@@ -14,12 +14,13 @@ pub(crate) struct Style {
     pub height: f64,
     pub width: f64,
     pub pen: f64,
+    /// The width of the line that says where the text starts.
+    pub placed_by: f64,
     pub is_italic: bool,
     /// -1 is held at the left, 0 in the middle and 1 at the right.
     pub across: i8,
     /// -1 is held at the top, 0 in the middle and 1 at the bottom.
     pub down: i8,
-    pub line_spacing: f64,
     /// The KiCad that saved the board.
     pub producer: u8,
 }
@@ -244,11 +245,11 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
     // A break at the very end starts no other line.
     let text = text.strip_suffix('\n').unwrap_or(text);
     let rows: Vec<&str> = text.split('\n').collect();
-    let step = style.height * 1.61 * style.line_spacing;
+    let step = style.height * 1.61;
     // KiCad 6 takes a line for as high as its letters, and has it a little further up.
     let (line, up) = match style.producer {
         6 => (style.height, style.height * 2.0 / 21.0),
-        _ => (style.height * 1.17, 0.052 * style.pen),
+        _ => (style.height * 1.17, 0.052 * style.placed_by),
     };
     let tall = line + step * (rows.len() - 1) as f64;
     // Where the first line stands, with Y pointing down.
@@ -282,8 +283,8 @@ pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
             }
         }
         let side = match style.producer {
-            6 => style.pen * 0.65,
-            _ => style.pen / 1.52,
+            6 => style.placed_by * 0.65,
+            _ => style.placed_by / 1.52,
         };
         let mut x = match style.across {
             -1 => side,
@@ -391,10 +392,10 @@ mod tests {
             height: 1e6,
             width: 1e6,
             pen: 1e5,
+            placed_by: 1e5,
             is_italic: false,
             across: 0,
             down: 0,
-            line_spacing: 1.0,
         };
         for text in [
             "}",

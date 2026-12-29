@@ -372,6 +372,10 @@ jobs:
           upload-report: "false"
           build-from-source: "true"
 
+      - name: Test which commits the Action compares
+        if: matrix.build-from-source == 'true'
+        run: bash scripts/action/test_refs.sh
+
       # Two commits of one board, as in a pull request of a KiCad project.
       - name: Commit two versions of a board
         if: matrix.build-from-source == 'true'
