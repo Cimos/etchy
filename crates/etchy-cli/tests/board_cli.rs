@@ -114,6 +114,134 @@ struct Ran {
     stderr: String,
 }
 
+fn real(side: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/native/kicad");
+    let path = root.join(format!("mad_rp2040/{side}/Mad_RP2040.kicad_pcb"));
+    path.to_str().unwrap().to_string()
+}
+
+/// With no KiCad anywhere, a real board gives the numbers of its released Gerbers, which are in
+/// the README too.
+#[test]
+fn boards_are_read_without_kicad() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let etchy = |args: &[&str]| run(folder.path(), None, args);
+    let (old, new) = (real("old"), real("new"));
+    let ran = etchy(&[&old, &new]);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    for said in [
+        "10 of 13 layer(s) changed",
+        "(967+/863- regions)",
+        "objects changed: 9 footprints, 231 pads,",
+        "~ D17 pad 1: net /Col0 -> /Row0",
+        "Read with etchy's own reader, as boards of KiCad 9.",
+    ] {
+        assert!(ran.stdout.contains(said), "{said}: {}", ran.stdout);
+    }
+    assert!(ran
+        .stderr
+        .contains("can't check if the copper fill is up to date"));
+    let same = etchy(&[&old, &old]);
+    assert_eq!(same.code, 0, "{}", same.stderr);
+    assert!(same.stdout.contains("objects: none changed"));
+    // It has to be KiCad if that is asked for.
+    let only = etchy(&[&old, &new, "--board-reader", "kicad"]);
+    assert_eq!(only.code, 2);
+    // This computer can have an old one, which is no help with these boards.
+    let is_said = ["KiCad was not found", "is too old"]
+        .iter()
+        .any(|s| only.stderr.contains(s));
+    assert!(is_said, "{}", only.stderr);
+    // This can't be known without KiCad, so it is an error and not a yes.
+    assert_eq!(etchy(&[&old, &old, "--fail-on-stale-fill"]).code, 2);
+}
+
+/// A pad on another net looks the same on every layer, and a lock is nothing on the board.
+#[test]
+fn a_change_that_no_layer_shows_is_a_difference() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let (old, text) = (real("old"), fs::read_to_string(real("old")).unwrap());
+    let with = |from: &str, to: &str| {
+        let other = text.replacen(from, to, 1);
+        assert_ne!(text, other);
+        fs::write(folder.path().join("other.kicad_pcb"), other).unwrap();
+    };
+    let etchy = |more: &[&str]| {
+        let pair = [&*old, "other.kicad_pcb", "--board-reader", "built-in"];
+        run(folder.path(), None, &[&pair, more].concat())
+    };
+
+    // One pad, by the name of its net.
+    let pad = text
+        .find("(net 1 \"")
+        .map(|at| &text[at..at + text[at..].find(')').unwrap()]);
+    let named = text.find("(pad ").unwrap();
+    let net = text[named..].find("(net ").unwrap() + named;
+    let own = &text[net..net + text[net..].find(')').unwrap() + 1];
+    assert!(pad.is_some());
+    let one = &text[named..net + own.len()];
+    with(one, &one.replace(own, "(net 9999 \"SOMETHING_ELSE\")"));
+    let ran = etchy(&[]);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("0 of 13 layer(s) changed"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stdout.contains("objects changed: 1 pad"),
+        "{}",
+        ran.stdout
+    );
+    assert!(ran.stdout.contains("-> SOMETHING_ELSE"), "{}", ran.stdout);
+    assert!(
+        !ran.stdout.contains("result: no differences\n"),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(etchy(&["--no-objects"]).code, 0);
+    // A gate on the area is about the layers, and this one is about the objects.
+    assert_eq!(etchy(&["--fail-on-area", "1"]).code, 0);
+    assert_eq!(
+        etchy(&["--fail-on-area", "1", "--fail-on-objects", "1"]).code,
+        0
+    );
+    let gated = etchy(&["--fail-on-area", "1", "--fail-on-objects", "0"]);
+    assert_eq!(gated.code, 1);
+    assert!(
+        gated.stdout.contains("(--fail-on-objects)"),
+        "{}",
+        gated.stdout
+    );
+    etchy(&["--html", "report.html"]);
+    let html = fs::read_to_string(folder.path().join("report.html")).unwrap();
+    assert!(html.contains("objects changed: 1 pad"));
+
+    with("(segment\n", "(segment\n\t\t(locked yes)\n");
+    let ran = etchy(&[]);
+    assert_eq!(ran.code, 0, "{}", ran.stdout);
+    assert!(ran.stdout.contains("locked no -> yes"), "{}", ran.stdout);
+    assert_eq!(etchy(&["--fail-on-objects", "0"]).code, 0);
+}
+
+#[test]
+fn the_reader_is_for_boards_only() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let options = [
+        &["--board-reader", "built-in"][..],
+        &["--no-objects"][..],
+        &["--fail-on-objects", "1"][..],
+    ];
+    for option in options {
+        let ran = run(folder.path(), None, &[&["a", "b"], option].concat());
+        assert_eq!(ran.code, 2);
+        assert!(ran.stderr.contains("KiCad boards only"), "{}", ran.stderr);
+    }
+}
+
 #[test]
 fn a_changed_board_exits_1() {
     let _one = one_at_a_time();
@@ -161,7 +289,12 @@ fn json_names_the_tool_and_left_out_layers() {
     );
     let ran = b.pair(&["--format", "json"]);
     assert_eq!(ran.code, 1, "{ran:?}");
-    let json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+    // The two boards have a track without an ID that ends somewhere else.
+    let objects = json["native"].as_object_mut().unwrap().remove("objects");
+    let objects = objects.unwrap();
+    assert_eq!(objects["changes"].as_array().unwrap().len(), 2, "{objects}");
+    assert_eq!(objects["changes"][0]["kind"], "track");
     assert_eq!(
         json["native"],
         serde_json::json!({

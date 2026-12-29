@@ -122,7 +122,12 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
             _ if name.starts_with("gr_") => sheet.graphic(node, name, &Place::default())?,
             "via" => sheet.via(node)?,
             "zone" => sheet.zone(node)?,
-            "dimension" | "image" | "target" => sheet.skip(name, None, LATER),
+            "dimension" | "image" | "target" => {
+                let own = node.as_list().unwrap_or_default();
+                let layer = own.iter().find(|n| list_name(n) == Some("layer"));
+                let layer = layer.map(|l| value(l, 1)).transpose()?;
+                sheet.skip(name, layer.and_then(Node::text), LATER);
+            }
             "version" | "generator" | "generator_version" | "general" | "layers" | "setup"
             // Files that are attached, such as fonts and 3D models.
             | "net" | "net_class" | "group" | "embedded_files" => {}
@@ -185,7 +190,8 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
 
 const LATER: &str = "etchy can't draw this yet";
 const LAYERED: &str = "it has another shape on each layer";
-const UNFILLED: &str = "it was saved without a fill on this layer";
+/// Why a zone is not drawn if KiCad never filled it.
+pub const UNFILLED: &str = "it was saved without a fill on this layer";
 const UNUSED: &str = "it has copper only on the layers that use it";
 
 /// A setting that is there without a value means yes.

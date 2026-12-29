@@ -9,6 +9,7 @@ use etchy_convert::{
 };
 use etchy_core::report::md_code_span;
 use etchy_core::{Board, GerberFormat};
+use etchy_kicad::ObjectChanges;
 use serde::Serialize;
 
 use crate::circuit::start_kicad;
@@ -17,6 +18,14 @@ use crate::{board_from_files, both, Cli};
 /// Whether a path is a KiCad board. A folder with such a name is a folder.
 pub(crate) fn is_board(path: &Path) -> bool {
     etchy_convert::is_board(path) && !path.is_dir()
+}
+
+/// What reads a KiCad board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
+pub(crate) enum Reader {
+    Auto,
+    Kicad,
+    BuiltIn,
 }
 
 /// How two boards were read, for every output.
@@ -33,6 +42,10 @@ pub(crate) struct Native {
     /// Boards for which that could not be checked, and why. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) unchecked_fills: Vec<String>,
+    /// Which footprints, pads, tracks, vias and zones changed. Omitted if it was not asked for or
+    /// can't be made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    objects: Option<ObjectChanges>,
     /// For the report's list of warnings.
     #[serde(skip)]
     warnings: Vec<String>,
@@ -45,6 +58,33 @@ struct Side {
 }
 
 impl Native {
+    /// How many objects changed on the board. `None` if there is no list.
+    pub(crate) fn object_changes(&self) -> Option<usize> {
+        self.objects.as_ref().map(ObjectChanges::on_the_board)
+    }
+
+    fn has_object_changes(&self) -> bool {
+        self.object_changes().is_some_and(|n| n > 0)
+    }
+
+    /// The list of objects, with a title and at most `limit` rows for each kind.
+    fn object_rows(&self, limit: usize) -> Option<(String, Vec<String>)> {
+        let own = self.objects.as_ref()?;
+        if own.changes.is_empty() {
+            return Some(("objects: none changed".into(), Vec::new()));
+        }
+        let mut rows = Vec::new();
+        for kind in etchy_kicad::ObjectKind::ALL {
+            let all = own.changes.iter().filter(|c| c.kind == kind);
+            rows.extend(all.take(limit).map(|c| etchy_circuit::clean(&c.line())));
+            if let Some(more) = own.count_of(kind).checked_sub(limit).filter(|n| *n > 0) {
+                let s = if more == 1 { "" } else { "s" };
+                rows.push(format!("... and {more} more {}{s}", kind.name()));
+            }
+        }
+        Some((format!("objects changed: {}", own.totals()), rows))
+    }
+
     /// One line for the summary and the reports. The names of layers are from the files.
     pub(crate) fn line(&self) -> String {
         let line = how_read(&self.read_with, &self.old.left_out, &self.new.left_out);
@@ -52,13 +92,25 @@ impl Native {
     }
 
     /// The same line in an HTML report, under its head.
-    pub(crate) fn add_to_html(&self, html: &str) -> String {
+    pub(crate) fn add_to_html(&self, html: &str, limit: usize) -> String {
         let line = self.line();
         let line = line.replace('&', "&amp;").replace('<', "&lt;");
         let beside = self.beside();
         let stale = beside.map(|said| format!("<div class=\"warn\"><b>[!] {said}</b></div>\n"));
         let stale: String = stale.collect();
-        let line = format!("</header>\n{stale}<p>{line}</p>\n");
+        let safe = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
+        let list = self.object_rows(limit).map(|(title, rows)| {
+            let rows: String = rows
+                .iter()
+                .map(|r| format!("<li><code>{}</code></li>", safe(r)))
+                .collect();
+            format!(
+                "<details open><summary>{}</summary><ul>{rows}</ul></details>\n",
+                safe(&title)
+            )
+        });
+        let list = list.unwrap_or_default();
+        let line = format!("</header>\n{stale}<p>{line}</p>\n{list}");
         let html = html.replacen("</header>\n", &line, 1);
         self.not_clean(html)
     }
@@ -79,7 +131,7 @@ impl Native {
 
     /// "No differences" is only half of the truth if there is something beside it.
     fn not_clean(&self, text: String) -> String {
-        if self.beside().next().is_none() {
+        if self.beside().next().is_none() && !self.has_object_changes() {
             return text;
         }
         text.replace(
@@ -97,13 +149,18 @@ impl Native {
     }
 
     /// The text of the summary, with what belongs beside its last line.
-    pub(crate) fn add_to_summary(&self, summary: String) -> String {
+    pub(crate) fn add_to_summary(&self, summary: String, limit: usize) -> String {
         let stale: String = self.beside().map(|said| format!("\nBUT {said}")).collect();
-        format!("{}{stale}\n{}", self.not_clean(summary), self.line())
+        let list = self.object_rows(limit).map(|(title, rows)| {
+            let rows: String = rows.iter().map(|r| format!("\n  {r}")).collect();
+            format!("\n\n{title}{rows}\n")
+        });
+        let list = list.unwrap_or_default();
+        format!("{}{stale}{list}\n{}", self.not_clean(summary), self.line())
     }
 
     /// The same for Markdown, where the result is at the top.
-    pub(crate) fn add_to_markdown(&self, text: String) -> String {
+    pub(crate) fn add_to_markdown(&self, text: String, limit: usize) -> String {
         let mut text = self.not_clean(text);
         for said in self.beside() {
             // Under the result if that is all there is, or under the heading.
@@ -116,7 +173,16 @@ impl Native {
             line.replace_range(..1, "T");
             text.insert_str(at, &format!("\n⚠️ **{line}.**\n"));
         }
-        format!("{text}\n{}\n", md_code_span(&self.line()))
+        let list = self.object_rows(limit).filter(|(_, rows)| !rows.is_empty());
+        let list = list.map(|(title, rows)| {
+            let rows: String = rows
+                .iter()
+                .map(|r| format!("- {}\n", md_code_span(r)))
+                .collect();
+            format!("\n<details><summary>{title}</summary>\n\n{rows}\n</details>\n")
+        });
+        let list = list.unwrap_or_default();
+        format!("{text}{list}\n{}\n", md_code_span(&self.line()))
     }
 }
 
@@ -135,7 +201,39 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     let in_new = || format!("loading new revision {}", cli.new.display());
     let mut forbidden = board_folders(&cli.old).with_context(in_old)?;
     forbidden.extend(board_folders(&cli.new).with_context(in_new)?);
-    let (kicad, found) = start_kicad(forbidden)?;
+    let started = match cli.board_reader {
+        Reader::BuiltIn => return load_built_in(cli, None),
+        Reader::Kicad | Reader::Auto => start_kicad(forbidden),
+    };
+    let (kicad, found) = match started {
+        Ok(started) => started,
+        // One that was named has to be there.
+        Err(why)
+            if cli.board_reader == Reader::Auto
+                && std::env::var_os("ETCHY_KICAD_CLI").is_none()
+                && !matches!(why.downcast_ref(), Some(ConvertError::Cancelled)) =>
+        {
+            return load_built_in(cli, Some(why));
+        }
+        Err(why) => return Err(why),
+    };
+    // An older KiCad can't open the board of a newer one, and etchy can.
+    if cli.board_reader == Reader::Auto && std::env::var_os("ETCHY_KICAD_CLI").is_none() {
+        if let Some(needed) = newest_kicad(&[&cli.old, &cli.new]) {
+            let own = kicad
+                .version
+                .split('.')
+                .next()
+                .and_then(|v| v.parse::<u8>().ok());
+            if own.is_some_and(|own| own < needed) {
+                let why = anyhow::anyhow!(
+                    "KiCad {} is too old for a board of KiCad {needed}",
+                    kicad.version
+                );
+                return load_built_in(cli, Some(why));
+            }
+        }
+    }
     let cancel = found.cancel;
 
     let options = BoardOptions {
@@ -157,7 +255,11 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     match_drills(&mut old, &mut new);
     let warnings = compare_designs(&old.design, &new.design);
     let (stale_fills, unchecked_fills) = fill_warnings(&old.fill, &new.fill);
+    let (objects, said) = list_objects(cli);
+    let mut warnings = warnings;
+    warnings.extend(said);
     let native = Native {
+        objects,
         read_with: old.read_with.clone(),
         old: Side {
             left_out: std::mem::take(&mut old.left_out),
@@ -184,6 +286,125 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     Ok(loaded)
 }
 
+/// The newest KiCad that saved one of these, if etchy can read all of them by itself.
+fn newest_kicad(boards: &[&Path]) -> Option<u8> {
+    let of = |path: &&Path| -> Option<u8> {
+        let board = etchy_kicad::parse(&std::fs::read(path).ok()?).ok()?;
+        Some(etchy_kicad::version_profile(&board).ok()?.producer_major)
+    };
+    let all: Option<Vec<u8>> = boards.iter().map(of).collect();
+    all?.into_iter().max()
+}
+
+/// The list of changed objects, or a warning that there is none.
+fn list_objects(cli: &Cli) -> (Option<ObjectChanges>, Option<String>) {
+    if cli.no_objects {
+        return (None, None);
+    }
+    let read = |path: &Path| -> Result<Vec<etchy_kicad::Object>> {
+        let board =
+            etchy_kicad::parse(&std::fs::read(path)?).map_err(|e| anyhow::anyhow!("{e}"))?;
+        etchy_kicad::objects(&board).map_err(|e| anyhow::anyhow!("{e}"))
+    };
+    let (old, new) = both(|| read(&cli.old), || read(&cli.new));
+    match (old, new) {
+        (Ok(old), Ok(new)) => (Some(etchy_kicad::compare_objects(&old, &new)), None),
+        (Err(e), _) | (_, Err(e)) => (
+            None,
+            Some(format!("the list of changed objects can't be made: {e}")),
+        ),
+    }
+}
+
+/// Reads both boards with etchy's own reader. `why` is what is wrong with the KiCad that was looked
+/// for.
+fn load_built_in(cli: &Cli, why: Option<anyhow::Error>) -> Result<(Loaded, Loaded, Native)> {
+    let read = |path: &Path| -> Result<(etchy_kicad::Drawn, String)> {
+        let bytes = std::fs::read(path)?;
+        let fail = |e: etchy_kicad::Error| {
+            let but = why
+                .as_ref()
+                .map(|why| format!(". KiCad could read it, but: {why}"));
+            anyhow::anyhow!("etchy's own reader: {e}{}", but.unwrap_or_default())
+        };
+        let board = etchy_kicad::parse(&bytes).map_err(fail)?;
+        let version = etchy_kicad::version_profile(&board)
+            .map_err(fail)?
+            .producer_major;
+        Ok((
+            etchy_kicad::draw(&board).map_err(fail)?,
+            version.to_string(),
+        ))
+    };
+    let in_old = || format!("loading old revision {}", cli.old.display());
+    let in_new = || format!("loading new revision {}", cli.new.display());
+    // One after the other: each is drawn on all cores already.
+    let (old, old_version) = read(&cli.old).with_context(in_old)?;
+    let (new, new_version) = read(&cli.new).with_context(in_new)?;
+
+    let mut said = [Vec::new(), Vec::new()];
+    for (drawn, said) in [&old, &new].into_iter().zip(&mut said) {
+        for gap in &drawn.not_drawn {
+            let on = gap
+                .layer
+                .as_ref()
+                .map(|l| format!(" on {l}"))
+                .unwrap_or_default();
+            if gap.reason == etchy_kicad::UNFILLED && !cli.allow_unfilled_zones {
+                anyhow::bail!(
+                    "a zone was never filled{on}. Fill all zones in KiCad (B) and save, or use \
+                     --allow-unfilled-zones to compare without them"
+                );
+            }
+            said.push(format!(
+                "not drawn: {} x {}{on}: {}",
+                gap.count, gap.record, gap.reason
+            ));
+        }
+        if let Some(at) = drawn.open_ends.first() {
+            said.push(format!(
+                "the outline of the board has {} open ends, the first at {}, {}",
+                drawn.open_ends.len(),
+                etchy_kicad::millimetres(at.x),
+                etchy_kicad::millimetres(-at.y),
+            ));
+        }
+    }
+    let [mut old_said, mut new_said] = said;
+    let (mut a, mut b) = (etchy_kicad::as_board(&old), etchy_kicad::as_board(&new));
+    drop((old, new));
+    let left_out = [&mut a, &mut b].map(etchy_kicad::without_drawings);
+    // What is missing on a layer that is not compared does not matter.
+    for (said, left_out) in [&mut old_said, &mut new_said].into_iter().zip(&left_out) {
+        said.retain(|s| !left_out.iter().any(|l| s.contains(&format!(" on {l}: "))));
+    }
+    let [old_left_out, new_left_out] = left_out;
+    etchy_kicad::match_layers(&mut a, &mut b);
+    let (objects, no_list) = list_objects(cli);
+    let versions = match old_version == new_version {
+        true => format!("KiCad {old_version}"),
+        false => format!("KiCad {old_version} and {new_version}"),
+    };
+    let native = Native {
+        read_with: format!("etchy's own reader, as boards of {versions}"),
+        old: Side {
+            left_out: old_left_out,
+        },
+        new: Side {
+            left_out: new_left_out,
+        },
+        stale_fills: Vec::new(),
+        unchecked_fills: vec![
+            "etchy's own reader can't check if the copper fill is up to date. Fill all zones in \
+             KiCad (B) before you save"
+                .into(),
+        ],
+        objects,
+        warnings: no_list.into_iter().collect(),
+    };
+    Ok(((a, None, old_said), (b, None, new_said), native))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,9 +422,10 @@ mod tests {
             new: side(&[name]),
             stale_fills: Vec::new(),
             unchecked_fills: Vec::new(),
+            objects: None,
             warnings: Vec::new(),
         };
-        let markdown = native.add_to_markdown("text\n".into());
+        let markdown = native.add_to_markdown("text\n".into(), 10);
         let line = markdown.trim_end().lines().last().unwrap();
         assert!(
             line.starts_with("``Read with") && line.ends_with("``"),
@@ -212,11 +434,11 @@ mod tests {
         assert_eq!(line.matches("``").count(), 2);
         assert_eq!(markdown.lines().count(), 3, "{markdown}");
 
-        let summary = native.add_to_summary("text".into());
+        let summary = native.add_to_summary("text".into(), 10);
         for text in [&markdown, &summary] {
             assert!(!text.contains('\u{1b}'), "{text:?}");
         }
-        let html = native.add_to_html("<header></header>\n");
+        let html = native.add_to_html("<header></header>\n", 10);
         assert!(!html.contains("<img"), "{html}");
     }
 }

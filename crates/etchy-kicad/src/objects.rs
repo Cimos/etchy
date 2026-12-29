@@ -11,7 +11,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    decode_tables, invalid, list_name, parse_f64, parse_mm_nm, value, Error, LimitKind, Node,
+    invalid, list_name, parse_f64, parse_i64, parse_mm_nm, value, Error, LimitKind, Node,
     ParsedBoard,
 };
 
@@ -25,10 +25,12 @@ pub enum ObjectKind {
     Via,
     Zone,
     Keepout,
+    /// A zone that KiCad made by itself where a track meets a pad.
+    Teardrop,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Footprint,
         Self::Pad,
         Self::Track,
@@ -36,6 +38,7 @@ impl ObjectKind {
         Self::Via,
         Self::Zone,
         Self::Keepout,
+        Self::Teardrop,
     ];
 
     pub fn name(self) -> &'static str {
@@ -47,6 +50,7 @@ impl ObjectKind {
             Self::Via => "via",
             Self::Zone => "zone",
             Self::Keepout => "keepout",
+            Self::Teardrop => "teardrop",
         }
     }
 }
@@ -105,7 +109,72 @@ pub struct ObjectChanges {
     pub unchanged: usize,
 }
 
+impl Change {
+    /// Whether the board is another one with this. A lock only keeps things in place in the editor.
+    pub fn is_on_the_board(&self) -> bool {
+        self.status != Status::Modified || self.fields.iter().any(|f| f.field != "locked")
+    }
+
+    /// One line: `~ R1 pad 2: net GND -> VCC`, or `+ via at 10, 20 on F.Cu, B.Cu (GND)`.
+    pub fn line(&self) -> String {
+        let sign = match self.status {
+            Status::Added => '+',
+            Status::Removed => '-',
+            Status::Modified => '~',
+        };
+        let mut out = format!("{sign} ");
+        if self.name.is_empty() {
+            out += self.kind.name();
+            if let Some((x, y)) = self.at {
+                out += &format!(" at {}, {}", millimetres(x), millimetres(y));
+            }
+            if !self.layers.is_empty() {
+                out += &format!(" on {}", self.layers);
+            }
+            if !self.net.is_empty() {
+                out += &format!(" ({})", self.net);
+            }
+        } else {
+            out += &self.name;
+        }
+        for (n, f) in self.fields.iter().enumerate() {
+            out += if n == 0 { ": " } else { "; " };
+            let or_none = |own: &str| {
+                if own.is_empty() {
+                    "none".into()
+                } else {
+                    own.to_string()
+                }
+            };
+            out += &match (&*f.old, &*f.new) {
+                ("", "") => format!("another {}", f.field),
+                (old, new) => format!("{} {} -> {}", f.field, or_none(old), or_none(new)),
+            };
+        }
+        out
+    }
+}
+
 impl ObjectChanges {
+    /// How many changes are more than a lock. See [`Change::is_on_the_board`].
+    pub fn on_the_board(&self) -> usize {
+        self.changes.iter().filter(|c| c.is_on_the_board()).count()
+    }
+
+    /// How many of each kind changed: `2 footprints, 1 pad, 14 tracks`. Empty if none did.
+    pub fn totals(&self) -> String {
+        let of = |kind: ObjectKind| match self.count_of(kind) {
+            0 => None,
+            1 => Some(format!("1 {}", kind.name())),
+            n => Some(format!("{n} {}s", kind.name())),
+        };
+        ObjectKind::ALL
+            .into_iter()
+            .filter_map(of)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub fn count(&self, status: Status) -> usize {
         self.changes.iter().filter(|c| c.status == status).count()
     }
@@ -120,7 +189,14 @@ impl ObjectChanges {
 /// # Errors
 /// If one of them lacks a field that it needs, or a value makes no sense.
 pub fn objects(board: &ParsedBoard) -> Result<Vec<Object>, Error> {
-    let nets = decode_tables(board)?.nets;
+    // KiCad 10 has no table of nets, and names them where they are used.
+    let mut nets = BTreeMap::new();
+    for own in items(&board.root)
+        .iter()
+        .filter(|n| list_name(n) == Some("net"))
+    {
+        nets.insert(parse_i64(value(own, 1)?)?, short(word(own, 2), own)?);
+    }
     let mut out = Vec::new();
     for node in board.root.as_list().unwrap_or_default() {
         out.push(match list_name(node) {
@@ -530,10 +606,10 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         return Err(invalid("layers of a zone", node.span));
     }
     Ok(Object {
-        kind: if is_free {
-            ObjectKind::Keepout
-        } else {
-            ObjectKind::Zone
+        kind: match field(node, "attr").and_then(|a| field(a, "teardrop")) {
+            _ if is_free => ObjectKind::Keepout,
+            Some(_) => ObjectKind::Teardrop,
+            None => ObjectKind::Zone,
         },
         name: String::new(),
         id: id(node),

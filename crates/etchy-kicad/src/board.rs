@@ -53,6 +53,19 @@ pub fn as_board(drawn: &Drawn) -> Board {
     Board { layers }
 }
 
+/// Takes out the layers that are not made: drawings, and the positions of the parts, which are in
+/// the list of objects. Gives the names of the drawings that have something on them.
+pub fn without_drawings(board: &mut Board) -> Vec<String> {
+    let is_drawing = |l: &Layer| matches!(l.kind, Kind::Documentation | Kind::Placement);
+    let own = board
+        .layers
+        .iter()
+        .filter(|l| l.kind == Kind::Documentation);
+    let names = own.map(|l| l.label.clone()).collect();
+    board.layers.retain(|l| !is_drawing(l));
+    names
+}
+
 fn kind_of(kind: &LayerKind) -> Kind {
     match kind {
         LayerKind::TopCopper => Kind::TopCopper,
