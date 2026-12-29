@@ -1398,7 +1398,9 @@ fn crossings(area: &[Pt], most: usize, looks: &mut usize) -> Option<usize> {
     let is_apart = |p, q, r, s| turn(p, q, r) * turn(p, q, s) >= 0.0;
     let mut found = 0;
     for own in on.chunk_by(|a, b| a.0 == b.0) {
-        *looks = looks.checked_sub(own.len() * (own.len() - 1) / 2)?;
+        // On the web a usize has 32 bits, which is not enough for the pairs of 65,537 sides.
+        let pairs = own.len() as u64 * (own.len() as u64 - 1) / 2;
+        *looks = looks.checked_sub(usize::try_from(pairs).ok()?)?;
         for (n, (_, one)) in own.iter().enumerate() {
             let (a, b) = sides[*one as usize];
             for (_, other) in &own[n + 1..] {
