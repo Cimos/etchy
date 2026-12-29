@@ -39,5 +39,5 @@ deploy/feedback/screenshots/
 __pycache__/
 *.pyc
 
-# The web viewer, built for the site.
+# Built for the website, not kept here.
 /site/app/

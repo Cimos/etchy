@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<title>Compare two KiCad or Gerber files online | etchy</title>
+<meta name="description" content="Compare two versions of a KiCad board, two Gerber zips or two schematic PDFs in your browser. Nothing to install, and your files are never uploaded.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cimos.github.io/etchy/online.html">
+<meta property="og:title" content="Compare two KiCad or Gerber files online | etchy">
+<meta property="og:description" content="Compare two versions of a KiCad board, two Gerber zips or two schematic PDFs in your browser. Nothing to install, and your files are never uploaded.">
+<meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="etchy PCB visual and geometric diff">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/brand/etchy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/brand/etchy-favicon-32.png" sizes="32x32" type="image/png">
+<link rel="stylesheet" href="assets/fonts/fonts.css">
+<link rel="stylesheet" href="assets/page.css">
+<style>
+#viewer{position:fixed;inset:0;background:#0b0f0e;z-index:2000;display:none}
+#viewer.on{display:block}
+#viewer canvas{width:100%;height:100%;display:block}
+#wait{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--muted);font-size:14px}
+#wait progress{display:block;width:260px;margin:12px auto 0;accent-color:#e8a33d}
+button.first{font:inherit;font-size:14px;font-weight:700;border:1px solid var(--copper-3);border-radius:8px;padding:9px 16px;background:var(--copper-2);color:#1a1206;cursor:pointer}
+</style>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "WebApplication",
+   "name": "etchy online",
+   "url": "https://cimos.github.io/etchy/online.html",
+   "applicationCategory": "DesignApplication",
+   "operatingSystem": "Any",
+   "browserRequirements": "Requires WebAssembly and WebGL",
+   "description": "Compare two versions of a KiCad board, two Gerber zips or two schematic PDFs in your browser. Nothing to install, and your files are never uploaded.",
+   "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+   }
+  },
+  {
+   "@type": "FAQPage",
+   "mainEntity": [
+    {
+     "@type": "Question",
+     "name": "Are my files uploaded?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "No. The comparison runs inside your browser. This page has a rule that stops it from sending anything to another server, and you can check that in the network tab of your browser. You can also load it and then go offline."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "Which files can I use?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "KiCad boards (.kicad_pcb) of KiCad 6 to 10, zips with Gerber and drill files, and schematic PDFs."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "Why would I still install etchy?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "The desktop viewer is faster on big boards, opens KiCad and Altium schematics, and watches your files for changes. The command line can check every pull request."
+     }
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<div class="wrap">
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="etchy — home">
+      <svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="etchy logo"><defs><linearGradient id="cu" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cu)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cu)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cu)"/></svg>
+    </a>
+    <nav class="navlinks" aria-label="primary">
+      <a class="home" href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a class="gh" href="https://github.com/Cimos/etchy" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main-content">
+  <div class="lead">
+    <h1>Compare two boards in your browser</h1>
+    <p>Drop two versions of a KiCad board, two Gerber zips or two schematic PDFs, and see what changed on each layer. There is nothing to install, and your files stay on your computer.</p>
+    <div class="get"><button class="first" id="start" type="button">Open the viewer</button><a href="index.html#get">Install it instead</a></div>
+  </div>
+  <section id="how">
+    <span class="eyebrow">How to use it</span>
+    <h2>Three steps</h2>
+    <figure>
+      <img src="assets/example/etchy-kicad-objects.png" width="1400" height="850" alt="Two versions of a KiCad board compared in the browser, with added copper in green and removed copper in red" loading="lazy">
+      <figcaption>The open Mad_RP2040 board, compared in a browser.</figcaption>
+    </figure>
+    <ol>
+      <li>Open the viewer. It loads about 6 MB once, and starts with an example board.</li>
+      <li>Drop both files on it together. The older one is the one with <em>old</em> in its name, or that comes first by name. If both have the same name, press Open and pick one for each side.</li>
+      <li>Click a layer or a change to see it. KiCad boards also have a list of the parts, tracks and vias that changed.</li>
+    </ol>
+  </section>
+  <section id="questions">
+    <span class="eyebrow">Questions</span>
+    <h2>What people ask</h2>
+    <h3>Are my files uploaded?</h3>
+    <p>No. The comparison runs inside your browser. This page has a rule that stops it from sending anything to another server, and you can check that in the network tab of your browser. You can also load it and then go offline.</p>
+    <h3>Which files can I use?</h3>
+    <p>KiCad boards (.kicad_pcb) of KiCad 6 to 10, zips with Gerber and drill files, and schematic PDFs.</p>
+    <h3>Why would I still install etchy?</h3>
+    <p>The desktop viewer is faster on big boards, opens KiCad and Altium schematics, and watches your files for changes. The command line can check every pull request.</p>
+  </section>
+  </main>
+  <footer>
+    <svg width="22" height="22" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="cf" gradientUnits="userSpaceOnUse" x1="20" y1="18" x2="100" y2="102"><stop offset="0" stop-color="#f6c873"/><stop offset=".5" stop-color="#e8a33d"/><stop offset="1" stop-color="#b9762a"/></linearGradient></defs><g fill="url(#cf)"><rect x="24" y="26" width="16" height="17" rx="1.5"/><rect x="24" y="48" width="16" height="21" rx="1.5"/><rect x="24" y="74" width="16" height="20" rx="1.5"/><rect x="24" y="26" width="26" height="16" rx="1.5"/><rect x="55" y="26" width="19" height="16" rx="1.5"/><rect x="24" y="52" width="40" height="14" rx="1.5"/><rect x="24" y="78" width="26" height="16" rx="1.5"/><rect x="55" y="78" width="19" height="16" rx="1.5"/></g><circle cx="92" cy="86" r="9" fill="none" stroke="url(#cf)" stroke-width="1.8"/><circle cx="92" cy="86" r="3.6" fill="url(#cf)"/></svg>
+    <div><a href="https://github.com/Cimos/etchy/blob/main/LICENSE-MIT">MIT</a> / <a href="https://github.com/Cimos/etchy/blob/main/LICENSE-APACHE">Apache-2.0</a> · open source · © <a href="https://github.com/Cimos" target="_blank" rel="noopener">Cimos</a></div>
+    <div><a href="index.html">Home</a> · <a href="https://github.com/Cimos/etchy/issues">Issues</a> · <a href="https://github.com/Cimos/etchy/releases">Releases</a> · <a href="https://github.com/Cimos/etchy/blob/main/docs/TRUST.md">Trust</a></div>
+  </footer>
+</div>
+<div id="viewer">
+  <canvas id="the_canvas_id"></canvas>
+  <div id="wait" role="status"><div><span id="said">Loading the viewer</span><progress id="bar" max="1"></progress></div></div>
+</div>
+<script type="module">
+  const by = id => document.getElementById(id);
+  let isOpen = false;
+  async function open() {
+    if (isOpen) return;
+    isOpen = true;
+    by('viewer').classList.add('on');
+    document.documentElement.style.overflow = 'hidden';
+    try {
+      const { default: init } = await import('./app/etchy-gui.js');
+      // It is compressed on the server, so that it is the same small download everywhere.
+      const answer = await fetch('./app/etchy-gui_bg.wasm.gz');
+      if (!answer.ok) throw new Error('the viewer could not be loaded (' + answer.status + ')');
+      const size = Number(answer.headers.get('content-length')) || 6e6;
+      let got = 0;
+      const count = new TransformStream({ transform(part, to) {
+        got += part.length;
+        by('bar').value = Math.min(1, got / size);
+        to.enqueue(part);
+      } });
+      const whole = answer.body.pipeThrough(count).pipeThrough(new DecompressionStream('gzip'));
+      const bytes = new Uint8Array(await new Response(whole).arrayBuffer());
+      by('said').textContent = 'Starting';
+      by('bar').removeAttribute('value');
+      await init({ module_or_path: bytes });
+      by('wait').remove();
+    } catch (e) {
+      by('said').textContent = 'That did not work: ' + (e && e.message ? e.message : e) + '. Reload the page to try again.';
+      by('bar').remove();
+    }
+  }
+  by('start').addEventListener('click', () => { location.hash = 'viewer'; });
+  // The address of the open viewer can be shared, and Back leaves it.
+  addEventListener('hashchange', () => { if (location.hash === '#viewer') open(); else if (isOpen) location.reload(); });
+  if (location.hash === '#viewer') open();
+</script>
+</body>
+</html>

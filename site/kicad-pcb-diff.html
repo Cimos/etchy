@@ -68,7 +68,7 @@
   <div class="lead">
     <h1>Compare two versions of a KiCad board or schematic</h1>
     <p>Pick two .kicad_pcb or .kicad_sch files. For a board, etchy shows what changed on each layer. For a schematic, it lists the parts, values and nets that changed and shows them on the sheet.</p>
-    <div class="get"><a class="first" href="https://github.com/Cimos/etchy/releases/latest">Download etchy</a><a href="https://github.com/Cimos/etchy">See it on GitHub</a></div>
+    <div class="get"><a class="first" href="https://github.com/Cimos/etchy/releases/latest">Download etchy</a><a href="online.html">Try it in your browser</a><a href="https://github.com/Cimos/etchy">See it on GitHub</a></div>
   </div>
   <section id="board">
     <span class="eyebrow">Boards</span>
@@ -106,13 +106,15 @@
     <pre class="code">etchy v1.0 HEAD fab/
 etchy log v1.0..HEAD fab/</pre>
     <p>A KiCad board works the same way, without a checkout and without KiCad:</p>
-    <pre class="code">etchy main HEAD hardware/board.kicad_pcb</pre>
+    <pre class="code">etchy main HEAD hardware/board.kicad_pcb
+etchy log v1.0..HEAD hardware/board.kicad_pcb</pre>
     <p>And the GitHub Action shows on every pull request what changed on the board. It only needs to know where the board is:</p>
     <pre class="code">- uses: actions/checkout@v4
-- uses: Cimos/etchy@v0.9.2
+- uses: Cimos/etchy@v0.9.3
   with:
     path: hardware/board.kicad_pcb
     comment: true</pre>
+    <p><strong>Fill the zones before you save.</strong> KiCad keeps the copper of each zone in the board file. Without KiCad, etchy compares that copper as saved. If a track was moved and the zones were not filled again, etchy shows the moved track, but not what the zones around it will look like. Press <kbd>B</kbd> in KiCad to fill all zones, then save. etchy warns that it could not check this. With KiCad 10 installed it does check.</p>
     <p>For a KiCad schematic, check out both versions.</p>
   </section>
   <section id="install">

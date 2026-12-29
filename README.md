@@ -154,6 +154,8 @@ stops if one is missing. Copper areas are used as saved: one that was never fill
 an error, unless you give `--allow-unfilled-zones`. KiCad 10 also fills the zones of a copy
 again, and if that changes the copper, the result says that the fill is out of date, on which
 layers and by how much. `--fail-on-stale-fill` makes that exit 1.
+Without KiCad 10 this can't be checked, also in a GitHub Action, and etchy warns about it: fill all zones
+(press B in KiCad) before you save a board.
 Keep the `.kicad_pro` beside the board: this check needs its design rules. Drawing layers are left out, and the
 report names them. A board can't be compared with a folder of Gerbers.
 
@@ -213,7 +215,7 @@ changed-first layer list, Overlay / Old / New / Split / Swipe modes, pan /
 zoom / fit, a settings panel, an Open-A / Open-B loader (folder, `.zip`, or
 drag-and-drop), and a Help menu. `etchy-gui <dir|zip>` opens one Gerber set on
 its own, with no diff, for a first look at fresh fab output; opening or dropping
-an old revision onto it turns it into a normal diff. A **web viewer** build also exists (see `deploy/`).
+an old revision onto it turns it into a normal diff. The [web viewer](https://cimos.github.io/etchy/online.html) does the same in a browser, and your files stay on your computer.
 
 **Install the viewer** from the [Releases](../../releases) page: `etchy-viewer-…`
 as a Windows `.msi`, a macOS `.dmg` (Apple Silicon), or a Linux `.AppImage` /
