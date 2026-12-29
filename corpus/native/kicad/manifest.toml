@@ -303,7 +303,7 @@ differences = ["KiCad fills up to 0.05 mm less into the wedge between two round 
 id = "kicad7-texts"
 status = "present"
 path = "fixtures/kicad7/texts.kicad_pcb"
-sha256 = "00b722959c98f5fe83f0739d8e43ab36a7246741b65494b47f23e6ae30c03e62"
+sha256 = "e35e0f8bc4289be0e372e5fc6afe62d0799039d115d24404ba358dc1f406dc37"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"
@@ -312,14 +312,14 @@ header_version = "20221018"
 generator = "pcbnew"
 purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
 oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,B.Cu,F.SilkS,B.SilkS --precision 6 --output oracles/kicad7_texts/gerbers/ fixtures/kicad7/texts.kicad_pcb"]
-expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 155 }
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 165 }
 differences = []
 
 [[fixtures]]
 id = "kicad7-font"
 status = "present"
 path = "fixtures/kicad7/font.kicad_pcb"
-sha256 = "f3022a7ae99d0cc36cf4222f1538d7358450fb88447fe7b71551bea79bcefa80"
+sha256 = "663fb2102506b6dea1a81ceebb532f5e17c085bdf04a8b87cf692e997cb5866e"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"
@@ -335,7 +335,7 @@ differences = []
 id = "kicad9-texts"
 status = "present"
 path = "fixtures/kicad9/texts.kicad_pcb"
-sha256 = "0c349cb33d37396b4754bbd92d678168382289583caccb822d387122d0d1b60a"
+sha256 = "d470f917c5e509984c2181a56cf4febb2add54ca285c27bc384537ded7e77b77"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"
@@ -344,14 +344,14 @@ header_version = "20241229"
 generator = "pcbnew"
 purpose = "Texts held, sized, turned, mirrored and written in every way, on the board and in footprints on both sides."
 oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,B.Cu,F.SilkS,B.SilkS --precision 6 --output oracles/kicad9_texts/gerbers/ fixtures/kicad9/texts.kicad_pcb"]
-expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 155 }
+expected_inventory = { segments = 0, arcs = 0, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 165 }
 differences = []
 
 [[fixtures]]
 id = "kicad9-font"
 status = "present"
 path = "fixtures/kicad9/font.kicad_pcb"
-sha256 = "0ab49ef0cde10d4d1adf2a9e2e5af40a2ab079b98b584071b1b31bd4b512e2f3"
+sha256 = "87aa0db98f1cf151a7a829830f18cf312772017e6a6f402d1bc19ffc9bf5fe02"
 source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
 source_commit = "not-applicable: made up for etchy"
 licence = "MIT"

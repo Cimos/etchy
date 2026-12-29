@@ -124,7 +124,8 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
             "zone" => sheet.zone(node)?,
             "dimension" | "image" | "target" => sheet.skip(name, None, LATER),
             "version" | "generator" | "generator_version" | "general" | "layers" | "setup"
-            | "net" | "net_class" | "group" => {}
+            // Files that are attached, such as fonts and 3D models.
+            | "net" | "net_class" | "group" | "embedded_files" => {}
             _ if IGNORED_RULES.iter().any(|(known, _)| *known == name) => {}
             _ => return Err(unknown("kicad_pcb", name, node.span)),
         }
@@ -1548,7 +1549,11 @@ impl<'a> Record<'a> {
                     None | Some("solid" | "default") => {}
                     Some(_) => return Ok(Err("a dashed or dotted line")),
                 }
-                stroke.length("width")?
+                // KiCad writes a border that is not drawn as a width of -1 nm.
+                match parse_mm_nm(value(stroke.need("width")?, 1)?)? {
+                    -1 => 0.0,
+                    _ => stroke.length("width")?,
+                }
             }
             (None, Some(width)) => length(width)?,
             (None, None) => return Err(invalid(self.name, self.node.span)),

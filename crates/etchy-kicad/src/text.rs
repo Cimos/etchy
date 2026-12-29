@@ -153,6 +153,8 @@ pub(crate) fn without_names(text: &str) -> String {
 /// character that the font does not have.
 pub(crate) fn lines(text: &str, style: &Style) -> Result<Vec<Vec<P>>, char> {
     let (sx, sy) = (style.width / UNITS, style.height / UNITS);
+    // A break at the very end starts no other line.
+    let text = text.strip_suffix('\n').unwrap_or(text);
     let rows: Vec<&str> = text.split('\n').collect();
     let step = style.height * 1.61 * style.line_spacing;
     let tall = style.height * 1.17 + step * (rows.len() - 1) as f64;
