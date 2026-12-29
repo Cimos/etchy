@@ -1003,6 +1003,7 @@ name = "etchy-kicad"
 version = "0.8.0"
 dependencies = [
  "etchy-core",
+ "serde",
 ]
 
 [[package]]

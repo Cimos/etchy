@@ -1,0 +1,686 @@
+//! The objects of a board, and which of them changed.
+//!
+//! A pair is only made if it is sure: by the reference of a part, by the ID that KiCad gives an
+//! object, or by the very same shape in the same place. Everything else is one object that is gone
+//! and one that is new. Names of nets are compared as text. This says nothing about what is
+//! connected.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde::Serialize;
+
+use crate::{
+    decode_tables, invalid, list_name, parse_f64, parse_mm_nm, value, Error, Node, ParsedBoard,
+};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ObjectKind {
+    Footprint,
+    Pad,
+    Track,
+    Arc,
+    Via,
+    Zone,
+    Keepout,
+}
+
+impl ObjectKind {
+    pub const ALL: [Self; 7] = [
+        Self::Footprint,
+        Self::Pad,
+        Self::Track,
+        Self::Arc,
+        Self::Via,
+        Self::Zone,
+        Self::Keepout,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Footprint => "footprint",
+            Self::Pad => "pad",
+            Self::Track => "track",
+            Self::Arc => "arc",
+            Self::Via => "via",
+            Self::Zone => "zone",
+            Self::Keepout => "keepout",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    Added,
+    Removed,
+    Modified,
+}
+
+/// One object of a board. Positions are as KiCad shows them, with Y pointing down.
+#[derive(Clone, Debug)]
+pub struct Object {
+    pub kind: ObjectKind,
+    /// The reference of a footprint, `U1 pad 3` for a pad, and empty for the others.
+    pub name: String,
+    pub id: String,
+    /// Where it is in nm, if it is at one point.
+    pub at: Option<(i64, i64)>,
+    /// What can change, by a name for each.
+    fields: BTreeMap<&'static str, String>,
+    pads: Vec<Object>,
+}
+
+/// One row of the list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Change {
+    pub kind: ObjectKind,
+    pub status: Status,
+    /// The reference of a part, the part and number of a pad, and empty for the others.
+    pub name: String,
+    pub layers: String,
+    pub net: String,
+    /// In nm, as KiCad shows it. Where it is now, or was if it is gone.
+    pub at: Option<(i64, i64)>,
+    pub old_id: Option<String>,
+    pub new_id: Option<String>,
+    /// What is different, before and after. Empty if the object is new or gone.
+    pub fields: Vec<FieldChange>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FieldChange {
+    pub field: &'static str,
+    /// Both are empty if the field is a shape that is too long to write.
+    pub old: String,
+    pub new: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct ObjectChanges {
+    pub changes: Vec<Change>,
+    /// Objects that are in both and the same.
+    pub unchanged: usize,
+}
+
+impl ObjectChanges {
+    pub fn count(&self, status: Status) -> usize {
+        self.changes.iter().filter(|c| c.status == status).count()
+    }
+
+    pub fn count_of(&self, kind: ObjectKind) -> usize {
+        self.changes.iter().filter(|c| c.kind == kind).count()
+    }
+}
+
+/// Reads the footprints with their pads, the tracks, vias and zones of a board.
+///
+/// # Errors
+/// If one of them lacks a field that it needs, or a value makes no sense.
+pub fn objects(board: &ParsedBoard) -> Result<Vec<Object>, Error> {
+    let nets = decode_tables(board)?.nets;
+    let mut out = Vec::new();
+    for node in board.root.as_list().unwrap_or_default() {
+        out.push(match list_name(node) {
+            Some("footprint") => footprint(node, &nets)?,
+            Some("segment") => line(node, ObjectKind::Track, &nets)?,
+            Some("arc") => line(node, ObjectKind::Arc, &nets)?,
+            Some("via") => via(node, &nets)?,
+            Some("zone") => zone(node, &nets)?,
+            _ => continue,
+        });
+    }
+    Ok(out)
+}
+
+fn items(node: &Node) -> &[Node] {
+    node.as_list().unwrap_or_default()
+}
+
+fn field<'a>(node: &'a Node, name: &str) -> Option<&'a Node> {
+    items(node).iter().find(|n| list_name(n) == Some(name))
+}
+
+fn need<'a>(node: &'a Node, name: &str) -> Result<&'a Node, Error> {
+    field(node, name).ok_or_else(|| Error::MissingField {
+        field: format!("{name} of {}", list_name(node).unwrap_or("record")),
+        span: node.span,
+    })
+}
+
+fn word(node: &Node, at: usize) -> &str {
+    items(node).get(at).and_then(Node::text).unwrap_or_default()
+}
+
+/// The words of a field, such as the layers.
+fn words(node: &Node, name: &str) -> String {
+    let own = field(node, name).map(items).unwrap_or_default();
+    let words: Vec<&str> = own.iter().skip(1).filter_map(Node::text).collect();
+    words.join(", ")
+}
+
+/// A length without zeros at its end.
+pub fn millimetres(nm: i64) -> String {
+    let sign = if nm < 0 { "-" } else { "" };
+    let (whole, rest) = (nm.unsigned_abs() / 1_000_000, nm.unsigned_abs() % 1_000_000);
+    let rest = format!("{rest:06}");
+    match rest.trim_end_matches('0') {
+        "" => format!("{sign}{whole}"),
+        rest => format!("{sign}{whole}.{rest}"),
+    }
+}
+
+fn length(node: &Node, at: usize) -> Result<String, Error> {
+    Ok(millimetres(parse_mm_nm(value(node, at)?)?))
+}
+
+fn point(node: &Node, name: &str) -> Result<(i64, i64), Error> {
+    let own = need(node, name)?;
+    Ok((parse_mm_nm(value(own, 1)?)?, parse_mm_nm(value(own, 2)?)?))
+}
+
+fn place((x, y): (i64, i64)) -> String {
+    format!("{}, {}", millimetres(x), millimetres(y))
+}
+
+/// Turns are the same after a whole one, and KiCad writes none as nothing at all.
+fn turn(at: &Node) -> Result<f64, Error> {
+    let own = items(at).get(3).filter(|n| n.as_list().is_none());
+    let own = own.filter(|n| n.text() != Some("unlocked"));
+    let turn = own
+        .map(parse_f64)
+        .transpose()?
+        .unwrap_or(0.0)
+        .rem_euclid(360.0);
+    // As exact as KiCad writes it.
+    Ok((turn * 1e6).round() / 1e6 % 360.0)
+}
+
+fn net(node: &Node, nets: &BTreeMap<i64, String>) -> String {
+    let Some(own) = field(node, "net") else {
+        return String::new();
+    };
+    // Pads have the number and the name, tracks only the number, and KiCad 10 only the name.
+    if let Some(name) = items(own).get(2).and_then(Node::text) {
+        return name.into();
+    }
+    let word = word(own, 1);
+    let known = word.parse().ok().and_then(|n: i64| nets.get(&n));
+    known.cloned().unwrap_or_else(|| word.into())
+}
+
+fn id(node: &Node) -> String {
+    let own = field(node, "uuid").or(field(node, "tstamp"));
+    own.map(|n| word(n, 1).to_owned()).unwrap_or_default()
+}
+
+fn is_locked(node: &Node) -> bool {
+    let is_word = items(node).iter().any(|n| n.as_atom() == Some("locked"));
+    is_word || field(node, "locked").is_some_and(|n| matches!(word(n, 1), "yes" | ""))
+}
+
+fn yes_or_no(is_so: bool) -> String {
+    if is_so { "yes" } else { "no" }.into()
+}
+
+fn footprint(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
+    let at = point(node, "at")?;
+    let own_turn = turn(need(node, "at")?)?;
+    // KiCad 7 has the reference in a text, and later ones in a property.
+    let reference = items(node).iter().find(|n| match list_name(n) {
+        Some("property") => word(n, 1) == "Reference",
+        Some("fp_text") => word(n, 1) == "reference",
+        _ => false,
+    });
+    let name = reference.map(|n| word(n, 2).to_owned()).unwrap_or_default();
+    let mut out = Object {
+        kind: ObjectKind::Footprint,
+        id: id(node),
+        at: Some(at),
+        fields: BTreeMap::from([
+            ("reference", name.clone()),
+            ("footprint", word(node, 1).to_owned()),
+            ("position", place(at)),
+            ("rotation", format!("{own_turn}")),
+            ("side", words(node, "layer")),
+            ("locked", yes_or_no(is_locked(node))),
+            ("attributes", words(node, "attr")),
+        ]),
+        pads: Vec::new(),
+        name,
+    };
+    for own in items(node).iter().filter(|n| list_name(n) == Some("pad")) {
+        out.pads.push(pad(own, &out.name, own_turn, nets)?);
+    }
+    Ok(out)
+}
+
+fn pad(
+    node: &Node,
+    part: &str,
+    part_turn: f64,
+    nets: &BTreeMap<i64, String>,
+) -> Result<Object, Error> {
+    let at = point(node, "at")?;
+    // The file has the turn on the board, and a part that is turned is not a change of its pads.
+    let own_turn = (turn(need(node, "at")?)? - part_turn).rem_euclid(360.0);
+    let own_turn = (own_turn * 1e6).round() / 1e6 % 360.0;
+    let size = need(node, "size")?;
+    let mut fields = BTreeMap::from([
+        ("type", word(node, 2).to_owned()),
+        ("shape", word(node, 3).to_owned()),
+        ("position in the part", place(at)),
+        ("rotation in the part", format!("{own_turn}")),
+        (
+            "size",
+            format!("{} x {}", length(size, 1)?, length(size, 2)?),
+        ),
+        ("layers", words(node, "layers")),
+        ("net", net(node, nets)),
+    ]);
+    // These are compared as they are written, if they are there.
+    for (name, field_name) in [
+        ("drill", "drill"),
+        ("corner radius", "roundrect_rratio"),
+        ("cut corners", "chamfer"),
+        ("size of the cut", "chamfer_ratio"),
+        ("slant", "rect_delta"),
+        ("custom shape", "primitives"),
+        ("anchor", "options"),
+        ("mask margin", "solder_mask_margin"),
+        ("paste margin", "solder_paste_margin"),
+        ("paste ratio", "solder_paste_margin_ratio"),
+        ("clearance", "clearance"),
+        ("zone connection", "zone_connect"),
+        ("unused layers removed", "remove_unused_layers"),
+        ("end layers kept", "keep_end_layers"),
+        ("layers with another shape", "padstack"),
+    ] {
+        if let Some(own) = field(node, field_name) {
+            fields.insert(name, written(own));
+        }
+    }
+    let number = word(node, 1);
+    Ok(Object {
+        kind: ObjectKind::Pad,
+        name: match (part, number) {
+            ("", number) => format!("pad {number}"),
+            (part, "") => format!("{part}, pad without a number"),
+            (part, number) => format!("{part} pad {number}"),
+        },
+        id: id(node),
+        at: None,
+        fields,
+        pads: Vec::new(),
+    })
+}
+
+/// What a field has, as text. A long one is only told by its length and a sum over it.
+fn written(node: &Node) -> String {
+    fn add(node: &Node, out: &mut String) {
+        match (node.text(), node.as_list()) {
+            // A number is the same however many zeros it ends with.
+            (Some(text), _) => match parse_f64(node) {
+                Ok(number) => *out += &format!("{number}"),
+                Err(_) => out.push_str(text),
+            },
+            (None, Some(list)) => {
+                out.push('(');
+                for (n, own) in list.iter().enumerate() {
+                    if n > 0 {
+                        out.push(' ');
+                    }
+                    add(own, out);
+                }
+                out.push(')');
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    for (n, own) in items(node).iter().skip(1).enumerate() {
+        if n > 0 {
+            out.push(' ');
+        }
+        add(own, &mut out);
+    }
+    if out.len() <= 80 {
+        return out;
+    }
+    format!("{} characters, {:016x}", out.len(), sum(out.bytes()))
+}
+
+/// A sum that is the same on every machine (FNV-1a).
+fn sum(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf2_9ce4_8422_2325, |sum, b| {
+        (sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn line(node: &Node, kind: ObjectKind, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
+    let (from, to) = (point(node, "start")?, point(node, "end")?);
+    // Which end KiCad calls the start does not matter.
+    let (from, to) = (from.min(to), from.max(to));
+    let layer = field(node, "layer").map(|_| "layer").unwrap_or("layers");
+    let mut fields = BTreeMap::from([
+        ("start", place(from)),
+        ("end", place(to)),
+        ("width", length(need(node, "width")?, 1)?),
+        ("layer", words(node, layer)),
+        ("net", net(node, nets)),
+        ("locked", yes_or_no(is_locked(node))),
+    ]);
+    if kind == ObjectKind::Arc {
+        fields.insert("middle", place(point(node, "mid")?));
+    }
+    Ok(Object {
+        kind,
+        name: String::new(),
+        id: id(node),
+        at: Some(from),
+        fields,
+        pads: Vec::new(),
+    })
+}
+
+fn via(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
+    let at = point(node, "at")?;
+    let sort = items(node).iter().skip(1).filter_map(Node::as_atom);
+    let sort: Vec<&str> = sort.filter(|w| *w != "locked").collect();
+    let mut fields = BTreeMap::from([
+        ("position", place(at)),
+        ("size", length(need(node, "size")?, 1)?),
+        ("drill", length(need(node, "drill")?, 1)?),
+        ("layers", words(node, "layers")),
+        ("net", net(node, nets)),
+        (
+            "type",
+            if sort.is_empty() {
+                "through".into()
+            } else {
+                sort.join(" ")
+            },
+        ),
+        ("locked", yes_or_no(is_locked(node))),
+    ]);
+    for (name, field_name) in [
+        ("tenting", "tenting"),
+        ("unused layers removed", "remove_unused_layers"),
+        ("end layers kept", "keep_end_layers"),
+        ("layers with another shape", "padstack"),
+    ] {
+        if let Some(own) = field(node, field_name) {
+            fields.insert(name, written(own));
+        }
+    }
+    Ok(Object {
+        kind: ObjectKind::Via,
+        name: String::new(),
+        id: id(node),
+        at: Some(at),
+        fields,
+        pads: Vec::new(),
+    })
+}
+
+fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
+    let is_free = field(node, "keepout").is_some();
+    let layer = field(node, "layer").map(|_| "layer").unwrap_or("layers");
+    let name = |name: &str| field(node, name).map(written).unwrap_or_default();
+    let mut corner = None;
+    let mut border = String::new();
+    // The border and the fill are long, so they are told by a sum over them.
+    let mut fill = String::new();
+    for own in items(node) {
+        match list_name(own) {
+            Some("polygon") => {
+                let points = field(own, "pts").map(items).unwrap_or_default();
+                let first = points.iter().find(|n| list_name(n) == Some("xy"));
+                if corner.is_none() {
+                    corner = first
+                        .map(|n| Ok((parse_mm_nm(value(n, 1)?)?, parse_mm_nm(value(n, 2)?)?)))
+                        .transpose()?;
+                }
+                border += &written(own);
+            }
+            Some("filled_polygon") => fill += &written(own),
+            _ => {}
+        }
+    }
+    let shape = |text: &str| match text {
+        "" => "none".to_string(),
+        text => format!("{:016x}", sum(text.bytes())),
+    };
+    let mut fields = BTreeMap::from([
+        ("name", name("name")),
+        ("layers", words(node, layer)),
+        (
+            "net",
+            match field(node, "net_name") {
+                Some(own) => word(own, 1).to_owned(),
+                None => net(node, nets),
+            },
+        ),
+        ("priority", name("priority")),
+        ("border", shape(&border)),
+        ("locked", yes_or_no(is_locked(node))),
+    ]);
+    if is_free {
+        fields.insert("kept free of", name("keepout"));
+    } else {
+        fields.insert("clearance to pads", name("connect_pads"));
+        fields.insert("least width", name("min_thickness"));
+        fields.insert("fill settings", name("fill"));
+        fields.insert("saved fill", shape(&fill));
+    }
+    if fields["layers"].is_empty() {
+        return Err(invalid("layers of a zone", node.span));
+    }
+    Ok(Object {
+        kind: if is_free {
+            ObjectKind::Keepout
+        } else {
+            ObjectKind::Zone
+        },
+        name: String::new(),
+        id: id(node),
+        at: corner,
+        fields,
+        pads: Vec::new(),
+    })
+}
+
+/// Pairs the objects of two boards and lists those that are not the same.
+pub fn compare_objects(old: &[Object], new: &[Object]) -> ObjectChanges {
+    let mut out = ObjectChanges::default();
+    let of = |all: &'_ [Object], kind| -> Vec<usize> {
+        (0..all.len()).filter(|n| all[*n].kind == kind).collect()
+    };
+    for kind in ObjectKind::ALL {
+        let (a, b) = (of(old, kind), of(new, kind));
+        let a: Vec<&Object> = a.into_iter().map(|n| &old[n]).collect();
+        let b: Vec<&Object> = b.into_iter().map(|n| &new[n]).collect();
+        pair_up(&a, &b, &mut out);
+    }
+    out.changes.sort_by(|a, b| {
+        let key = |c: &Change| {
+            (
+                c.kind,
+                natural(&c.name),
+                c.layers.clone(),
+                c.at,
+                c.status,
+                c.old_id.clone(),
+                c.new_id.clone(),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
+    out
+}
+
+/// `C2` before `C10`.
+fn natural(name: &str) -> Vec<(String, u64)> {
+    let mut out = vec![(String::new(), 0_u64)];
+    let mut is_number = false;
+    for c in name.chars() {
+        let last = out.len() - 1;
+        match c.to_digit(10) {
+            Some(digit) => {
+                out[last].1 = out[last]
+                    .1
+                    .saturating_mul(10)
+                    .saturating_add(u64::from(digit));
+                is_number = true;
+            }
+            None => {
+                if is_number {
+                    out.push((String::new(), 0));
+                    is_number = false;
+                }
+                let last = out.len() - 1;
+                out[last].0.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Pairs objects of one kind, by the surest way first.
+fn pair_up(old: &[&Object], new: &[&Object], out: &mut ObjectChanges) {
+    let shape = |o: &Object| -> String {
+        let fields = o.fields.iter().filter(|(name, _)| **name != "net");
+        fields.map(|(name, own)| format!("{name}={own};")).collect()
+    };
+    let known = |text: String| Some(text).filter(|t| !t.is_empty());
+    let same_name = |o: &Object| known(o.name.clone());
+    let same_id = |o: &Object| known(o.id.clone());
+    type Key<'a> = &'a dyn Fn(&Object) -> Option<String>;
+    let ways: [Key; 5] = [
+        &|o| Some(format!("{}\n{}", same_name(o)?, same_id(o)?)),
+        &same_name,
+        &same_id,
+        &|o| {
+            Some(format!(
+                "{}{}",
+                shape(o),
+                o.fields.get("net").map_or("", |n| n)
+            ))
+        },
+        &|o| Some(shape(o)),
+    ];
+    let mut left: Vec<Option<&Object>> = old.iter().copied().map(Some).collect();
+    let mut right: Vec<Option<&Object>> = new.iter().copied().map(Some).collect();
+    for way in ways {
+        let index = |all: &[Option<&Object>]| {
+            let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+            for (n, object) in all.iter().enumerate() {
+                if let Some(key) = object.and_then(way) {
+                    index.entry(key).or_default().push(n);
+                }
+            }
+            index
+        };
+        let (a, b) = (index(&left), index(&right));
+        for (key, own) in &a {
+            // Two of the same are no proof, unless they are the same in everything.
+            let Some(others) = b.get(key) else { continue };
+            let is_sure = own.len() == 1 && others.len() == 1;
+            let is_all_the_same = || {
+                let all = own.iter().filter_map(|n| left[*n]);
+                let all = all.chain(others.iter().filter_map(|n| right[*n]));
+                all.map(|o| &o.fields).collect::<HashSet<_>>().len() == 1
+            };
+            if !is_sure && !is_all_the_same() {
+                continue;
+            }
+            for (n, m) in own.iter().zip(others) {
+                if let (Some(a), Some(b)) = (left[*n].take(), right[*m].take()) {
+                    differ(a, b, out);
+                }
+            }
+        }
+    }
+    let one = |o: &Object, status| Change {
+        kind: o.kind,
+        status,
+        name: o.name.clone(),
+        layers: layers_of(o),
+        net: o.fields.get("net").cloned().unwrap_or_default(),
+        at: o.at,
+        old_id: known(o.id.clone()).filter(|_| status == Status::Removed),
+        new_id: known(o.id.clone()).filter(|_| status == Status::Added),
+        fields: Vec::new(),
+    };
+    // The pads of a part that is new or gone are not worth a row each.
+    let gone = left.into_iter().flatten().map(|o| one(o, Status::Removed));
+    let come = right.into_iter().flatten().map(|o| one(o, Status::Added));
+    out.changes.extend(gone.chain(come));
+}
+
+fn layers_of(o: &Object) -> String {
+    let names = ["layer", "layers", "side"];
+    let own = names.iter().find_map(|name| o.fields.get(name));
+    own.cloned().unwrap_or_default()
+}
+
+fn differ(old: &Object, new: &Object, out: &mut ObjectChanges) {
+    let names: std::collections::BTreeSet<_> = old.fields.keys().chain(new.fields.keys()).collect();
+    let none = String::new();
+    let fields = names.into_iter().filter_map(|name| {
+        let of = |o: &Object| o.fields.get(name).unwrap_or(&none).clone();
+        let (a, b) = (of(old), of(new));
+        // Nobody can read these, so only that they changed is said.
+        let is_long = matches!(*name, "border" | "saved fill" | "custom shape");
+        let said = |own: String| {
+            if is_long && own != "none" {
+                String::new()
+            } else {
+                own
+            }
+        };
+        (a != b).then(|| FieldChange {
+            field: name,
+            old: said(a),
+            new: said(b),
+        })
+    });
+    let fields: Vec<FieldChange> = fields.collect();
+    if fields.is_empty() {
+        out.unchanged += 1;
+    } else {
+        let id = |o: &Object| Some(o.id.clone()).filter(|id| !id.is_empty());
+        out.changes.push(Change {
+            kind: new.kind,
+            status: Status::Modified,
+            name: new.name.clone(),
+            layers: layers_of(new),
+            net: new.fields.get("net").cloned().unwrap_or_default(),
+            at: new.at,
+            old_id: id(old),
+            new_id: id(new),
+            fields,
+        });
+    }
+    // Pads are paired inside their part. With another reference their names are different.
+    if new.kind == ObjectKind::Footprint {
+        let renamed = |o: &Object, part: &Object| Object {
+            name: o.name.strip_prefix(&part.name).unwrap_or(&o.name).into(),
+            ..o.clone()
+        };
+        let a: Vec<Object> = old.pads.iter().map(|p| renamed(p, old)).collect();
+        let b: Vec<Object> = new.pads.iter().map(|p| renamed(p, new)).collect();
+        let mut own = ObjectChanges::default();
+        pair_up(
+            &a.iter().collect::<Vec<_>>(),
+            &b.iter().collect::<Vec<_>>(),
+            &mut own,
+        );
+        for change in &mut own.changes {
+            change.name = format!("{}{}", new.name, change.name);
+            change.at = new.at;
+        }
+        out.unchanged += own.unchanged;
+        out.changes.append(&mut own.changes);
+    }
+}
