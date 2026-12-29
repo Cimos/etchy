@@ -1,6 +1,6 @@
 //! Reading two KiCad boards for the comparison that folders of Gerbers go through.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use etchy_convert::{
@@ -195,15 +195,94 @@ impl Native {
     }
 }
 
+/// Where one of the boards is.
+enum Source {
+    File(PathBuf),
+    /// A ref, and the file from the current folder.
+    Git(String, PathBuf),
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Git(gitref, path) => write!(f, "{gitref}:{}", path.display()),
+        }
+    }
+}
+
+/// How the file starts that git has instead of one in Git LFS.
+const LFS: &[u8] = b"version https://git-lfs.github.com/spec/";
+
+impl Source {
+    fn board(&self) -> Result<Vec<u8>> {
+        match self {
+            Self::File(path) => Ok(std::fs::read(path)?),
+            Self::Git(gitref, path) => {
+                let spec = git_spec(gitref, path)?;
+                let bytes = super::git_bytes(&["show", "--end-of-options", &spec])?;
+                if !bytes.starts_with(LFS) {
+                    return Ok(bytes);
+                }
+                // Git LFS has the board, and gives it out as for a checkout.
+                let bytes = super::git_bytes(&["cat-file", "--filters", &spec])?;
+                if bytes.starts_with(LFS) {
+                    anyhow::bail!(
+                        "the board is in Git LFS, which is not set up here; run `git lfs install` \
+                         and `git lfs fetch --all`"
+                    );
+                }
+                Ok(bytes)
+            }
+        }
+    }
+
+    /// The design rules beside the board, if there are any.
+    fn rules(&self) -> Option<String> {
+        let bytes = match self {
+            Self::File(path) => std::fs::read(path.with_extension("kicad_dru")).ok()?,
+            Self::Git(gitref, path) => {
+                let spec = git_spec(gitref, &path.with_extension("kicad_dru")).ok()?;
+                super::git_bytes(&["show", "--end-of-options", &spec]).ok()?
+            }
+        };
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// A file at a ref, from the current folder.
+fn git_spec(gitref: &str, path: &Path) -> Result<String> {
+    let name = path
+        .to_str()
+        .context("the path of the board is not valid UTF-8")?;
+    if path.is_absolute() {
+        anyhow::bail!("give the board by its path from the current folder, not {name}");
+    }
+    Ok(format!("{gitref}:./{}", name.replace('\\', "/")))
+}
+
 /// One side as the Gerber loader returns it.
 pub(crate) type Loaded = (Board, Option<GerberFormat>, Vec<String>);
 
 pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     if cli.git || cli.subdir.is_some() {
-        anyhow::bail!(
-            "KiCad boards can't be compared between git refs yet; check out both revisions"
-        );
+        let file = cli.subdir.as_deref().filter(|p| is_board(p));
+        let file = file.context(
+            "with git refs, give the KiCad board after them: etchy <OLD_REF> <NEW_REF> \
+             path/to/board.kicad_pcb",
+        )?;
+        if cli.board_reader == Reader::Kicad {
+            anyhow::bail!(
+                "KiCad can't read a board from a git ref; check out both revisions, or leave out \
+                 --board-reader to use etchy's own reader"
+            );
+        }
+        let side = |gitref: &Path| -> Result<Source> {
+            Ok(Source::Git(super::git_ref(gitref)?.into(), file.into()))
+        };
+        return load_built_in(cli, [side(&cli.old)?, side(&cli.new)?], None);
     }
+    let files = || [Source::File(cli.old.clone()), Source::File(cli.new.clone())];
     // Both designs are read before any program is run, even to ask its version: it
     // could have come with either of them.
     let in_old = || format!("loading old revision {}", cli.old.display());
@@ -211,7 +290,7 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
     let mut forbidden = board_folders(&cli.old).with_context(in_old)?;
     forbidden.extend(board_folders(&cli.new).with_context(in_new)?);
     let started = match cli.board_reader {
-        Reader::BuiltIn => return load_built_in(cli, None),
+        Reader::BuiltIn => return load_built_in(cli, files(), None),
         Reader::Kicad | Reader::Auto => start_kicad(forbidden),
     };
     let (kicad, found) = match started {
@@ -222,7 +301,7 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
                 && std::env::var_os("ETCHY_KICAD_CLI").is_none()
                 && !matches!(why.downcast_ref(), Some(ConvertError::Cancelled)) =>
         {
-            return load_built_in(cli, Some(why));
+            return load_built_in(cli, files(), Some(why));
         }
         Err(why) => return Err(why),
     };
@@ -237,7 +316,7 @@ pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
                     "KiCad {} is too old, KiCad {needed} is needed",
                     kicad.version
                 );
-                return load_built_in(cli, Some(why));
+                return load_built_in(cli, files(), Some(why));
             }
         }
     }
@@ -329,9 +408,13 @@ fn compare_lists<E: std::fmt::Display>(
 
 /// Reads both boards with etchy's own reader. `why` is what is wrong with the KiCad that was looked
 /// for.
-fn load_built_in(cli: &Cli, why: Option<anyhow::Error>) -> Result<(Loaded, Loaded, Native)> {
-    let read = |path: &Path| -> Result<etchy_kicad::LoadedBoard> {
-        let bytes = std::fs::read(path)?;
+fn load_built_in(
+    cli: &Cli,
+    sources: [Source; 2],
+    why: Option<anyhow::Error>,
+) -> Result<(Loaded, Loaded, Native)> {
+    let read = |source: &Source| -> Result<etchy_kicad::LoadedBoard> {
+        let bytes = source.board()?;
         etchy_kicad::load(&bytes, cli.allow_unfilled_zones).map_err(|e| {
             if let etchy_kicad::LoadError::Unfilled(_) = e {
                 return anyhow::anyhow!(
@@ -343,20 +426,18 @@ fn load_built_in(cli: &Cli, why: Option<anyhow::Error>) -> Result<(Loaded, Loade
             anyhow::anyhow!("{e}{}", but.unwrap_or_default())
         })
     };
-    let in_old = || format!("loading old revision {}", cli.old.display());
-    let in_new = || format!("loading new revision {}", cli.new.display());
     // One after the other: each is drawn on all cores already.
-    let mut old = read(&cli.old).with_context(in_old)?;
-    let mut new = read(&cli.new).with_context(in_new)?;
+    let [old, new] = &sources;
+    let in_old = || format!("loading old revision {old}");
+    let in_new = || format!("loading new revision {new}");
+    let mut old = read(old).with_context(in_old)?;
+    let mut new = read(new).with_context(in_new)?;
     etchy_kicad::match_layers(&mut old.board, &mut new.board);
     let (objects, no_list) = match cli.no_objects {
         true => (None, None),
         false => compare_lists(old.objects, new.objects),
     };
-    let [old_rules, new_rules] = [&cli.old, &cli.new].map(|p| {
-        let rules = std::fs::read(p.with_extension("kicad_dru")).ok()?;
-        Some(String::from_utf8_lossy(&rules).into_owned())
-    });
+    let [old_rules, new_rules] = sources.each_ref().map(Source::rules);
     let rules = etchy_kicad::rules_warning(old_rules.as_deref(), new_rules.as_deref());
     let versions = match old.saved_by == new.saved_by {
         true => format!("KiCad {}", old.saved_by),

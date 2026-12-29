@@ -25,7 +25,7 @@ Linux packages, command-line archives and a container are on the
 [compare Altium releases](https://cimos.github.io/etchy/altium-compare.html) ·
 [docs](https://cimos.github.io/etchy/docs.html)
 
-> **Status: v0.9.1.** etchy would rather stop with an error than miss a change. What it can't do is
+> **Status: v0.9.2.** etchy would rather stop with an error than miss a change. What it can't do is
 > written down in [`docs/TRUST.md`](docs/TRUST.md). It is the successor of
 > [gerber-diff](https://github.com/Cimos/Gerber-Diff-Tool), which is frozen at v0.11.
 
@@ -51,6 +51,7 @@ Diff two committed revisions straight from git, no checkout:
 
 ```sh
 etchy v0.11 HEAD fab/                 # <refA> <refB> [subdir]
+etchy main HEAD hw/board.kicad_pcb    # a KiCad board, without KiCad
 ```
 
 Gate CI on the **magnitude** and **location** of change:
@@ -83,21 +84,21 @@ count, area and reason. A waiver that matches nothing is reported as stale;
 `--fail-on-stale-waivers` makes that exit 1. Waivers cover changed geometry
 only; a drill hole-count change still fails the gate.
 
-**Every PR that touches Gerbers gets a layer-by-layer diff comment** — five lines
-add the Action to a repo (full recipe in
-[`docs/ci-recipes/etchy-pr-diff.yml`](docs/ci-recipes/etchy-pr-diff.yml)):
+**Every pull request gets a comment with what changed on the board.** The runner needs no KiCad. Recipe:
+[`docs/ci-recipes/etchy-pr-diff.yml`](docs/ci-recipes/etchy-pr-diff.yml).
 
 ```yaml
-      - uses: Cimos/etchy@v0.9.1
+      - uses: actions/checkout@v4
+      - uses: Cimos/etchy@v0.9.2
         with:
-          old: fab/rev-a
-          new: fab/rev-b
+          path: hardware/board.kicad_pcb   # or a folder with Gerbers
           comment: true
+          fail-on-diff: "false"
 ```
 
 The job grants `pull-requests: write`; etchy supplies its own token and posts a
-sticky per-layer table (added / removed mm² and region counts). `old` and `new` can also be two
-`.kicad_pcb` files: the runner needs no KiCad.
+sticky per-layer table (added / removed mm² and region counts). Two folders or files are compared with
+`old` and `new` instead of `path`.
 
 **History over a git range** — `etchy log` walks the commits that touch the fab
 pack and prints, per commit, which layers changed and by how much (no checkout;
@@ -191,8 +192,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.9.1
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.1 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.9.2
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.2 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.

@@ -1,6 +1,7 @@
 name: etchy PCB diff
 description: >-
-  Diff two revisions of a board's fab output and gate the pipeline on the result.
+  Diff two revisions of a KiCad board or of a board's fab output, and gate the
+  pipeline on the result.
   Writes a Markdown summary to the job step-summary, uploads the per-layer
   overlay images and HTML report as a workflow artifact, and (optionally) posts
   a sticky PR comment. Exit-code contract: 0 = no diff, 1 = diff, 2 = error.
@@ -12,12 +13,24 @@ branding:
   color: orange
 
 inputs:
+  path:
+    description: >-
+      A KiCad board (.kicad_pcb) or a folder of Gerber/Excellon files in your
+      repository. etchy compares the pull request with the branch it goes into,
+      or a push with what was there before. No KiCad is needed.
+    required: false
+    default: ""
   old:
-    description: Folder of the OLD revision's Gerber/Excellon files, or a .kicad_pcb file. No KiCad is needed.
-    required: true
+    description: >-
+      Without `path`, the folder of the OLD revision's Gerber/Excellon files, or
+      a .kicad_pcb file. With `path`, the git ref to compare with, if it is not
+      the usual one.
+    required: false
+    default: ""
   new:
-    description: Folder of the NEW revision's Gerber/Excellon files, or a .kicad_pcb file.
-    required: true
+    description: The same for the NEW revision. With `path` it is the commit that is checked out.
+    required: false
+    default: ""
   fail-on-diff:
     description: Fail the step when differences are found (exit 1). Set false to report only.
     required: false
@@ -28,9 +41,9 @@ inputs:
     default: "false"
   version:
     description: >-
-      etchy release to run, as a tag like v0.9.1, or "latest". Empty (the
+      etchy release to run, as a tag like v0.9.2, or "latest". Empty (the
       default) uses the tag the Action itself is pinned to (`uses:
-      Cimos/etchy@v0.9.1` runs v0.9.1), or the latest release when the Action
+      Cimos/etchy@v0.9.2` runs v0.9.2), or the latest release when the Action
       is used at a branch or SHA.
     required: false
     default: ""
@@ -92,20 +105,42 @@ runs:
         ETCHY: ${{ steps.install.outputs.etchy }}
         OLD_DIR: ${{ inputs.old }}
         NEW_DIR: ${{ inputs.new }}
+        IN_REPO: ${{ inputs.path }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        BEFORE: ${{ github.event.before }}
       run: |
         set -euo pipefail
+        name="$OLD_DIR|$NEW_DIR"
+        if [ -n "$IN_REPO" ]; then
+          # The comment stays the same one when the commits change.
+          name="path|$IN_REPO|$name"
+          NEW_DIR="${NEW_DIR:-HEAD}"
+          # A new branch has no commit before it, which GitHub writes as zeros.
+          if [ -z "${BEFORE//0/}" ]; then BEFORE=""; fi
+          OLD_DIR="${OLD_DIR:-${PR_BASE:-${BEFORE:-HEAD^}}}"
+        elif [ -z "$OLD_DIR" ] || [ -z "$NEW_DIR" ]; then
+          echo "::error::give either path, or old and new" >&2; exit 2
+        fi
         # Reject dash-leading paths so a value can't be smuggled in as an etchy flag.
         case "$OLD_DIR" in -*) echo "invalid old dir: $OLD_DIR" >&2; exit 2;; esac
         case "$NEW_DIR" in -*) echo "invalid new dir: $NEW_DIR" >&2; exit 2;; esac
+        if [ -n "$IN_REPO" ]; then
+          # The usual checkout has one commit only, so get the other one.
+          for ref in "$OLD_DIR" "$NEW_DIR"; do
+            git cat-file -e "$ref^{commit}" 2>/dev/null \
+              || git fetch --quiet --no-tags --depth=1 origin "$ref" \
+              || { echo "::error::commit $ref is not here; use fetch-depth: 0 for actions/checkout" >&2; exit 2; }
+          done
+        fi
         # One key per input pair: it names the report folder, the artifact and
         # the sticky comment marker, so two etchy steps in one job don't collide.
         if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash="shasum -a 256"; fi
-        key="$(printf '%s' "$OLD_DIR|$NEW_DIR" | $hash | cut -c1-16)"
+        key="$(printf '%s' "$name" | $hash | cut -c1-16)"
         out="$RUNNER_TEMP/etchy-report-$key"
         rm -rf "$out"
         mkdir -p "$out"
         set +e
-        "$ETCHY" --format md --svg "$out/svg" --html "$out/report.html" -- "$OLD_DIR" "$NEW_DIR" > "$out/summary.md"
+        "$ETCHY" --format md --svg "$out/svg" --html "$out/report.html" -- "$OLD_DIR" "$NEW_DIR" ${IN_REPO:+"$IN_REPO"} > "$out/summary.md"
         code=$?
         set -e
         case "$code" in 0|1) ;; *) echo "etchy exited $code" >&2; exit 2;; esac
