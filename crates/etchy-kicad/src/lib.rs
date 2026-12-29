@@ -132,6 +132,8 @@ pub enum LimitKind {
     NodeCount,
     AtomLength,
     StringLength,
+    /// Points that the shapes of a board turn into.
+    DrawnPoints,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1514,6 +1516,9 @@ fn mark_tree(consumption: &mut Consumption, node: &Node) {
         }
     }
 }
+
+mod draw;
+pub use draw::{draw, Drawn, DrawnLayer, NotDrawn};
 
 #[cfg(test)]
 mod tests;

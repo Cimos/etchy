@@ -1001,6 +1001,9 @@ dependencies = [
 [[package]]
 name = "etchy-kicad"
 version = "0.8.0"
+dependencies = [
+ "etchy-core",
+]
 
 [[package]]
 name = "etchy-pdf"

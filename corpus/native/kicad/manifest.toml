@@ -171,6 +171,54 @@ oracle_commands = ["existing: crates/etchy-gui/assets/demo/new (PCBWay profile e
 expected_inventory = { segments = 1007, arcs = 34, footprints = 117, pads = 470, vias = 232, zones = 486, texts = 3 }
 differences = []
 
+[[fixtures]]
+id = "kicad7-shapes"
+status = "present"
+path = "fixtures/kicad7/shapes.kicad_pcb"
+sha256 = "6da1656c1b83881b3a1822d01fc4c6f39002992356f6709823325b373863b91a"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Lines, arcs, circles, rectangles and polygons, filled and not, on the board and in turned footprints on both sides."
+oracle_commands = ["tools/export_oracle.sh fixtures/kicad7/shapes.kicad_pcb oracles/shapes"]
+expected_inventory = { segments = 1, arcs = 1, footprints = 3, pads = 0, vias = 0, zones = 0, texts = 0 }
+differences = []
+
+[[fixtures]]
+id = "kicad7-curves"
+status = "present"
+path = "fixtures/kicad7/curves.kicad_pcb"
+sha256 = "e88690d7092357d6de3a3b4e103353b28cbb7b24066b4420b62d45f62de1b503"
+source_url = "https://github.com/Cimos/etchy/blob/main/corpus/native/kicad/tools/make_shapes.py"
+source_commit = "not-applicable: made up for etchy"
+licence = "MIT"
+produced = "Written by tools/make_shapes.py; loaded and exported by KiCad 7.0.11."
+header_version = "20221018"
+generator = "pcbnew"
+purpose = "Two Bezier curves."
+oracle_commands = ["tools/export_oracle.sh fixtures/kicad7/curves.kicad_pcb oracles/curves"]
+expected_inventory = { segments = 0, arcs = 0, footprints = 0, pads = 0, vias = 0, zones = 0, texts = 0 }
+differences = ["KiCad plots a curve as a few straight lines, up to 0.03 mm away from it. etchy stays within 1 um. The ends of those lines are on the curve, which is tested."]
+
+[[fixtures]]
+id = "mad-rp2040-shapes"
+status = "present"
+path = "fixtures/kicad9/mad_rp2040_shapes.kicad_pcb"
+sha256 = "99c40b8dbc94fc00716da698ee958f76310f7c237c27edb603a3fcd6cab0d65a"
+source_url = "https://github.com/Cimos/Mad_RP2040/blob/v0.0.1/Mad_RP2040.kicad_pcb"
+source_commit = "e2c21c68a6bec878b70fa6fbbd1b0374dee4804a"
+licence = "MIT"
+produced = "The mad-rp2040-new board without its pads, vias, zones and texts, by tools/make_shapes.py; loaded and exported by KiCad 9.0.7."
+header_version = "20241229"
+generator = "pcbnew"
+purpose = "The shapes and tracks of a real board, on 17 layers."
+oracle_commands = ["kicad-cli pcb export gerbers --layers F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.Mask,B.Mask,F.SilkS,B.SilkS,Edge.Cuts,F.Fab,B.Fab,F.CrtYd,B.CrtYd,User.1,Dwgs.User --precision 6 --output oracles/mad_rp2040_shapes/gerbers/ fixtures/kicad9/mad_rp2040_shapes.kicad_pcb"]
+expected_inventory = { segments = 1007, arcs = 34, footprints = 117, pads = 0, vias = 0, zones = 0, texts = 0 }
+differences = []
+
 [[slots]]
 id = "kicad6"
 status = "pending"
