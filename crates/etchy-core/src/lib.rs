@@ -119,12 +119,28 @@ pub fn fill(lines: &[Contour]) -> Vec<Contour> {
     boolean::fill_even_odd(lines)
 }
 
+/// Openings for 10,000 pads have less than a million.
+const MOST_CORNERS_TO_MOVE: usize = 2_000_000;
+
 /// These areas with their edge moved out by `by` nm, or in if it is negative. Corners that stick
 /// out get round when they move out and stay sharp when they move in.
-pub fn grow(contours: &[Contour], by: i64) -> Vec<Contour> {
+///
+/// # Errors
+/// If they have so many corners that this would take minutes and all the memory.
+pub fn grow(contours: &[Contour], by: i64) -> Result<Vec<Contour>> {
     let area = boolean::flatten(&merge(contours));
+    // Each corner turns into a strip and a piece of a circle. The strips overlap a lot, which is
+    // quick to merge, so it is the number of corners that counts.
+    let corners: usize = area.iter().map(Vec::len).sum();
+    if corners > MOST_CORNERS_TO_MOVE {
+        return Err(EngineError::ObjectLimit {
+            what: "corners to move",
+            count: corners,
+            limit: MOST_CORNERS_TO_MOVE,
+        });
+    }
     if by == 0 {
-        return area;
+        return Ok(area);
     }
     // A strip along each side, and a piece of a circle where the strips of two sides part.
     let far = by.abs() as f64;
@@ -168,10 +184,10 @@ pub fn grow(contours: &[Contour], by: i64) -> Vec<Contour> {
             border.push(wedge);
         }
     }
-    boolean::flatten(&match by > 0 {
+    Ok(boolean::flatten(&match by > 0 {
         true => boolean::union_grouped(&area, &border),
         false => boolean::difference_grouped(&area, &border),
-    })
+    }))
 }
 
 /// Whether a shape is nowhere wider than `width` nm, as is a difference that comes from rounding.

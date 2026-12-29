@@ -158,7 +158,10 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
             let points: usize = own.iter().map(Vec::len).sum();
             // Each side turns into a strip and a piece of a circle, twice.
             sheet.spend(points.saturating_mul(16), tables.setup.raw.span)?;
-            let closed = etchy_core::grow(&etchy_core::grow(&sheet.on[name], half), -half);
+            let grow = |own: &[Contour], by| {
+                etchy_core::grow(own, by).map_err(|_| too_much(tables.setup.raw.span))
+            };
+            let closed = grow(&grow(&sheet.on[name], half)?, -half)?;
             if let Some(own) = sheet.on.get_mut(name) {
                 own.extend(closed);
             }
@@ -1380,7 +1383,8 @@ impl Sheet<'_> {
                         return Err(invalid("margin of a pad", span));
                     }
                     self.spend(points.saturating_mul(8), span)?;
-                    let mut out = etchy_core::grow(&own, by.0 as i64);
+                    let out = etchy_core::grow(&own, by.0 as i64);
+                    let mut out = out.map_err(|_| too_much(span))?;
                     if shape == "custom" {
                         // The anchor gets another size as well, which is not the same if the
                         // paste goes by the width and the height.

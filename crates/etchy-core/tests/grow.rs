@@ -2,13 +2,17 @@
 
 use std::f64::consts::PI;
 
-use etchy_core::{fill, grow, merge, Contour, Pt};
+use etchy_core::{fill, merge, Contour, Pt};
 
 const MM: i64 = 1_000_000;
 
 fn rect(x: i64, y: i64, w: i64, h: i64) -> Contour {
     let at = |x: i64, y: i64| Pt::new(x, y);
     vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)]
+}
+
+fn grow(contours: &[Contour], by: i64) -> Vec<Contour> {
+    etchy_core::grow(contours, by).unwrap()
 }
 
 fn area(contours: &[Contour]) -> f64 {

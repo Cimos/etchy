@@ -106,22 +106,30 @@ impl Grid {
     }
 }
 
-/// Whether a contour only turns to one side, as a round pad or a track does. A line crosses such a
-/// one at most twice.
+/// Whether a contour only turns to one side and goes round once, as a round pad or a track does. A
+/// line crosses such a one at most twice.
 fn is_convex(c: &[Pt]) -> bool {
-    let (mut left, mut right) = (false, false);
-    let mut turns = 0.0;
-    for n in 0..c.len() {
-        let [a, b, next] = [0, 1, 2].map(|k| c[(n + k) % c.len()]);
-        let (ux, uy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-        let (vx, vy) = ((next.x - b.x) as f64, (next.y - b.y) as f64);
-        let turn = ux * vy - uy * vx;
+    // Points that are there twice say nothing about where it turns.
+    let steps = c.iter().zip(c.iter().cycle().skip(1));
+    let steps = steps.map(|(a, b)| ((b.x - a.x) as f64, (b.y - a.y) as f64));
+    let steps = steps.filter(|s| *s != (0.0, 0.0));
+    let Some(last) = steps.clone().last() else {
+        return true;
+    };
+    let (mut left, mut right, mut rounds) = (false, false, 0);
+    let mut before = last;
+    for own in steps {
+        let turn = before.0 * own.1 - before.1 * own.0;
+        // Straight back is a turn to neither side.
+        if turn == 0.0 && before.0 * own.0 + before.1 * own.1 < 0.0 {
+            return false;
+        }
         left |= turn > 0.0;
         right |= turn < 0.0;
-        // One that goes round twice also turns to one side only.
-        turns += f64::from(uy < 0.0) * f64::from(vy >= 0.0);
+        rounds += u32::from(before.1 < 0.0 && own.1 >= 0.0);
+        before = own;
     }
-    !(left && right) && turns <= 1.0
+    !(left && right) && rounds <= 1
 }
 
 /// Whether there are so few shapes near each other that they can't cross more than `most` times.
@@ -210,7 +218,30 @@ pub(crate) fn crossings(all: &[&[Contour]], most: usize, looks: &mut u64) -> Opt
         let (vx, vy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
         ux * vy - uy * vx
     };
-    let is_apart = |p, q, r, s| turn(p, q, r) * turn(p, q, s) >= 0.0;
+    // Sides that lie on each other or end on each other are cut there too.
+    let is_in = |p: Pt, (a, b): (Pt, Pt)| {
+        let along =
+            (p.x - a.x) as f64 * (p.x - b.x) as f64 + (p.y - a.y) as f64 * (p.y - b.y) as f64;
+        turn(a, b, p) == 0.0 && along < 0.0
+    };
+    let meet = |a: Pt, b: Pt, c: Pt, d: Pt| {
+        let (one, two) = (turn(a, b, c) * turn(a, b, d), turn(c, d, a) * turn(c, d, b));
+        if one > 0.0 || two > 0.0 {
+            return 0;
+        }
+        if one < 0.0 && two < 0.0 {
+            return 1;
+        }
+        [
+            is_in(a, (c, d)),
+            is_in(b, (c, d)),
+            is_in(c, (a, b)),
+            is_in(d, (a, b)),
+        ]
+        .into_iter()
+        .map(usize::from)
+        .sum()
+    };
     let mut found = 0;
     for own in on.chunk_by(|a, b| a.0 == b.0) {
         // In 64 bits, as 65,537 sides have more pairs than fit in 32, which is a usize on the web.
@@ -220,7 +251,7 @@ pub(crate) fn crossings(all: &[&[Contour]], most: usize, looks: &mut u64) -> Opt
             let (a, b) = sides[*one as usize];
             for (_, other) in &own[n + 1..] {
                 let (c, d) = sides[*other as usize];
-                found += usize::from(!is_apart(a, b, c, d) && !is_apart(c, d, a, b));
+                found += meet(a, b, c, d);
             }
             if found > most {
                 return None;
@@ -295,6 +326,9 @@ mod tests {
         assert_eq!(crossings(&[&cross], 3, &mut 1_000), None);
         assert_eq!(crossings(&[&cross], 100, &mut 3), None);
         assert_eq!(crossings(&[], 0, &mut 0), Some(0));
+        // Two long sides are cut where the short ones end, which counts for both sides there.
+        let nested = [bar(0, 0, 100, 10), bar(0, 0, 50, 5)];
+        assert_eq!(crossings(&[&nested], 100, &mut 1_000), Some(4));
         // The quick look never says few if there are more.
         for count in [5, 50, 300] {
             let lines = lines(count);
@@ -305,5 +339,62 @@ mod tests {
             );
             assert!(are_few(&[&lines], usize::MAX));
         }
+    }
+
+    #[test]
+    fn only_shapes_that_turn_to_one_side_are_convex() {
+        let of = |points: &[(i64, i64)]| -> Contour {
+            points.iter().map(|(x, y)| Pt::new(*x, *y)).collect()
+        };
+        assert!(is_convex(&of(&[(0, 0), (9, 0), (9, 9), (0, 9)])));
+        assert!(is_convex(&of(&[(0, 9), (9, 9), (9, 0), (0, 0)])));
+        // Points in a row, or there twice.
+        assert!(is_convex(&of(&[
+            (0, 0),
+            (5, 0),
+            (9, 0),
+            (9, 0),
+            (9, 9),
+            (0, 9),
+            (0, 0)
+        ])));
+        let zigzag = [(0, 0), (2, 9), (4, 0), (6, 9), (8, 0), (4, -9)];
+        assert!(!is_convex(&of(&zigzag)));
+        let twice: Vec<_> = zigzag.iter().flat_map(|p| [*p, *p]).collect();
+        assert!(!is_convex(&of(&twice)));
+        assert!(!is_convex(&of(&[(0, 0), (9, 0), (3, 0), (6, 0)])));
+        // A star turns to one side all the time, and goes round twice.
+        assert!(!is_convex(&of(&[
+            (0, 9),
+            (5, -7),
+            (-9, 3),
+            (9, 3),
+            (-5, -7)
+        ])));
+    }
+
+    #[test]
+    fn zigzags_and_shared_sides_do_not_slip_through() {
+        // Each point is there twice, and thin bars go across all of it.
+        let up = |n: i64| [Pt::new(n * 10, (n % 2) * 100_000); 2];
+        let mut zigzag: Contour = (0..3_000).flat_map(up).collect();
+        zigzag.push(Pt::new(15_000, -100_000));
+        let bar = |n: i64| {
+            let y = n * 30 + 1_000;
+            vec![
+                Pt::new(-9, y),
+                Pt::new(30_009, y),
+                Pt::new(30_009, y + 5),
+                Pt::new(-9, y + 5),
+            ]
+        };
+        let bars: Vec<Contour> = (0..3_000).map(bar).collect();
+        assert!(check(&[&[zigzag], &bars]).is_err());
+        let nested = |n: i64| {
+            let (w, h) = (n * 1_000 + 1_000, n * 10 + 10);
+            vec![Pt::new(0, 0), Pt::new(w, 0), Pt::new(w, h), Pt::new(0, h)]
+        };
+        let nested: Vec<Contour> = (0..6_000).map(nested).collect();
+        assert!(check(&[&nested]).is_err());
     }
 }
