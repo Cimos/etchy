@@ -112,6 +112,7 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
         not_drawn: BTreeMap::new(),
         points_left: most_points,
         crossings_left: MOST_CROSSINGS,
+        looks_left: MOST_LOOKS,
     };
     for node in board.root.as_list().unwrap_or_default().iter().skip(1) {
         let Some(name) = list_name(node) else {
@@ -448,6 +449,7 @@ struct Sheet<'a> {
     points_left: usize,
     /// How often lines of one area may still cross each other.
     crossings_left: usize,
+    looks_left: usize,
 }
 
 impl Sheet<'_> {
@@ -1339,52 +1341,76 @@ impl Sheet<'_> {
         let contour = points.iter().map(|p| Pt::new(p.0 as i64, p.1 as i64));
         let contour: Contour = contour.collect();
         // Each crossing is a new corner, and there can be far more of them than points.
-        let crossings = crossings(&contour, self.crossings_left);
-        self.crossings_left = (self.crossings_left)
-            .checked_sub(crossings)
-            .ok_or_else(|| too_much(span))?;
+        let found = crossings(&contour, self.crossings_left, &mut self.looks_left);
+        self.crossings_left -= found.ok_or_else(|| too_much(span))?;
         Ok(etchy_core::fill(&[contour]))
     }
 }
 
-/// Areas that people draw hardly ever cross themselves.
+/// Areas that people draw hardly ever cross themselves. This and the next are for a whole board.
 const MOST_CROSSINGS: usize = 200_000;
-/// How many pairs of lines are looked at for that.
-const MOST_PAIRS: usize = 100_000_000;
+/// How many looks at a side of an area, or at two of them, finding that out may take. The demo boards
+/// of KiCad need up to 10 million.
+const MOST_LOOKS: usize = 200_000_000;
+/// How many of them may be kept at the same time.
+const MOST_KEPT: usize = 30_000_000;
 
-/// How often the sides of an area cross each other, up to one more than `most`.
-fn crossings(area: &[Pt], most: usize) -> usize {
+/// How often the sides of an area cross each other, about. Takes what it needs from `looks`, and
+/// gives `None` if that is not enough or there are more than `most`.
+fn crossings(area: &[Pt], most: usize, looks: &mut usize) -> Option<usize> {
     let next = area.iter().cycle().skip(1);
-    let mut sides: Vec<(Pt, Pt)> = area.iter().zip(next).map(|(a, b)| (*a, *b)).collect();
-    sides.sort_by_key(|(a, b)| a.x.min(b.x));
+    let sides: Vec<(Pt, Pt)> = area.iter().zip(next).map(|(a, b)| (*a, *b)).collect();
+    let xs = || area.iter().map(|p| p.x);
+    let ys = || area.iter().map(|p| p.y);
+    let (left, low) = (xs().min()?, ys().min()?);
+    let (wide, high) = (xs().max()? - left + 1, ys().max()? - low + 1);
+    // Only sides in the same cell of a grid can cross.
+    let grid = (sides.len() as f64).sqrt().clamp(1.0, 1_024.0) as i64;
+    let cell = |v: f64, size: i64| ((v / size as f64 * grid as f64) as i64).clamp(0, grid - 1);
+    let mut on: Vec<(u32, u32)> = Vec::new();
+    for (n, (a, b)) in sides.iter().enumerate() {
+        let (a, b) = if a.y <= b.y { (a, b) } else { (b, a) };
+        let (ax, ay) = ((a.x - left) as f64, (a.y - low) as f64);
+        let (bx, by) = ((b.x - left) as f64, (b.y - low) as f64);
+        let (first, last) = (cell(ay, high), cell(by, high));
+        for row in first..=last {
+            let edge = |row: i64| row as f64 * high as f64 / grid as f64;
+            let at = |y: f64| match by > ay {
+                true => ax + (bx - ax) * ((y - ay) / (by - ay)).clamp(0.0, 1.0),
+                false => ax,
+            };
+            let from = if row == first { ax } else { at(edge(row)) };
+            let to = if row == last { bx } else { at(edge(row + 1)) };
+            let (from, to) = (cell(from.min(to), wide), cell(from.max(to), wide));
+            *looks = looks.checked_sub((to - from + 1) as usize)?;
+            if on.len() > MOST_KEPT {
+                return None;
+            }
+            on.extend((from..=to).map(|column| ((row * grid + column) as u32, n as u32)));
+        }
+    }
+    on.sort_unstable();
     let turn = |a: Pt, b: Pt, c: Pt| {
         let (ux, uy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
         let (vx, vy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
         ux * vy - uy * vx
     };
-    let (mut found, mut looked) = (0, 0);
-    for (n, (a, b)) in sides.iter().enumerate() {
-        let (low, high) = (a.y.min(b.y), a.y.max(b.y));
-        let right = a.x.max(b.x);
-        for (c, d) in sides[n + 1..]
-            .iter()
-            .take_while(|(c, d)| c.x.min(d.x) <= right)
-        {
-            looked += 1;
-            if c.y.max(d.y) < low || c.y.min(d.y) > high {
-                continue;
+    let is_apart = |p, q, r, s| turn(p, q, r) * turn(p, q, s) >= 0.0;
+    let mut found = 0;
+    for own in on.chunk_by(|a, b| a.0 == b.0) {
+        *looks = looks.checked_sub(own.len() * (own.len() - 1) / 2)?;
+        for (n, (_, one)) in own.iter().enumerate() {
+            let (a, b) = sides[*one as usize];
+            for (_, other) in &own[n + 1..] {
+                let (c, d) = sides[*other as usize];
+                found += usize::from(!is_apart(a, b, c, d) && !is_apart(c, d, a, b));
             }
-            let is_apart = |p, q, r, s| turn(p, q, r) * turn(p, q, s) >= 0.0;
-            found += usize::from(!is_apart(*a, *b, *c, *d) && !is_apart(*c, *d, *a, *b));
             if found > most {
-                return found;
+                return None;
             }
-        }
-        if looked > MOST_PAIRS {
-            break;
         }
     }
-    found
+    Some(found)
 }
 
 /// How far two lines of an outline may be apart and still meet, in nm. KiCad takes 0.01 mm.

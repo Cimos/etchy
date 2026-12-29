@@ -763,6 +763,26 @@ fn a_tangle_of_lines_is_refused() {
     );
     let started = std::time::Instant::now();
     assert!(matches!(on(&area), Err(Error::LimitExceeded { .. })));
+    // Many that are each below the limit, and one with so many sides that counting takes long.
+    let some = |n: usize| {
+        format!(
+            "(gr_poly (pts {}) (stroke (width 0) (type solid)) (fill solid) (layer \"F.Cu\"))",
+            points[..n].join(" ")
+        )
+    };
+    assert!(on(&some(300)).is_ok());
+    assert!(matches!(
+        on(&some(300).repeat(40)),
+        Err(Error::LimitExceeded { .. })
+    ));
+    let comb: Vec<String> = (0..60_000)
+        .map(|n| format!("(xy {}.{:04} {})", n / 10_000, n % 10_000, n % 2 * 100))
+        .collect();
+    let comb = format!(
+        "(gr_poly (pts {}) (stroke (width 0) (type solid)) (fill solid) (layer \"F.Cu\"))",
+        comb.join(" ")
+    );
+    assert!(matches!(on(&comb), Err(Error::LimitExceeded { .. })));
     // One that crosses itself once is fine.
     let bow = "(pts (xy 0 0) (xy 2 2) (xy 2 0) (xy 0 2))";
     let bow = on(&format!(
