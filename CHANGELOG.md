@@ -13,6 +13,7 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 - Without KiCad, etchy now draws pads and vias that only have copper on the layers that use them, by the rule of KiCad 7 to 10.
 
 ### Fixed
+- Web viewer: Open also offers KiCad boards, drill files and inner layers.
 - Without KiCad, a hole without plating had copper around it if its pad is smaller than the hole. KiCad leaves that out.
 
 ## [0.9.1] - 2026-12-29

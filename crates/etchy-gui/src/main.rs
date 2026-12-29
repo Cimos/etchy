@@ -2139,10 +2139,11 @@ impl ViewApp {
         wasm_bindgen_futures::spawn_local(async move {
             let Some(handles) = rfd::AsyncFileDialog::new()
                 .add_filter(
-                    "Gerber / fab pack / schematic PDF",
+                    "KiCad board / Gerber / fab pack / schematic PDF",
                     &[
-                        "gbr", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp", "gbp", "gko",
-                        "gm1", "zip", "pdf",
+                        "kicad_pcb", "gbr", "ger", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp",
+                        "gbp", "gko", "gm1", "g1", "g2", "g3", "g4", "drl", "xln", "exc", "txt",
+                        "zip", "pdf",
                     ],
                 )
                 .pick_files()

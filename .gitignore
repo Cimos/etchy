@@ -38,3 +38,6 @@ deploy/feedback/screenshots/
 # Python (deploy/ tooling)
 __pycache__/
 *.pyc
+
+# Built for the website, not kept here.
+/site/app/
