@@ -118,6 +118,12 @@ fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().filter(is_odd).count() > bytes.len() / 100
 }
 
+/// The marker that stands for a part at this place, in nm, with Y pointing up.
+pub fn placement_marker(x: f64, y: f64, rot_deg: f64) -> Contour {
+    let (w, h) = (MARKER_W_MM * NM_PER_MM, MARKER_H_MM * NM_PER_MM);
+    geom::rect_rot(x, y, w, h, rot_deg)
+}
+
 /// Parse + render a P&P file into placement-marker geometry.
 pub fn resolve_placement(bytes: &[u8]) -> Result<PolygonSet> {
     let text = String::from_utf8_lossy(bytes);
@@ -129,15 +135,7 @@ pub fn resolve_placement(bytes: &[u8]) -> Result<PolygonSet> {
     }
     let markers: Vec<Contour> = placements
         .iter()
-        .map(|p| {
-            geom::rect_rot(
-                p.x_mm * NM_PER_MM,
-                p.y_mm * NM_PER_MM,
-                MARKER_W_MM * NM_PER_MM,
-                MARKER_H_MM * NM_PER_MM,
-                p.rot_deg,
-            )
-        })
+        .map(|p| placement_marker(p.x_mm * NM_PER_MM, p.y_mm * NM_PER_MM, p.rot_deg))
         .collect();
     // Disjoint markers come back as separate shapes; coincident ones merge.
     Ok(crate::boolean::union(&markers, &[]))
