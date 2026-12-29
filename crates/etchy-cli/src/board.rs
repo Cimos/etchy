@@ -250,6 +250,12 @@ impl Source {
     }
 }
 
+/// A board at a git ref, also if a zone of it has no copper yet.
+pub(crate) fn load_from_git(gitref: &str, path: &Path) -> Result<etchy_kicad::LoadedBoard> {
+    let bytes = Source::Git(gitref.into(), path.into()).board()?;
+    etchy_kicad::load(&bytes, true).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 /// A file at a ref, from the current folder.
 fn git_spec(gitref: &str, path: &Path) -> Result<String> {
     let name = path

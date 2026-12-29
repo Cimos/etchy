@@ -106,6 +106,7 @@ pack and prints, per commit, which layers changed and by how much (no checkout;
 
 ```sh
 etchy log v0.1.0..HEAD fab/   # newest first, each commit vs its first parent
+etchy log v0.1.0..HEAD hw/board.kicad_pcb   # a KiCad board, with the parts and tracks that changed
 ```
 
 **PDF diff** — schematic PDFs get a page-by-page pixel diff (builds with

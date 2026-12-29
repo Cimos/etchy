@@ -1,23 +1,30 @@
 //! `etchy log <RANGE> [SUBDIR]` — per-commit layer changes over a git range
 //! (#424). Walks the first-parent commits in the range that touch the fab pack
 //! and diffs each against its first parent, through the same git blob reader,
-//! board loader and `compare_detailed` path as the two-ref mode. No checkout.
+//! board loader and `compare_detailed` path as the two-ref mode. No checkout. A
+//! KiCad board is read by etchy itself, and also has the list of changed objects.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use etchy_core::report::md_code_span;
-use etchy_core::{compare_detailed, Board, BoardBuilder, DiffReport, GerberFormat, LayerStatus};
+use etchy_core::{
+    compare_detailed, Board, BoardBuilder, DiffReport, EngineError, GerberFormat, LayerStatus,
+};
+use etchy_kicad::{compare_objects, Object, ObjectChanges};
 use serde::Serialize;
 
 use crate::terminal::say;
 use crate::{
-    git_bytes, git_stdout, git_subdir, load_board_git, report_with_load_warnings, status_str,
-    write_stdout, Exit, Format,
+    board, git_bytes, git_stdout, git_subdir, load_board_git, report_with_load_warnings,
+    status_str, write_stdout, Exit, Format,
 };
+
+/// How many changed objects of a commit are listed. JSON has all of them.
+const MOST_ROWS: usize = 10;
 
 /// The JSON contract version of `etchy log --format json`.
 const LOG_SCHEMA_VERSION: u32 = 1;
@@ -37,7 +44,8 @@ struct LogCli {
     /// `main..feature`, or a single ref for its whole history.
     range: String,
     /// The subdirectory in the repo where the fab files live (default: the repo
-    /// root). Relative to the current directory, like a git pathspec.
+    /// root), or a KiCad board (`.kicad_pcb`). Relative to the current directory,
+    /// like a git pathspec.
     subdir: Option<PathBuf>,
     /// Output format: a terminal summary, machine-readable JSON, or GitHub
     /// Markdown (for a CI step-summary / PR comment).
@@ -80,6 +88,24 @@ struct CommitEntry {
     subject: String,
     pack: PackChange,
     report: DiffReport,
+    /// Of a KiCad board: its changed footprints, pads, tracks, vias and zones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    objects: Option<ObjectChanges>,
+    /// Why the layers of a KiCad board are not compared, as when its outline got larger. That is
+    /// a change too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layers_not_compared: Option<String>,
+}
+
+impl CommitEntry {
+    fn any_changes(&self) -> bool {
+        let is_other_size = self.layers_not_compared.is_some();
+        self.report.any_changes() || self.changed_objects() > 0 || is_other_size
+    }
+
+    fn changed_objects(&self) -> usize {
+        self.objects.as_ref().map_or(0, ObjectChanges::on_the_board)
+    }
 }
 
 /// The whole `etchy log` result.
@@ -96,7 +122,23 @@ struct LogReport {
     commits: Vec<CommitEntry>,
 }
 
-type Loaded = (Board, Option<GerberFormat>, Vec<String>);
+impl LogReport {
+    /// Gerbers only have layers.
+    fn kind_of_changes(&self) -> &'static str {
+        match self.commits.iter().any(|e| e.objects.is_some()) {
+            true => "changes",
+            false => "layer changes",
+        }
+    }
+}
+
+/// One revision. Only a KiCad board has objects.
+struct Loaded {
+    board: Board,
+    format: Option<GerberFormat>,
+    warnings: Vec<String>,
+    objects: Option<Vec<Object>>,
+}
 
 /// Entry point for `etchy log …`; owns the 0/1/2 exit contract like `main`.
 pub(crate) fn main() -> ExitCode {
@@ -130,6 +172,10 @@ fn run(cli: &LogCli) -> Result<bool> {
         );
     }
 
+    if board::is_board(Path::new(subdir)) {
+        say(format!("etchy: note: {}", etchy_kicad::FILL_NOT_CHECKED));
+    }
+
     let commits = commits_in_range(&cli.range, subdir, cli.max_commits)?;
     let mut entries = Vec::with_capacity(commits.len());
     // Oldest first, so a commit's parent side is usually the previous commit's
@@ -142,7 +188,7 @@ fn run(cli: &LogCli) -> Result<bool> {
     }
     entries.reverse();
 
-    let any_changes = entries.iter().any(|e| e.report.any_changes());
+    let any_changes = entries.iter().any(CommitEntry::any_changes);
     let log = LogReport {
         schema_version: LOG_SCHEMA_VERSION,
         tool_version: env!("CARGO_PKG_VERSION"),
@@ -205,28 +251,58 @@ fn diff_commit(
     // Whether a side exists is decided by its fab layers, not its file listing:
     // the loader skips non-fab files (a README), so files alone are no pack.
     let has_layers =
-        |side: &Option<Rc<Loaded>>| side.as_ref().is_some_and(|b| !b.0.layers.is_empty());
+        |side: &Option<Rc<Loaded>>| side.as_ref().is_some_and(|b| !b.board.layers.is_empty());
     let pack = match (has_layers(&old), has_layers(&new)) {
         (false, true) => PackChange::Added,
         (true, false) => PackChange::Removed,
         (true, true) => PackChange::Present,
         (false, false) => PackChange::Absent,
     };
-    let empty = Rc::new(BoardBuilder::new().finish());
+    let (board, format, warnings) = BoardBuilder::new().finish();
+    let empty = Rc::new(Loaded {
+        board,
+        format,
+        warnings,
+        objects: None,
+    });
+    // A board that is new or gone is not worth a row for each of its parts.
+    let objects = match (&old, &new) {
+        (Some(old), Some(new)) => old.objects.as_ref().zip(new.objects.as_ref()),
+        _ => None,
+    };
+    let objects = objects.map(|(old, new)| compare_objects(old, new));
     let old = old.unwrap_or_else(|| empty.clone());
     let new = new.unwrap_or(empty);
 
+    let mut layers_not_compared = None;
     let report = if pack == PackChange::Absent {
         // No layers on either side: nothing to compare (`compare_detailed`
         // would fail with NoLayers). Keep any load warnings; not a difference.
-        let warnings = [("old", &old.2), ("new", &new.2)]
+        let warnings = [("old", &old.warnings), ("new", &new.warnings)]
             .into_iter()
             .flat_map(|(rev, ws)| ws.iter().map(move |w| format!("{rev} {w}")))
             .collect();
         DiffReport::new(Vec::new(), warnings)
     } else {
-        let diff = compare_detailed(&old.0, &new.0).context("comparing with the first parent")?;
-        report_with_load_warnings(&diff, old.2.clone(), new.2.clone(), old.1, new.1)
+        let (mut a, mut b) = (old.board.clone(), new.board.clone());
+        if objects.is_some() {
+            etchy_kicad::match_layers(&mut a, &mut b);
+        }
+        match compare_detailed(&a, &b) {
+            Ok(diff) => report_with_load_warnings(
+                &diff,
+                old.warnings.clone(),
+                new.warnings.clone(),
+                old.format,
+                new.format,
+            ),
+            // Boards grow while they are designed. The objects still tell what changed.
+            Err(e @ EngineError::BoardMismatch { .. }) if objects.is_some() => {
+                layers_not_compared = Some(e.to_string());
+                DiffReport::new(Vec::new(), Vec::new())
+            }
+            Err(e) => return Err(e).context("comparing with the first parent"),
+        }
     };
     Ok(CommitEntry {
         commit: sha.to_string(),
@@ -234,6 +310,8 @@ fn diff_commit(
         subject,
         pack,
         report,
+        objects,
+        layers_not_compared,
     })
 }
 
@@ -256,7 +334,26 @@ fn load_side(
             return Ok(Some(board.clone()));
         }
     }
-    let board = Rc::new(load_board_git(rev, subdir)?);
+    let board = Rc::new(match board::is_board(Path::new(subdir)) {
+        true => {
+            let own = board::load_from_git(rev, Path::new(subdir))?;
+            Loaded {
+                board: own.board,
+                format: None,
+                warnings: own.warnings,
+                objects: Some(own.objects.map_err(|e| anyhow::anyhow!("{e}"))?),
+            }
+        }
+        false => {
+            let (board, format, warnings) = load_board_git(rev, subdir)?;
+            Loaded {
+                board,
+                format,
+                warnings,
+                objects: None,
+            }
+        }
+    });
     *cache = Some((key, board.clone()));
     Ok(Some(board))
 }
@@ -270,6 +367,27 @@ fn changed_layers(report: &DiffReport) -> impl Iterator<Item = &etchy_core::Laye
         .layers
         .iter()
         .filter(|l| l.status != LayerStatus::Unchanged)
+}
+
+fn layer_rows(s: &mut String, report: &DiffReport) {
+    use std::fmt::Write;
+    let _ = writeln!(
+        s,
+        "  {:<16} {:<13} {:>12} {:>12} {:>9} {:>9}",
+        "layer", "status", "added_mm2", "removed_mm2", "+regions", "-regions"
+    );
+    for l in changed_layers(report) {
+        let _ = writeln!(
+            s,
+            "  {:<16} {:<13} {:>12.5} {:>12.5} {:>9} {:>9}",
+            l.name(),
+            status_str(l.status),
+            l.added_area_mm2,
+            l.removed_area_mm2,
+            l.added_regions,
+            l.removed_regions
+        );
+    }
 }
 
 fn format_summary(log: &LogReport) -> String {
@@ -286,37 +404,33 @@ fn format_summary(log: &LogReport) -> String {
             }
             PackChange::Present => {}
         }
-        if !e.report.any_changes() {
+        if !e.any_changes() {
             s.push_str("  no layer changes\n\n");
             continue;
         }
-        let _ = writeln!(
-            s,
-            "  {:<16} {:<13} {:>12} {:>12} {:>9} {:>9}",
-            "layer", "status", "added_mm2", "removed_mm2", "+regions", "-regions"
-        );
-        for l in changed_layers(&e.report) {
-            let _ = writeln!(
-                s,
-                "  {:<16} {:<13} {:>12.5} {:>12.5} {:>9} {:>9}",
-                l.name(),
-                status_str(l.status),
-                l.added_area_mm2,
-                l.removed_area_mm2,
-                l.added_regions,
-                l.removed_regions
-            );
+        if let Some(why) = &e.layers_not_compared {
+            let _ = writeln!(s, "  the layers are not compared: {why}");
+        } else if e.report.any_changes() {
+            layer_rows(&mut s, &e.report);
+        } else {
+            s.push_str("  no layer changes\n");
+        }
+        if let Some(own) = e.objects.as_ref().filter(|o| !o.changes.is_empty()) {
+            let _ = writeln!(s, "  objects changed: {}", own.totals());
+            for change in own.changes.iter().take(MOST_ROWS) {
+                let _ = writeln!(s, "    {}", etchy_circuit::clean(&change.line()));
+            }
+            if let Some(more) = own.changes.len().checked_sub(MOST_ROWS).filter(|n| *n > 0) {
+                let _ = writeln!(s, "    ... and {more} more");
+            }
         }
         s.push('\n');
     }
-    let changed = log
-        .commits
-        .iter()
-        .filter(|e| e.report.any_changes())
-        .count();
+    let changed = log.commits.iter().filter(|e| e.any_changes()).count();
+    let what = log.kind_of_changes();
     let _ = writeln!(
         s,
-        "{} commit(s) touching {} in {} (first-parent); {} with layer changes",
+        "{} commit(s) touching {} in {} (first-parent); {} with {what}",
         log.commits.len(),
         log.subdir,
         log.range,
@@ -336,17 +450,32 @@ fn md_cell(text: &str) -> String {
     md_code_span(text).replace('|', "\\|")
 }
 
+fn layer_table(s: &mut String, report: &DiffReport) {
+    use std::fmt::Write;
+    s.push_str("| layer | status | +mm² | −mm² | +regions | −regions |\n");
+    s.push_str("|---|---|--:|--:|--:|--:|\n");
+    for l in changed_layers(report) {
+        let _ = writeln!(
+            s,
+            "| {} | {} | {:.4} | {:.4} | {} | {} |",
+            l.name(),
+            status_str(l.status),
+            l.added_area_mm2,
+            l.removed_area_mm2,
+            l.added_regions,
+            l.removed_regions
+        );
+    }
+}
+
 fn format_markdown(log: &LogReport) -> String {
     use std::fmt::Write;
-    let changed = log
-        .commits
-        .iter()
-        .filter(|e| e.report.any_changes())
-        .count();
+    let changed = log.commits.iter().filter(|e| e.any_changes()).count();
+    let what = log.kind_of_changes();
     let mut s = String::from("## etchy — PCB log\n\n");
     let _ = writeln!(
         s,
-        "{} in {} · {} commit(s), {} with layer changes (first-parent, newest first)\n",
+        "{} in {} · {} commit(s), {} with {what} (first-parent, newest first)\n",
         md_code_span(&log.range),
         md_code_span(&log.subdir),
         log.commits.len(),
@@ -378,21 +507,37 @@ fn format_markdown(log: &LogReport) -> String {
     if log.commits.iter().any(|e| e.pack == PackChange::Absent) {
         s.push_str("\n`absent`: no fab layers at that commit or its parent.\n");
     }
-    for e in log.commits.iter().filter(|e| e.report.any_changes()) {
-        let _ = writeln!(s, "\n### `{}` — changed layers\n", short(&e.commit));
-        s.push_str("| layer | status | +mm² | −mm² | +regions | −regions |\n");
-        s.push_str("|---|---|--:|--:|--:|--:|\n");
-        for l in changed_layers(&e.report) {
+    for e in log.commits.iter().filter(|e| e.any_changes()) {
+        if e.report.any_changes() {
+            let _ = writeln!(s, "\n### `{}` — changed layers\n", short(&e.commit));
+            layer_table(&mut s, &e.report);
+        }
+        if let Some(why) = &e.layers_not_compared {
             let _ = writeln!(
                 s,
-                "| {} | {} | {:.4} | {:.4} | {} | {} |",
-                l.name(),
-                status_str(l.status),
-                l.added_area_mm2,
-                l.removed_area_mm2,
-                l.added_regions,
-                l.removed_regions
+                "\n### `{}` — the layers are not compared\n",
+                short(&e.commit)
             );
+            let _ = writeln!(s, "{}", md_code_span(why));
+        }
+        let Some(own) = e.objects.as_ref().filter(|o| !o.changes.is_empty()) else {
+            continue;
+        };
+        let _ = writeln!(
+            s,
+            "\n### `{}` — changed objects: {}\n",
+            short(&e.commit),
+            own.totals()
+        );
+        for change in own.changes.iter().take(MOST_ROWS) {
+            let _ = writeln!(
+                s,
+                "- {}",
+                md_code_span(&etchy_circuit::clean(&change.line()))
+            );
+        }
+        if let Some(more) = own.changes.len().checked_sub(MOST_ROWS).filter(|n| *n > 0) {
+            let _ = writeln!(s, "- and {more} more");
         }
     }
     let warnings: Vec<_> = log
@@ -436,6 +581,8 @@ mod tests {
                 subject: "@team | [x](y)".into(),
                 pack: PackChange::Added,
                 report: DiffReport::new(Vec::new(), Vec::new()),
+                objects: None,
+                layers_not_compared: None,
             }],
         };
         let md = format_markdown(&log);

@@ -306,3 +306,74 @@ fn log_lists_a_commit_without_fab_layers() {
     assert_eq!(out.status.code(), Some(0));
     let _ = fs::remove_dir_all(repo);
 }
+
+/// The history of one KiCad board: what changed on its layers, and which of its objects.
+#[test]
+fn log_lists_the_changes_of_a_kicad_board() {
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    git(repo, &["init", "-q"]);
+    fs::create_dir_all(repo.join("hw")).unwrap();
+    let board = |size: u32, net: &str, track: &str| {
+        let text = format!(
+            "(kicad_pcb (version 20221018) (generator pcbnew) (general (thickness 1.6))\n\
+             (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user)) (setup)\n\
+             (net 0 \"\") (net 1 \"{net}\")\n\
+             (gr_rect (start 0 0) (end {size} {size}) (stroke (width 0.1) (type solid)) \
+             (fill none) (layer \"Edge.Cuts\") (tstamp e))\n\
+             (via (at 5 5) (size 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") (net 1) (tstamp v))\n\
+             {track})"
+        );
+        fs::write(repo.join("hw/main.kicad_pcb"), text).unwrap();
+    };
+    let track = "(segment (start 5 5) (end 9 5) (width 1) (layer \"F.Cu\") (net 1) (tstamp t))";
+    board(50, "A", "");
+    commit(repo, "first", "b1");
+    board(50, "A", track);
+    commit(repo, "add a track", "b2");
+    board(50, "B", track);
+    commit(repo, "another net", "b3");
+    board(80, "B", track);
+    commit(repo, "a larger board", "b4");
+    fs::write(repo.join("notes.txt"), "x").unwrap();
+    commit(repo, "not the board", "b5");
+
+    let log = |more: &[&str]| {
+        let args = [&["log", "b1..b5", "hw/main.kicad_pcb"][..], more].concat();
+        let out = etchy(repo).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        out
+    };
+    let text = String::from_utf8(log(&[]).stdout).unwrap();
+    assert!(text.contains("+ track at 5, 5 on F.Cu (A)"), "{text}");
+    assert!(text.contains("net A -> B"), "{text}");
+    assert!(
+        text.contains("3 commit(s) touching hw/main.kicad_pcb"),
+        "{text}"
+    );
+    assert!(text.contains("3 with changes"), "{text}");
+    let json = json(&log(&["--format", "json"]));
+    let commits = json["commits"].as_array().unwrap();
+    // Newest first. An outline that grew is a change, though the layers can't be compared.
+    let subjects: Vec<&str> = commits
+        .iter()
+        .map(|c| c["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(subjects, ["a larger board", "another net", "add a track"]);
+    let why = commits[0]["layers_not_compared"].as_str().unwrap();
+    assert!(why.contains("not the same board"), "{why}");
+    assert!(text.contains("the layers are not compared"), "{text}");
+    assert!(commits[1]["layers_not_compared"].is_null());
+    assert_eq!(commits[1]["report"]["totals"]["layers_changed"], 0);
+    assert_eq!(
+        commits[1]["objects"]["changes"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(commits[2]["report"]["totals"]["layers_changed"], 1);
+    let markdown = String::from_utf8(log(&["--format", "md"]).stdout).unwrap();
+    assert!(markdown.contains("changed objects: 1 track"), "{markdown}");
+    assert!(
+        markdown.contains("the layers are not compared"),
+        "{markdown}"
+    );
+}
