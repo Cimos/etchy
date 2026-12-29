@@ -99,3 +99,16 @@ fn the_same_as_with_circles_along_the_edge() {
         }
     }
 }
+
+/// The check comes before the merge, which is what takes the memory.
+#[test]
+fn a_tangle_is_not_merged_first() {
+    let bar = |n: i64| {
+        let at = n * 5_000;
+        [rect(at, 0, 1_000, 40 * MM), rect(0, at, 40 * MM, 1_000)]
+    };
+    let bars: Vec<Contour> = (0..4_000).flat_map(bar).collect();
+    let started = std::time::Instant::now();
+    assert!(etchy_core::grow(&bars, MM).is_err());
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}

@@ -128,6 +128,7 @@ const MOST_CORNERS_TO_MOVE: usize = 2_000_000;
 /// # Errors
 /// If they have so many corners that this would take minutes and all the memory.
 pub fn grow(contours: &[Contour], by: i64) -> Result<Vec<Contour>> {
+    tangle::check(&[contours])?;
     let area = boolean::flatten(&merge(contours));
     // Each corner turns into a strip and a piece of a circle. The strips overlap a lot, which is
     // quick to merge, so it is the number of corners that counts.
