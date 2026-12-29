@@ -225,6 +225,7 @@ pub fn resolve_layer_detailed(bytes: &[u8]) -> Result<ResolvedGerber> {
     let mut acc: Vec<Contour> = Vec::new();
     let mut result = PolygonSet::default();
     for (is_dark, contours) in &m.spans {
+        crate::tangle::check(&[&acc, contours])?;
         result = if *is_dark {
             boolean::union(&acc, contours)
         } else {
@@ -1021,6 +1022,7 @@ impl<'a> Machine<'a> {
         if !self.region_loops.is_empty() {
             self.untabled.regions = self.untabled.regions.saturating_add(1);
             // Even-odd fill normalizes winding/holes; result joins the layer set.
+            crate::tangle::check(&[&self.region_loops])?;
             let filled = boolean::fill_even_odd(&self.region_loops);
             for c in filled {
                 self.push(c, true); // region exposure is on; polarity applied in push
@@ -1359,6 +1361,7 @@ impl<'a> Machine<'a> {
                     limit: MAX_SPANS_PER_LAYER,
                 });
             }
+            crate::tangle::check(&[&acc, &run])?;
             let set = if exp {
                 boolean::union(&acc, &run)
             } else {

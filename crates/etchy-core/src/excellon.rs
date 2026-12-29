@@ -388,7 +388,7 @@ fn resolve_excellon_inner(bytes: &[u8]) -> Result<ResolvedDrill> {
              ;FILE_FORMAT={int_digits}:{dec_digits} or {example} to the header to make it explicit"
         ));
     }
-    let (geometry, tools) = m.finish();
+    let (geometry, tools) = m.finish()?;
     Ok(ResolvedDrill {
         geometry,
         tools,
@@ -801,14 +801,16 @@ impl Body {
     /// Union every hole/slot into one filled set in a single boolean pass —
     /// disjoint holes come back as separate shapes, overlapping ones merge (like
     /// the Gerber path, but all objects are "dark" so no per-object accumulation).
-    fn finish(self) -> (PolygonSet, DrillTools) {
+    fn finish(self) -> Result<(PolygonSet, DrillTools)> {
         let tools = DrillTools {
             by_diameter_um: self.counts,
         };
         if self.contours.is_empty() {
-            return (PolygonSet::default(), tools);
+            return Ok((PolygonSet::default(), tools));
         }
-        (crate::boolean::union_grouped(&self.contours, &[]), tools)
+        crate::tangle::check(&[&self.contours])?;
+        let holes = crate::boolean::union_grouped(&self.contours, &[]);
+        Ok((holes, tools))
     }
 }
 

@@ -730,6 +730,8 @@ If there is no KiCad, or it is older than the board, etchy draws the board itsel
 - **Vias that are capped, filled, plugged or covered** are compared in the list of objects, by what the via or the board says.
 - **Part values, the board's thickness and its stackup are not compared,** as with KiCad.
 - **An area that crosses itself more than 200,000 times is refused,** as it would take minutes and all the memory.
+- **A layer whose lines cross each other more than 2 million times, and twice more for each line, is refused** for the same
+  reason, in all kinds of files. The largest board that was tried has a quarter of that.
 
 ## Found a silent miss?
 

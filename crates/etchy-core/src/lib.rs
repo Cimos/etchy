@@ -29,6 +29,7 @@ pub mod pagealign;
 pub mod panel;
 pub mod placement;
 pub mod report;
+mod tangle;
 pub mod view;
 pub mod waiver;
 
@@ -95,6 +96,18 @@ pub fn polygonize_gerber(bytes: &[u8]) -> Result<PolygonSet> {
     resolve_layer(bytes)
 }
 
+/// An error if merging these would take minutes and all the memory, as each place where two lines
+/// cross becomes a corner.
+pub fn check_tangle(contours: &[Contour]) -> Result<()> {
+    tangle::check(&[contours])
+}
+
+/// How often the sides of these contours cross each other, about. Takes what it needs from
+/// `looks`, and gives `None` if that is not enough or there are more than `most`.
+pub fn crossings(contours: &[Contour], most: usize, looks: &mut u64) -> Option<usize> {
+    tangle::crossings(&[contours], most, looks)
+}
+
 /// Everything that is inside at least one of these contours. Outer ones go counter-clockwise.
 pub fn merge(contours: &[Contour]) -> PolygonSet {
     boolean::difference_grouped(contours, &[])
@@ -106,12 +119,29 @@ pub fn fill(lines: &[Contour]) -> Vec<Contour> {
     boolean::fill_even_odd(lines)
 }
 
+/// Openings for 10,000 pads have less than a million.
+const MOST_CORNERS_TO_MOVE: usize = 2_000_000;
+
 /// These areas with their edge moved out by `by` nm, or in if it is negative. Corners that stick
 /// out get round when they move out and stay sharp when they move in.
-pub fn grow(contours: &[Contour], by: i64) -> Vec<Contour> {
+///
+/// # Errors
+/// If they have so many corners that this would take minutes and all the memory.
+pub fn grow(contours: &[Contour], by: i64) -> Result<Vec<Contour>> {
+    tangle::check(&[contours])?;
     let area = boolean::flatten(&merge(contours));
+    // Each corner turns into a strip and a piece of a circle. The strips overlap a lot, which is
+    // quick to merge, so it is the number of corners that counts.
+    let corners: usize = area.iter().map(Vec::len).sum();
+    if corners > MOST_CORNERS_TO_MOVE {
+        return Err(EngineError::ObjectLimit {
+            what: "corners to move",
+            count: corners,
+            limit: MOST_CORNERS_TO_MOVE,
+        });
+    }
     if by == 0 {
-        return area;
+        return Ok(area);
     }
     // A strip along each side, and a piece of a circle where the strips of two sides part.
     let far = by.abs() as f64;
@@ -155,10 +185,10 @@ pub fn grow(contours: &[Contour], by: i64) -> Vec<Contour> {
             border.push(wedge);
         }
     }
-    boolean::flatten(&match by > 0 {
+    Ok(boolean::flatten(&match by > 0 {
         true => boolean::union_grouped(&area, &border),
         false => boolean::difference_grouped(&area, &border),
-    })
+    }))
 }
 
 /// Whether a shape is nowhere wider than `width` nm, as is a difference that comes from rounding.
