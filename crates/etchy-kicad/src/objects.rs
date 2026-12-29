@@ -8,9 +8,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::{
-    decode_tables, invalid, list_name, parse_f64, parse_mm_nm, value, Error, Node, ParsedBoard,
+    decode_tables, invalid, list_name, parse_f64, parse_mm_nm, value, Error, LimitKind, Node,
+    ParsedBoard,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -196,17 +198,17 @@ fn turn(at: &Node) -> Result<f64, Error> {
     Ok((turn * 1e6).round() / 1e6 % 360.0)
 }
 
-fn net(node: &Node, nets: &BTreeMap<i64, String>) -> String {
+fn net(node: &Node, nets: &BTreeMap<i64, String>) -> Result<String, Error> {
     let Some(own) = field(node, "net") else {
-        return String::new();
+        return Ok(String::new());
     };
     // Pads have the number and the name, tracks only the number, and KiCad 10 only the name.
     if let Some(name) = items(own).get(2).and_then(Node::text) {
-        return name.into();
+        return short(name, own);
     }
     let word = word(own, 1);
     let known = word.parse().ok().and_then(|n: i64| nets.get(&n));
-    known.cloned().unwrap_or_else(|| word.into())
+    short(known.map_or(word, String::as_str), own)
 }
 
 fn id(node: &Node) -> String {
@@ -232,7 +234,8 @@ fn footprint(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error>
         Some("fp_text") => word(n, 1) == "reference",
         _ => false,
     });
-    let name = reference.map(|n| word(n, 2).to_owned()).unwrap_or_default();
+    let name = reference.map(|n| short(word(n, 2), n)).transpose()?;
+    let name = name.unwrap_or_default();
     let mut out = Object {
         kind: ObjectKind::Footprint,
         id: id(node),
@@ -276,7 +279,7 @@ fn pad(
             format!("{} x {}", length(size, 1)?, length(size, 2)?),
         ),
         ("layers", words(node, "layers")),
-        ("net", net(node, nets)),
+        ("net", net(node, nets)?),
     ]);
     // These are compared as they are written, if they are there.
     for (name, field_name) in [
@@ -300,7 +303,7 @@ fn pad(
             fields.insert(name, written(own));
         }
     }
-    let number = word(node, 1);
+    let number = &short(word(node, 1), node)?[..];
     Ok(Object {
         kind: ObjectKind::Pad,
         name: match (part, number) {
@@ -315,46 +318,87 @@ fn pad(
     })
 }
 
-/// What a field has, as text. A long one is only told by its length and a sum over it.
+/// What a field has, as text. A long one is told by its length and a sum over it.
 fn written(node: &Node) -> String {
-    fn add(node: &Node, out: &mut String) {
-        match (node.text(), node.as_list()) {
-            // A number is the same however many zeros it ends with.
-            (Some(text), _) => match parse_f64(node) {
-                Ok(number) => *out += &format!("{number}"),
-                Err(_) => out.push_str(text),
-            },
-            (None, Some(list)) => {
-                out.push('(');
-                for (n, own) in list.iter().enumerate() {
-                    if n > 0 {
-                        out.push(' ');
-                    }
-                    add(own, out);
-                }
-                out.push(')');
-            }
-            _ => {}
-        }
-    }
-    let mut out = String::new();
-    for (n, own) in items(node).iter().skip(1).enumerate() {
-        if n > 0 {
-            out.push(' ');
-        }
-        add(own, &mut out);
-    }
-    if out.len() <= 80 {
-        return out;
-    }
-    format!("{} characters, {:016x}", out.len(), sum(out.bytes()))
+    let mut out = Written::default();
+    out.add_items(node);
+    out.finish()
 }
 
-/// A sum that is the same on every machine (FNV-1a).
-fn sum(bytes: impl Iterator<Item = u8>) -> u64 {
-    bytes.fold(0xcbf2_9ce4_8422_2325, |sum, b| {
-        (sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+/// Text that is not kept if it is long. The sum is SHA-256, as two that are different must never
+/// look the same.
+#[derive(Default)]
+struct Written {
+    head: String,
+    length: usize,
+    sum: Sha256,
+}
+
+impl Written {
+    /// What is still written out.
+    const MOST: usize = 80;
+
+    fn push(&mut self, text: &str) {
+        self.length += text.len();
+        self.sum.update(text.as_bytes());
+        if self.length <= Self::MOST {
+            self.head.push_str(text);
+        }
+    }
+
+    fn add_items(&mut self, node: &Node) {
+        for (n, own) in items(node).iter().skip(1).enumerate() {
+            if n > 0 {
+                self.push(" ");
+            }
+            self.add(own);
+        }
+    }
+
+    fn add(&mut self, node: &Node) {
+        if let Some(text) = node.text() {
+            // A number is the same however many zeros it ends with. One that is far too large or
+            // small for a board is not written with all its digits.
+            match parse_f64(node) {
+                Ok(n) if n == 0.0 => self.push("0"),
+                Ok(n) if (1e-9..1e12).contains(&n.abs()) => self.push(&format!("{n}")),
+                Ok(n) => self.push(&format!("{n:e}")),
+                Err(_) => self.push(text),
+            }
+            return;
+        }
+        self.push("(");
+        for (n, own) in items(node).iter().enumerate() {
+            if n > 0 {
+                self.push(" ");
+            }
+            self.add(own);
+        }
+        self.push(")");
+    }
+
+    fn finish(self) -> String {
+        if self.length <= Self::MOST {
+            return self.head;
+        }
+        let sum = self.sum.finalize();
+        let sum: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{} characters, {sum}", self.length)
+    }
+}
+
+/// The names of nets and parts are kept with every object that has them, so a longer one is
+/// refused.
+const LONGEST_NAME: usize = 1_000;
+
+fn short(name: &str, node: &Node) -> Result<String, Error> {
+    match name.len() <= LONGEST_NAME {
+        true => Ok(name.into()),
+        false => Err(Error::LimitExceeded {
+            limit: LimitKind::StringLength,
+            span: node.span,
+        }),
+    }
 }
 
 fn line(node: &Node, kind: ObjectKind, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
@@ -367,7 +411,7 @@ fn line(node: &Node, kind: ObjectKind, nets: &BTreeMap<i64, String>) -> Result<O
         ("end", place(to)),
         ("width", length(need(node, "width")?, 1)?),
         ("layer", words(node, layer)),
-        ("net", net(node, nets)),
+        ("net", net(node, nets)?),
         ("locked", yes_or_no(is_locked(node))),
     ]);
     if kind == ObjectKind::Arc {
@@ -392,7 +436,7 @@ fn via(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         ("size", length(need(node, "size")?, 1)?),
         ("drill", length(need(node, "drill")?, 1)?),
         ("layers", words(node, "layers")),
-        ("net", net(node, nets)),
+        ("net", net(node, nets)?),
         (
             "type",
             if sort.is_empty() {
@@ -428,9 +472,9 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
     let layer = field(node, "layer").map(|_| "layer").unwrap_or("layers");
     let name = |name: &str| field(node, name).map(written).unwrap_or_default();
     let mut corner = None;
-    let mut border = String::new();
+    let mut border = Written::default();
     // The border and the fill are long, so they are told by a sum over them.
-    let mut fill = String::new();
+    let mut fill = Written::default();
     for own in items(node) {
         match list_name(own) {
             Some("polygon") => {
@@ -441,15 +485,15 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
                         .map(|n| Ok((parse_mm_nm(value(n, 1)?)?, parse_mm_nm(value(n, 2)?)?)))
                         .transpose()?;
                 }
-                border += &written(own);
+                border.add(own);
             }
-            Some("filled_polygon") => fill += &written(own),
+            Some("filled_polygon") => fill.add(own),
             _ => {}
         }
     }
-    let shape = |text: &str| match text {
-        "" => "none".to_string(),
-        text => format!("{:016x}", sum(text.bytes())),
+    let shape = |own: Written| match own.length {
+        0 => "none".to_string(),
+        _ => own.finish(),
     };
     let mut fields = BTreeMap::from([
         ("name", name("name")),
@@ -457,12 +501,12 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         (
             "net",
             match field(node, "net_name") {
-                Some(own) => word(own, 1).to_owned(),
-                None => net(node, nets),
+                Some(own) => short(word(own, 1), own)?,
+                None => net(node, nets)?,
             },
         ),
         ("priority", name("priority")),
-        ("border", shape(&border)),
+        ("border", shape(border)),
         ("locked", yes_or_no(is_locked(node))),
     ]);
     if is_free {
@@ -471,7 +515,7 @@ fn zone(node: &Node, nets: &BTreeMap<i64, String>) -> Result<Object, Error> {
         fields.insert("clearance to pads", name("connect_pads"));
         fields.insert("least width", name("min_thickness"));
         fields.insert("fill settings", name("fill"));
-        fields.insert("saved fill", shape(&fill));
+        fields.insert("saved fill", shape(fill));
     }
     if fields["layers"].is_empty() {
         return Err(invalid("layers of a zone", node.span));

@@ -177,6 +177,42 @@ fn zones_say_what_is_different_and_not_every_point() {
     assert_eq!(kinds, [ObjectKind::Zone, ObjectKind::Keepout]);
 }
 
+/// One point of a long border is different, and so is one digit far behind the point.
+#[test]
+fn a_small_change_in_something_long_is_never_lost() {
+    let zone = |last: &str| {
+        let points: String = (0..5_000)
+            .map(|n| format!("(xy {n}.5 {})", n % 7))
+            .collect();
+        format!("(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (tstamp z) (polygon (pts {points} (xy {last}))))")
+    };
+    assert!(list(&zone("1 2"), &zone("1.0 2.000")).changes.is_empty());
+    assert_eq!(
+        rows(&list(&zone("1 2"), &zone("1 2.000001"))),
+        ["zone Modified  [border:>]"]
+    );
+}
+
+#[test]
+fn names_and_numbers_can_not_fill_the_memory() {
+    let read = |body: String| {
+        let head = "(kicad_pcb (version 20221018) (generator pcbnew) (general (thickness 1.6))";
+        let layers = r#"(layers (0 "F.Cu" signal) (31 "B.Cu" signal))"#;
+        objects(&parse(format!("{head} {layers} (setup) {body})").as_bytes()).unwrap())
+    };
+    let long = "N".repeat(100_000);
+    assert!(read(format!(
+        "(net 1 \"{long}\") {}",
+        track("a", "0 0", "1 0", 1)
+    ))
+    .is_err());
+    assert!(read(part(&long, "a", "0 0", "F.Cu", "")).is_err());
+    // Each of these has 300 digits if it is written out.
+    let huge = "1e300 ".repeat(200_000);
+    let pads = pad("1", "p", "0 0", &format!("(primitives {huge})"));
+    assert!(read(part("U1", "a", "0 0", "F.Cu", &pads)).is_ok());
+}
+
 #[test]
 fn rows_are_in_the_order_that_a_person_counts() {
     let all: String = ["C10", "C2", "R1", "C1"]

@@ -11,3 +11,4 @@ authors.workspace = true
 [dependencies]
 etchy-core = { path = "../etchy-core" }
 serde = { workspace = true, features = ["derive"] }
+sha2 = "0.10"
