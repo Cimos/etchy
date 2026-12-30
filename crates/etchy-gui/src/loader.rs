@@ -178,6 +178,17 @@ fn load_zip_capped(
         }
     };
     let mut board = board_from_bytes(read_files(&mut zip, &files, limit, total_limit)?)?;
+    if board.0.layers.is_empty() {
+        let has_board = zip
+            .file_names()
+            .flatten()
+            .any(|n| crate::sources::is_board_name(&n));
+        bail!(match has_board {
+            true =>
+                "the zip has no Gerbers but a KiCad board. Unzip it and open the .kicad_pcb file",
+            false => "the zip has no Gerber or drill files",
+        });
+    }
     board.2.extend(left_note(&entries, &sets));
     let twice = twice_note(&board.0);
     board.2.extend(twice);

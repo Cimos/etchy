@@ -66,6 +66,10 @@ pub(crate) fn segmented<T: PartialEq + Copy>(
 // fold into "More" and Open/Fit/Help never clip.
 /// Below this window width (pt) the right action cluster collapses into "More".
 pub(crate) const TIER_MORE_PX: f32 = 660.0;
+/// Below this width the window is that of a phone, and shows less in the top bar.
+pub(crate) const NARROW_PX: f32 = 520.0;
+/// The room that "10/13 layers changed" needs there.
+pub(crate) const NARROW_TOTALS_PX: f32 = 165.0;
 
 /// Hover text for the single-set chip that stands in for the mode picker (#466).
 pub(crate) const SINGLE_SET_MODE_TIP: &str =
