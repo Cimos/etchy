@@ -25,7 +25,7 @@ Linux packages, command-line archives and a container are on the
 [compare Altium releases](https://cimos.github.io/etchy/altium-compare.html) ·
 [docs](https://cimos.github.io/etchy/docs.html)
 
-> **Status: v0.9.3.** etchy would rather stop with an error than miss a change. What it can't do is
+> **Status: v0.9.4.** etchy would rather stop with an error than miss a change. What it can't do is
 > written down in [`docs/TRUST.md`](docs/TRUST.md). It is the successor of
 > [gerber-diff](https://github.com/Cimos/Gerber-Diff-Tool), which is frozen at v0.11.
 
@@ -89,7 +89,7 @@ only; a drill hole-count change still fails the gate.
 
 ```yaml
       - uses: actions/checkout@v4
-      - uses: Cimos/etchy@v0.9.3
+      - uses: Cimos/etchy@v0.9.4
         with:
           path: hardware/board.kicad_pcb   # or a folder with Gerbers
           comment: true
@@ -195,8 +195,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.9.3
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.3 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.9.4
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.4 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.
