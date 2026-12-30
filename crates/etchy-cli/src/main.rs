@@ -994,8 +994,7 @@ fn git_subdir(subdir: Option<&Path>) -> Result<&str> {
 
 /// The diff's report plus the loaders' warnings: layer-classification
 /// cross-checks (#239), old rev then new, and the coordinate-format check. A
-/// conflict repeated on both revisions is reported once per side, tagged by
-/// revision so it's clear which pack the mismatch is in.
+/// Each says which revision it is about, and one that is about both is there once.
 fn report_with_load_warnings(
     diff: &etchy_core::BoardDiff,
     old_warnings: Vec<String>,
@@ -1004,11 +1003,8 @@ fn report_with_load_warnings(
     new_format: Option<GerberFormat>,
 ) -> DiffReport {
     let mut report = diff.report.clone();
-    for (rev, ws) in [("old", old_warnings), ("new", new_warnings)] {
-        for w in ws {
-            report.warnings.push(format!("{rev} {w}"));
-        }
-    }
+    let loaded = etchy_core::warnings_of_both(&old_warnings, &new_warnings);
+    report.warnings.extend(loaded);
     if let (Some(o), Some(n)) = (old_format, new_format) {
         if let Some(w) = coordinate_mismatch_warning(&o, &n) {
             report.warnings.push(w);

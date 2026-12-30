@@ -9,11 +9,13 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
-## [0.9.3] - 2026-12-30
-
 ### Added
 - The web viewer is online: https://cimos.github.io/etchy/online.html. It compares two boards in the browser, and the files stay
   on the computer.
+
+### Changed
+- A warning about both boards is given once, as "old and new", instead of twice. Without KiCad, there is no warning any more
+  about dimensions on layers that are not compared.
 
 ### Fixed
 - Without KiCad, boards saved by the development versions before KiCad 9 and 10 are read too, with a warning. Some of the demo
