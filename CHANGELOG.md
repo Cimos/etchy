@@ -9,6 +9,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- Viewer: a zipped KiCad project opens, also one downloaded from GitHub. If there are Gerbers in the zip, those are compared.
+
 ## [0.9.4] - 2026-12-30
 
 ### Added

@@ -57,6 +57,28 @@ pub(crate) fn board_from_kicad_file(
     })
 }
 
+/// Reads a zip in memory: Gerbers, or a KiCad project with one board.
+fn board_from_zip(
+    label: String,
+    bytes: Vec<u8>,
+    allow_unfilled_zones: bool,
+) -> anyhow::Result<LoadedBoard> {
+    if let Some(own) = loader::board_in_zip(&bytes)? {
+        let board = board_from_kicad_file(label, &own.bytes, allow_unfilled_zones, own.rules);
+        return Ok(board?);
+    }
+    let (board, fmt, warnings) = loader::load_zip(bytes)?;
+    Ok(LoadedBoard {
+        kicad: None,
+        label,
+        board,
+        fmt,
+        warnings,
+        #[cfg(not(target_arch = "wasm32"))]
+        native: None,
+    })
+}
+
 /// How the user's KiCad read a board.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct NativeInfo {
@@ -305,17 +327,7 @@ pub(crate) fn compute_diff(
         (LoadedSource::Board(o), LoadedSource::Board(n)) => {
             #[cfg(not(target_arch = "wasm32"))]
             let (o, n) = &with_one_reader(o, n)?;
-            #[cfg(not(target_arch = "wasm32"))]
             check_same_kind(o, n)?;
-            #[cfg(target_arch = "wasm32")]
-            if o.kicad.is_some() != n.kicad.is_some() {
-                anyhow::bail!(
-                    "a KiCad board can only be compared with another KiCad board, and one of {} \
-                     and {} is not",
-                    o.label,
-                    n.label
-                );
-            }
             let list = objects::ObjectList::new(o, n).map(Box::new);
             Ok(ComputedDiff::Board(diff_from_sources(o, n)?, list))
         }
@@ -387,20 +399,33 @@ fn with_one_reader(
 
 /// Two boards have to be plotted by the same KiCad, or both be Gerbers that were
 /// exported before. Otherwise they differ everywhere.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check_same_kind(old: &LoadedBoard, new: &LoadedBoard) -> anyhow::Result<()> {
-    let (native, other) = match (&old.native, &new.native) {
-        (None, None) => return Ok(()),
-        (Some(o), Some(n)) if o.read_with == n.read_with => return Ok(()),
-        (Some(o), Some(n)) => anyhow::bail!(
-            "{} was read with {} and {} with {}; open both again to read them with the same one",
-            old.label,
-            o.read_with,
-            new.label,
-            n.read_with
-        ),
-        (Some(_), None) => (old, new),
-        (None, Some(_)) => (new, old),
+    let is_kicad = |board: &LoadedBoard| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if board.native.is_some() {
+            return true;
+        }
+        board.kicad.is_some()
+    };
+    let (native, other) = match (is_kicad(old), is_kicad(new)) {
+        (true, false) => (old, new),
+        (false, true) => (new, old),
+        _ => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some(o), Some(n)) = (&old.native, &new.native) {
+                if o.read_with != n.read_with {
+                    anyhow::bail!(
+                        "{} was read with {} and {} with {}; open both again to read them with \
+                         the same one",
+                        old.label,
+                        o.read_with,
+                        new.label,
+                        n.read_with
+                    );
+                }
+            }
+            return Ok(());
+        }
     };
     anyhow::bail!(
         "a KiCad board can only be compared with another KiCad board, but {} is one and {} is \
@@ -858,8 +883,8 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
         }
         (1, true) => {
             let (name, bytes) = zips.pop().expect("len checked above");
-            let loaded = loader::load_zip(bytes)?;
-            Ok(DroppedSources::One(board_source(loaded, name_label(&name))))
+            let board = board_from_zip(name_label(&name), bytes, false)?;
+            Ok(DroppedSources::One(LoadedSource::Board(board)))
         }
         (2, true) => {
             // Two packs at once fill both sides (#325); name order decides
@@ -867,11 +892,13 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
             zips.sort_by(|a, b| opening::revision_cmp(&a.0, &b.0));
             let (new_name, new_bytes) = zips.pop().expect("len checked above");
             let (old_name, old_bytes) = zips.pop().expect("len checked above");
-            let old = loader::load_zip(old_bytes)?;
-            let new = loader::load_zip(new_bytes)?;
+            let read = |name: &str, bytes| {
+                let board = board_from_zip(name_label(name), bytes, false);
+                board.map_err(|e| anyhow::anyhow!("{name}: {e}"))
+            };
             Ok(DroppedSources::Pair {
-                old: board_source(old, name_label(&old_name)),
-                new: board_source(new, name_label(&new_name)),
+                old: LoadedSource::Board(read(&old_name, old_bytes)?),
+                new: LoadedSource::Board(read(&new_name, new_bytes)?),
             })
         }
         (n, true) => anyhow::bail!("{n} zip files dropped together — {DROP_SHAPE_HINT}"),
@@ -1137,6 +1164,18 @@ pub(crate) fn load_source_any(
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
     {
+        // A zipped KiCad project has no files that KiCad could plot, so etchy reads the board.
+        let bytes = loader::read_zip_file(path)?;
+        if let Some(own) = loader::board_in_zip(&bytes)? {
+            let allowed = how.allow_unfilled_zones;
+            return match board_from_kicad_file(label, &own.bytes, allowed, own.rules) {
+                Ok(board) => Ok(LoadedSource::Board(board)),
+                Err(e @ etchy_kicad::LoadError::Unfilled(_)) => {
+                    Err(etchy_convert::ConvertError::UnfilledZones(e.to_string()).into())
+                }
+                Err(e) => Err(e.into()),
+            };
+        }
         let zip = std::sync::Arc::new(loader::read_release(path)?);
         if zip.sets.iter().all(|s| s.board.is_err()) {
             let error = zip.sets.iter().find_map(|s| s.board.as_ref().err());

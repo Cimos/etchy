@@ -242,13 +242,101 @@ fn files_with_nothing_to_compare_are_refused() {
     };
     let said = refused(vec![("a.zip".into(), zip("notes.txt"))]);
     assert!(said.contains("no Gerber or drill files"), "{said}");
-    let said = refused(vec![("a.zip".into(), zip("hw/main.kicad_pcb"))]);
-    assert!(said.contains("Unzip it"), "{said}");
     let said = refused(vec![
         ("a.zip".into(), zip_pack("a-F_Cu.gtl")),
         ("main.kicad_pcb".into(), text()),
     ]);
     assert!(said.contains("can't be compared with Gerbers"), "{said}");
+}
+
+const KICAD: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../corpus/native/kicad/fixtures/kicad7/pads.kicad_pcb"
+);
+
+fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let how = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in files {
+        zip.start_file(*name, how).unwrap();
+        std::io::Write::write_all(&mut zip, bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// A project as people zip it, or download it from GitHub.
+#[test]
+fn a_zipped_kicad_project_opens_its_board() {
+    use super::{files_to_sources, DroppedSources, LoadedSource};
+    let board = std::fs::read(KICAD).unwrap();
+    let models: Vec<String> = (0..1_200).map(|n| format!("hw/3d/{n}.step")).collect();
+    let mut files: Vec<(&str, &[u8])> = models.iter().map(|m| (m.as_str(), &b"x"[..])).collect();
+    files.extend([
+        ("hw/main.kicad_pcb", &board[..]),
+        ("hw/main.kicad_dru", b"(version 1)"),
+        ("hw/_autosave-main.kicad_pcb", b"old"),
+        ("hw/main-backups/main.kicad_pcb", b"old"),
+        ("__MACOSX/hw/._main.kicad_pcb", b"x"),
+        ("hw/main.kicad_sch", b"(kicad_sch)"),
+    ]);
+    let drop = |files: Vec<(&str, Vec<u8>)>| {
+        files_to_sources(files.into_iter().map(|(n, b)| (n.into(), b)).collect())
+    };
+    let zip = zip_of(&files);
+    let both = drop(vec![("rev-a.zip", zip.clone()), ("rev-b.zip", zip)]).unwrap();
+    let DroppedSources::Pair { old, new } = both else {
+        panic!("two zips are two sides");
+    };
+    let (LoadedSource::Board(old), LoadedSource::Board(new)) = (old, new) else {
+        panic!("boards");
+    };
+    assert_eq!((&*old.label, &*new.label), ("rev-a", "rev-b"));
+    let own = old.kicad.as_ref().unwrap();
+    assert!(own.is_own && own.rules.as_deref() == Some("(version 1)"));
+    let diff = super::diff_from_sources(&old, &new).unwrap();
+    assert!(diff.report.totals.layers_total > 3 && !diff.report.any_changes);
+
+    // Gerbers are what gets made, so they go first.
+    let with = zip_of(&[("main.kicad_pcb", &board), ("fab/a-F_Cu.gtl", MIN_GERBER)]);
+    let Ok(DroppedSources::One(LoadedSource::Board(gerbers))) = drop(vec![("a.zip", with)]) else {
+        panic!("one set of Gerbers");
+    };
+    assert!(gerbers.kicad.is_none());
+    // And they are not compared with a board.
+    let error = super::check_same_kind(&gerbers, &old)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("only be compared with another KiCad board"),
+        "{error}"
+    );
+
+    let two = zip_of(&[("a/one.kicad_pcb", &board), ("b/two.kicad_pcb", &board)]);
+    let Err(error) = drop(vec![("a.zip", two)]) else {
+        panic!("nobody knows which one is meant");
+    };
+    let error = error.to_string();
+    assert!(
+        error.contains("2 KiCad boards: a/one.kicad_pcb, b/two.kicad_pcb"),
+        "{error}"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_zipped_kicad_project_opens_from_a_path() {
+    let folder = std::env::temp_dir().join(format!("etchy-zipped-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("project.zip");
+    let board = std::fs::read(KICAD).unwrap();
+    std::fs::write(&path, zip_of(&[("hw/main.kicad_pcb", &board)])).unwrap();
+    let how = super::ReadHow::default();
+    let own = super::load_source_any(&path, "project".into(), &how).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let super::LoadedSource::Board(own) = own else {
+        panic!("a board");
+    };
+    assert!(own.kicad.unwrap().is_own && own.board.layers.len() > 3);
 }
 
 // #325 native: two dropped zip paths load both sides, old = first by name.

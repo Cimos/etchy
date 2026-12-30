@@ -179,20 +179,92 @@ fn load_zip_capped(
     };
     let mut board = board_from_bytes(read_files(&mut zip, &files, limit, total_limit)?)?;
     if board.0.layers.is_empty() {
-        let has_board = zip
-            .file_names()
-            .flatten()
-            .any(|n| crate::sources::is_board_name(&n));
-        bail!(match has_board {
-            true =>
-                "the zip has no Gerbers but a KiCad board. Unzip it and open the .kicad_pcb file",
-            false => "the zip has no Gerber or drill files",
-        });
+        bail!("the zip has no Gerber or drill files");
     }
     board.2.extend(left_note(&entries, &sets));
     let twice = twice_note(&board.0);
     board.2.extend(twice);
     Ok(board)
+}
+
+/// A KiCad board from a zip, and the design rules beside it.
+pub(crate) struct ZippedBoard {
+    pub bytes: Vec<u8>,
+    pub rules: Option<String>,
+}
+
+/// The names in the zip of a whole repository, which often has a library of models in it.
+const MAX_NAMES: usize = 50_000;
+
+/// The KiCad board of a zipped project. `None` if there is none, or if the zip has Gerbers, as
+/// those are what gets made. In a zip with too many files for a set of Gerbers only a board counts.
+///
+/// # Errors
+/// If there are several boards, as it is not clear which one is meant.
+pub(crate) fn board_in_zip(bytes: &[u8]) -> Result<Option<ZippedBoard>> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("reading zip archive")?;
+    if zip.len() > MAX_NAMES {
+        bail!(
+            "zip has {} entries, over the limit of {MAX_NAMES}",
+            zip.len()
+        );
+    }
+    let mut names = Vec::new();
+    for name in zip.file_names() {
+        names.push(
+            name.context("reading the names in the zip")?
+                .replace('\\', "/"),
+        );
+    }
+    // What KiCad saves by itself, and what macOS adds.
+    let is_own = |path: &str| {
+        let mut parts = path.split('/').rev();
+        let file = parts.next().unwrap_or_default();
+        let is_copy = |folder: &str| folder.ends_with("-backups") || folder == "__MACOSX";
+        !file.starts_with("_autosave-") && !file.starts_with("._") && !parts.any(is_copy)
+    };
+    let is_board = |path: &str| crate::sources::is_board_name(path) && is_own(path);
+    let found: Vec<usize> = (0..names.len()).filter(|n| is_board(&names[*n])).collect();
+    if found.is_empty() || (zip.len() <= MAX_ZIP_ENTRIES && has_gerbers(bytes.to_vec())?) {
+        return Ok(None);
+    }
+    let [at] = found[..] else {
+        let mut some: Vec<&str> = found.iter().map(|n| names[*n].as_str()).collect();
+        some.sort_unstable();
+        let more = match some.len() {
+            0..=3 => String::new(),
+            n => format!(" and {} more", n - 3),
+        };
+        some.truncate(3);
+        bail!(
+            "the zip has {} KiCad boards: {}{more}. Unzip it and open one of them",
+            found.len(),
+            some.join(", ")
+        );
+    };
+    let mut read = |at: usize| -> Result<Vec<u8>> {
+        let mut entry = zip.by_index(at).context("reading the board in the zip")?;
+        let declared = entry.size();
+        let limit = MAX_LAYER_FILE_BYTES;
+        read_entry(&mut entry, &names[at], declared, limit, limit)
+    };
+    let board = read(at)?;
+    let stem = &names[at][..names[at].len() - ".kicad_pcb".len()];
+    let beside = format!("{stem}.kicad_dru");
+    let rules = names.iter().position(|name| *name == beside);
+    let rules = rules.map(read).transpose()?;
+    Ok(Some(ZippedBoard {
+        bytes: board,
+        rules: rules.map(|text| String::from_utf8_lossy(&text).into_owned()),
+    }))
+}
+
+/// Whether there is a Gerber or drill file in a zip.
+fn has_gerbers(bytes: Vec<u8>) -> Result<bool> {
+    let mut zip = open_zip(bytes, MAX_ZIP_ENTRIES)?;
+    let (entries, _) = scan(&mut zip, MAX_LAYER_FILE_BYTES, MAX_TOTAL_BYTES)?;
+    let is_made = |e: &Entry| matches!(e.sort, Sort::Gerber | Sort::Drill);
+    Ok(entries.iter().any(is_made))
 }
 
 type Zip = zip::ZipArchive<Cursor<Vec<u8>>>;
@@ -413,9 +485,9 @@ pub(crate) struct ReadZip {
     pub inventory: Inventory,
 }
 
-/// Reads every set of a zip on disk. One that can't be read does not stop the others.
+/// The bytes of a zip on disk that is not too large.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
+pub(crate) fn read_zip_file(path: &Path) -> Result<Vec<u8>> {
     let len = path
         .metadata()
         .with_context(|| format!("reading metadata for {}", path.display()))?
@@ -426,8 +498,13 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
             path.display()
         );
     }
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut zip = open_zip(bytes, MAX_ZIP_ENTRIES)?;
+    std::fs::read(path).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Reads every set of a zip on disk. One that can't be read does not stop the others.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
+    let mut zip = open_zip(read_zip_file(path)?, MAX_ZIP_ENTRIES)?;
     let (entries, mut found) = scan(&mut zip, MAX_LAYER_FILE_BYTES, MAX_TOTAL_BYTES)?;
     let note = left_note(&entries, &found);
     let is_one = found.is_empty();
