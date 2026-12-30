@@ -11,6 +11,7 @@ use etchy_core::geo::{Contour, PolygonSet, Pt};
 use etchy_core::geom;
 use etchy_core::DrillTools;
 
+use crate::board::is_drawing;
 use crate::joints::{self, Joint, Shape};
 use crate::text::{self, Style};
 use crate::{
@@ -90,10 +91,23 @@ pub struct NotDrawn {
 /// # Errors
 /// If a record or one of its fields is not known, or a value makes no sense.
 pub fn draw(board: &ParsedBoard) -> Result<Drawn, Error> {
-    draw_with_limit(board, MOST_POINTS)
+    draw_with(board, MOST_POINTS, true)
 }
 
-pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result<Drawn, Error> {
+/// [`draw`] for a comparison: a layer that is not compared, such as `F.Fab`, only gets the first of
+/// its shapes, which says that there is something on it. All of them can take most of the time.
+///
+/// # Errors
+/// As [`draw`], but it does not matter how much is on such a layer.
+pub fn draw_compared(board: &ParsedBoard) -> Result<Drawn, Error> {
+    draw_with(board, MOST_POINTS, false)
+}
+
+pub(crate) fn draw_with(
+    board: &ParsedBoard,
+    most_points: usize,
+    has_drawings: bool,
+) -> Result<Drawn, Error> {
     let tables = decode_tables(board)?;
     let producer = tables.profile.producer_major;
     let setup = tables.setup.raw.as_list().unwrap_or_default();
@@ -145,6 +159,15 @@ pub(crate) fn draw_with_limit(board: &ParsedBoard, most_points: usize) -> Result
         }
     }
     sheet.add_used_copper()?;
+    if !has_drawings {
+        for layer in tables.layers.iter().filter(|l| is_drawing(&l.kind)) {
+            if let Some(own) = sheet.on.get_mut(layer.internal_name.as_str()) {
+                let has_area = |c: &Contour| !etchy_core::merge(std::slice::from_ref(c)).is_empty();
+                let first = own.iter().position(has_area);
+                *own = first.map(|n| own.swap_remove(n)).into_iter().collect();
+            }
+        }
+    }
     let drills = sheet.holes.values().map(|(contours, _)| contours);
     for contours in sheet.on.values().chain(drills) {
         etchy_core::check_tangle(contours).map_err(|_| too_much(board.root.span))?;

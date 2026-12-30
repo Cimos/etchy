@@ -66,6 +66,11 @@ pub fn without_drawings(board: &mut Board) -> Vec<String> {
     names
 }
 
+/// Whether a layer is not made, and so is not compared.
+pub(crate) fn is_drawing(kind: &LayerKind) -> bool {
+    kind_of(kind) == Kind::Documentation
+}
+
 fn kind_of(kind: &LayerKind) -> Kind {
     match kind {
         LayerKind::TopCopper => Kind::TopCopper,
