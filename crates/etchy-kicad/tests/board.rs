@@ -273,3 +273,28 @@ fn what_is_not_drawn_matters_only_on_layers_that_are_compared() {
     );
     assert!(silk.left_out.is_empty());
 }
+
+/// KiCad 9 and 10 read a margin of 0 as none at all in files up to 20240201.
+#[test]
+fn a_margin_of_zero_goes_by_the_date_of_the_file() {
+    let mask = |date: &str| {
+        let text = format!(
+            "(kicad_pcb (version {date}) (generator \"pcbnew\") (general (thickness 1.6)) \
+             (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (39 \"F.Mask\" user) (44 \"Edge.Cuts\" user)) \
+             (setup (pad_to_mask_clearance 0.2)) (net 0 \"\") \
+             (footprint \"a\" (at 0 0) (layer \"F.Cu\") (pad \"1\" smd rect (at 5 5) (size 1 1) \
+             (layers \"F.Cu\" \"F.Mask\") (solder_mask_margin 0))))"
+        );
+        let board = etchy_kicad::load(text.as_bytes(), true).unwrap().board;
+        let mask = board.layers.iter().find(|l| l.label == "F.Mask").unwrap();
+        mask.geometry.area_mm2()
+    };
+    for (date, is_none) in [
+        ("20240108", true),
+        ("20240201", true),
+        ("20240202", false),
+        ("20241229", false),
+    ] {
+        assert_eq!(mask(date) > 1.5, is_none, "{date}: {}", mask(date));
+    }
+}

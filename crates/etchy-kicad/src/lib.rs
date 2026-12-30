@@ -1555,7 +1555,8 @@ mod text;
 pub use board::{as_board, match_layers, without_drawings};
 pub use draw::{draw, draw_compared, Drawn, DrawnLayer, Holes, NotDrawn, UNFILLED};
 pub use load::{
-    load, plot_settings, rules_warning, LoadError, LoadedBoard, FILL_NOT_CHECKED, READER,
+    boards_in, boards_note, load, plot_settings, rules_warning, LoadError, LoadedBoard,
+    FILL_NOT_CHECKED, READER,
 };
 pub use objects::{
     compare_objects, millimetres, objects, Change, FieldChange, Object, ObjectChanges, ObjectKind,

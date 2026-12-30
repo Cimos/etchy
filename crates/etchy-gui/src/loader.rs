@@ -115,7 +115,10 @@ pub fn load_board(dir: &Path) -> Result<(Board, Option<etchy_core::GerberFormat>
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         files.push((name, bytes));
     }
-    board_from_bytes(files)
+    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    let mut board = board_from_bytes(files)?;
+    board.2.extend(etchy_kicad::boards_note(&names));
+    Ok(board)
 }
 
 /// A file's basename as its layer label. Lossy, never empty-on-failure: a
@@ -182,6 +185,7 @@ fn load_zip_capped(
         bail!("the zip has no Gerber or drill files");
     }
     board.2.extend(left_note(&entries, &sets));
+    board.2.extend(etchy_kicad::boards_note(&names_in(&zip)?));
     let twice = twice_note(&board.0);
     board.2.extend(twice);
     Ok(board)
@@ -209,22 +213,8 @@ pub(crate) fn board_in_zip(bytes: &[u8]) -> Result<Option<ZippedBoard>> {
             zip.len()
         );
     }
-    let mut names = Vec::new();
-    for name in zip.file_names() {
-        names.push(
-            name.context("reading the names in the zip")?
-                .replace('\\', "/"),
-        );
-    }
-    // What KiCad saves by itself, and what macOS adds.
-    let is_own = |path: &str| {
-        let mut parts = path.split('/').rev();
-        let file = parts.next().unwrap_or_default();
-        let is_copy = |folder: &str| folder.ends_with("-backups") || folder == "__MACOSX";
-        !file.starts_with("_autosave-") && !file.starts_with("._") && !parts.any(is_copy)
-    };
-    let is_board = |path: &str| crate::sources::is_board_name(path) && is_own(path);
-    let found: Vec<usize> = (0..names.len()).filter(|n| is_board(&names[*n])).collect();
+    let names = names_in(&zip)?;
+    let found = etchy_kicad::boards_in(&names);
     if found.is_empty() || (zip.len() <= MAX_ZIP_ENTRIES && has_gerbers(bytes.to_vec())?) {
         return Ok(None);
     }
@@ -259,12 +249,33 @@ pub(crate) fn board_in_zip(bytes: &[u8]) -> Result<Option<ZippedBoard>> {
     }))
 }
 
-/// Whether there is a Gerber or drill file in a zip.
+/// Whether there is a Gerber in a zip. Holes on their own are not a board, so they do not count.
 fn has_gerbers(bytes: Vec<u8>) -> Result<bool> {
+    const START: u64 = 64 * 1024;
     let mut zip = open_zip(bytes, MAX_ZIP_ENTRIES)?;
-    let (entries, _) = scan(&mut zip, MAX_LAYER_FILE_BYTES, MAX_TOTAL_BYTES)?;
-    let is_made = |e: &Entry| matches!(e.sort, Sort::Gerber | Sort::Drill);
-    Ok(entries.iter().any(is_made))
+    for at in 0..zip.len() {
+        let entry = zip.by_index(at).context("reading a file in the zip")?;
+        let mut start = Vec::new();
+        entry
+            .take(START)
+            .read_to_end(&mut start)
+            .context("reading a file in the zip")?;
+        if etchy_core::looks_like_gerber(&start) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn names_in<R: Read + std::io::Seek>(zip: &zip::ZipArchive<R>) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for name in zip.file_names() {
+        names.push(
+            name.context("reading the names in the zip")?
+                .replace('\\', "/"),
+        );
+    }
+    Ok(names)
 }
 
 type Zip = zip::ZipArchive<Cursor<Vec<u8>>>;
@@ -507,6 +518,7 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
     let mut zip = open_zip(read_zip_file(path)?, MAX_ZIP_ENTRIES)?;
     let (entries, mut found) = scan(&mut zip, MAX_LAYER_FILE_BYTES, MAX_TOTAL_BYTES)?;
     let note = left_note(&entries, &found);
+    let kicad = etchy_kicad::boards_note(&names_in(&zip)?);
     let is_one = found.is_empty();
     if is_one {
         found.push(PackSet::whole(&entries, zip.len()));
@@ -551,6 +563,7 @@ pub(crate) fn read_release(path: &Path) -> Result<ReadZip> {
         };
         let board = board.map(|(board, fmt, mut warnings)| {
             warnings.extend(note.clone());
+            warnings.extend(kicad.clone());
             warnings.extend(twice_note(&board));
             (board, fmt, warnings)
         });

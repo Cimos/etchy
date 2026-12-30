@@ -1102,7 +1102,10 @@ fn board_from_files(
             );
         }
     }
-    Ok(etchy_core::board_from_bytes(files)?)
+    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    let mut board = etchy_core::board_from_bytes(files)?;
+    board.2.extend(etchy_kicad::boards_note(&names));
+    Ok(board)
 }
 
 /// Walk a directory (one level) and load it as a revision.

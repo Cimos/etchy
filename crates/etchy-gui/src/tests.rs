@@ -292,7 +292,8 @@ fn a_zipped_kicad_project_opens_its_board() {
     };
     assert_eq!((&*old.label, &*new.label), ("rev-a", "rev-b"));
     let own = old.kicad.as_ref().unwrap();
-    assert!(own.is_own && own.rules.as_deref() == Some("(version 1)"));
+    let rules = matches!(&own.rules, super::sources::Rules::Known(Some(r)) if r == "(version 1)");
+    assert!(own.is_own && rules);
     let diff = super::diff_from_sources(&old, &new).unwrap();
     assert!(diff.report.totals.layers_total > 3 && !diff.report.any_changes);
 
@@ -302,6 +303,43 @@ fn a_zipped_kicad_project_opens_its_board() {
         panic!("one set of Gerbers");
     };
     assert!(gerbers.kicad.is_none());
+    // The board can have changed since, so nobody may think that it was compared.
+    let said = gerbers.warnings.join(" ");
+    assert!(
+        said.contains("main.kicad_pcb: a KiCad board beside the Gerbers"),
+        "{said}"
+    );
+    // Holes on their own are no Gerbers, and a large model does not get in the way.
+    let model = vec![b' '; 101 * 1024 * 1024];
+    let drill = b"M48\nMETRIC\nT1C0.3\n%\nT1\nX1.0Y1.0\nM30\n";
+    let files: [(&str, &[u8]); 3] = [
+        ("main.kicad_pcb", &board),
+        ("fab/a.drl", drill),
+        ("3d/usb.wrl", &model),
+    ];
+    let Ok(DroppedSources::One(LoadedSource::Board(own))) = drop(vec![("a.zip", zip_of(&files))])
+    else {
+        panic!("the board");
+    };
+    assert!(own.kicad.is_some() && own.board.layers.len() > 3);
+    // The same without a zip.
+    let error = |files| drop(files).map(|_| ()).unwrap_err().to_string();
+    let own = || ("a.kicad_pcb", board.clone());
+    for more in [
+        vec![("a.kicad_dru", b"(version 1)".to_vec())],
+        vec![own(), own()],
+    ] {
+        let said = error([vec![own()], more].concat());
+        assert!(said.contains("one KiCad board for each side"), "{said}");
+    }
+    let beside = drop(vec![own(), ("a-F_Cu.gtl", MIN_GERBER.to_vec())]).unwrap();
+    let DroppedSources::One(LoadedSource::Board(beside)) = beside else {
+        panic!("one set of Gerbers");
+    };
+    assert!(beside
+        .warnings
+        .join(" ")
+        .contains("a.kicad_pcb: a KiCad board beside"));
     // And they are not compared with a board.
     let error = super::check_same_kind(&gerbers, &old)
         .unwrap_err()
@@ -329,9 +367,19 @@ fn a_zipped_kicad_project_opens_from_a_path() {
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("project.zip");
     let board = std::fs::read(KICAD).unwrap();
-    std::fs::write(&path, zip_of(&[("hw/main.kicad_pcb", &board)])).unwrap();
     let how = super::ReadHow::default();
-    let own = super::load_source_any(&path, "project".into(), &how).unwrap();
+    let load = |path: &std::path::Path| super::load_source_any(path, "project".into(), &how);
+    // An empty folder is no board on which everything is gone.
+    assert!(load(&folder).is_err());
+    std::fs::write(&path, zip_of(&[("hw/main.kicad_pcb", &board)])).unwrap();
+    let own = load(&path).unwrap();
+    let both = zip_of(&[("main.kicad_pcb", &board), ("fab/a-F_Cu.gtl", MIN_GERBER)]);
+    std::fs::write(&path, both).unwrap();
+    let super::LoadedSource::Release(both) = load(&path).unwrap() else {
+        panic!("a set of Gerbers");
+    };
+    let said = both.board(0).unwrap().warnings.join(" ");
+    assert!(said.contains("a KiCad board beside the Gerbers"), "{said}");
     std::fs::remove_dir_all(&folder).unwrap();
     let super::LoadedSource::Board(own) = own else {
         panic!("a board");

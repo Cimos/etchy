@@ -240,7 +240,13 @@ mod tests {
     }
 
     fn board(label: &str, body: &str) -> LoadedBoard {
-        board_from_kicad_file(label.into(), &file(20221018, body), false, None).unwrap()
+        board_from_kicad_file(
+            label.into(),
+            &file(20221018, body),
+            false,
+            crate::sources::Rules::NotGiven,
+        )
+        .unwrap()
     }
 
     fn via(x: u32) -> String {
@@ -334,7 +340,7 @@ mod tests {
             objects: Ok(Vec::new()),
             is_own: false,
             has_fills: false,
-            rules: None,
+            rules: crate::sources::Rules::NotGiven,
             left_out: Vec::new(),
         }));
         plotted.native = Some(std::sync::Arc::new(NativeInfo {

@@ -5,7 +5,14 @@ on:
     branches: [main]
     paths:
       - "site/**"
-      - "crates/etchy-gui/index.html"
+      # The viewer on the site is built from these.
+      - "crates/etchy-gui/**"
+      - "crates/etchy-core/**"
+      - "crates/etchy-kicad/**"
+      - "crates/etchy-pdf/**"
+      - "crates/etchy-circuit/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
