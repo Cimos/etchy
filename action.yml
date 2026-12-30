@@ -42,9 +42,9 @@ inputs:
     default: "false"
   version:
     description: >-
-      etchy release to run, as a tag like v0.9.4, or "latest". Empty (the
+      etchy release to run, as a tag like v0.9.5, or "latest". Empty (the
       default) uses the tag the Action itself is pinned to (`uses:
-      Cimos/etchy@v0.9.4` runs v0.9.4), or the latest release when the Action
+      Cimos/etchy@v0.9.5` runs v0.9.5), or the latest release when the Action
       is used at a branch or SHA.
     required: false
     default: ""

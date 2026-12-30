@@ -111,9 +111,13 @@ pub(crate) fn draw_with(
     let tables = decode_tables(board)?;
     let producer = tables.profile.producer_major;
     let setup = tables.setup.raw.as_list().unwrap_or_default();
+    // Up to KiCad 8 and in the first versions after it, a margin of 0 means that it comes from the
+    // next level.
+    let zero_counts = producer > 8 && board.header.version.as_str() > "20240201";
     let mut sheet = Sheet {
         producer,
-        board: Margins::of(setup, &BOARD_MARGINS, producer)?,
+        zero_counts,
+        board: Margins::of(setup, &BOARD_MARGINS, zero_counts)?,
         covers_vias: {
             let usual = !crate::load::opens_vias(&board.root, producer);
             covers(setup).map(|(a, b)| (a.unwrap_or(usual), b.unwrap_or(usual)))?
@@ -349,7 +353,7 @@ const OWN_MARGINS: [&[&str]; 3] = [
 ];
 
 impl Margins {
-    fn of(items: &[Node], names: &[&[&str]; 3], producer: u8) -> Result<Self, Error> {
+    fn of(items: &[Node], names: &[&[&str]; 3], zero_counts: bool) -> Result<Self, Error> {
         let find = |names: &[&str]| -> Result<Option<&Node>, Error> {
             let mut found = items
                 .iter()
@@ -359,8 +363,7 @@ impl Margins {
                 (first, None) => Ok(first),
             }
         };
-        // Up to KiCad 8, none at all means that it comes from the next level.
-        let is_given = |v: &f64| producer > 8 || *v != 0.0;
+        let is_given = |v: &f64| zero_counts || *v != 0.0;
         let nm = |names: &[&str]| -> Result<Option<f64>, Error> {
             let Some(node) = find(names)? else {
                 return Ok(None);
@@ -475,6 +478,8 @@ struct Pen {
 struct Sheet<'a> {
     /// The KiCad that saved the board, such as 9.
     producer: u8,
+    /// Whether a margin of 0 is one, and not the sign for none.
+    zero_counts: bool,
     on: BTreeMap<&'a str, Vec<Contour>>,
     board: Margins,
     /// Whether vias are covered by the mask in front and on the back.
@@ -626,7 +631,7 @@ impl Sheet<'_> {
         let place = Place::new(point(at, 1)?, degrees);
         let (x, y) = place.at;
         self.parts.push((Pt::new(x as i64, y as i64), degrees));
-        let margins = Margins::of(items, &OWN_MARGINS, self.producer)?.or(self.board);
+        let margins = Margins::of(items, &OWN_MARGINS, self.zero_counts)?.or(self.board);
         // What is on these is for the footprint editor only.
         let private = items
             .iter()
@@ -1323,7 +1328,7 @@ impl Sheet<'_> {
         let own = Margins::of(
             node.as_list().unwrap_or_default(),
             &OWN_MARGINS,
-            self.producer,
+            self.zero_counts,
         )?;
         let margins = match copper.contains(&true) {
             true => own.or(margins),

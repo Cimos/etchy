@@ -611,7 +611,8 @@ fn no_program_of_a_design_is_run() {
     assert!(mark.exists());
 }
 
-/// A folder of Gerbers is read as before, also with a board in it, and with no KiCad.
+/// A folder of Gerbers is read as before, also with a board in it, and with no KiCad. It only says
+/// that the board is not compared.
 #[test]
 fn folder_with_a_board_file_reads_the_gerbers() {
     let _one = one_at_a_time();
@@ -621,11 +622,23 @@ fn folder_with_a_board_file_reads_the_gerbers() {
     assert_eq!(before.code, 1, "{before:?}");
     b.write("plots-old/gerbers/main.kicad_pcb", &b.read(PAIR[0]));
     let after = run(b.0.path(), None, &[&folders[..], &["--json"]].concat());
-    assert_eq!(before.stdout, after.stdout);
+    let parts = |ran: &Ran| {
+        let mut report: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+        let warnings = report["warnings"].take().to_string();
+        (report, warnings)
+    };
+    let (before, after) = (parts(&before), parts(&after));
+    assert_eq!(before.0, after.0);
+    assert!(!before.1.contains("main.kicad_pcb"), "{}", before.1);
+    assert!(
+        after.1.contains("old main.kicad_pcb: a KiCad board beside"),
+        "{}",
+        after.1
+    );
     // And a folder that is named like a board.
     fs::rename(b.path("plots-old/gerbers"), b.path("x.kicad_pcb")).unwrap();
     let named = run(b.0.path(), None, &["x.kicad_pcb", folders[1], "--json"]);
-    assert_eq!(before.stdout, named.stdout);
+    assert_eq!(after, parts(&named));
 }
 
 /// `snapshots/gerber.json` was written by etchy 0.4.0. A change of the format that is

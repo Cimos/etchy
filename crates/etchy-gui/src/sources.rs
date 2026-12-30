@@ -27,9 +27,16 @@ pub(crate) struct KicadBoard {
     pub(crate) is_own: bool,
     /// Whether it has zones with a fill, which can be out of date.
     pub(crate) has_fills: bool,
-    /// The text of the design rules beside it.
-    pub(crate) rules: Option<String>,
+    pub(crate) rules: Rules,
     pub(crate) left_out: Vec<String>,
+}
+
+/// The design rules that belong to a KiCad board, in a file beside it.
+pub(crate) enum Rules {
+    /// Their text, or none if there is no such file.
+    Known(Option<String>),
+    /// Only the board was opened, so nobody knows.
+    NotGiven,
 }
 
 /// Reads a KiCad board without KiCad.
@@ -37,7 +44,7 @@ pub(crate) fn board_from_kicad_file(
     label: String,
     bytes: &[u8],
     allow_unfilled_zones: bool,
-    rules: Option<String>,
+    rules: Rules,
 ) -> Result<LoadedBoard, etchy_kicad::LoadError> {
     let loaded = etchy_kicad::load(bytes, allow_unfilled_zones)?;
     Ok(LoadedBoard {
@@ -64,7 +71,12 @@ fn board_from_zip(
     allow_unfilled_zones: bool,
 ) -> anyhow::Result<LoadedBoard> {
     if let Some(own) = loader::board_in_zip(&bytes)? {
-        let board = board_from_kicad_file(label, &own.bytes, allow_unfilled_zones, own.rules);
+        let board = board_from_kicad_file(
+            label,
+            &own.bytes,
+            allow_unfilled_zones,
+            Rules::Known(own.rules),
+        );
         return Ok(board?);
     }
     let (board, fmt, warnings) = loader::load_zip(bytes)?;
@@ -546,10 +558,14 @@ fn own_reader_notes(old: &KicadBoard, new: &KicadBoard) -> Vec<String> {
     if old.has_fills || new.has_fills {
         notes.push(etchy_kicad::FILL_NOT_CHECKED.into());
     }
-    notes.extend(etchy_kicad::rules_warning(
-        old.rules.as_deref(),
-        new.rules.as_deref(),
-    ));
+    let rules = |of: &KicadBoard| match &of.rules {
+        Rules::Known(text) => Some(text.clone()),
+        Rules::NotGiven => None,
+    };
+    // Those that nobody has seen are no difference.
+    let (o, n) = (rules(old), rules(new));
+    let (o, n) = (o.clone().or(n.clone()).flatten(), n.or(o).flatten());
+    notes.extend(etchy_kicad::rules_warning(o.as_deref(), n.as_deref()));
     notes.push(format!(
         "Read with {}. Layers left out: {left_out}.",
         etchy_kicad::READER
@@ -559,9 +575,9 @@ fn own_reader_notes(old: &KicadBoard, new: &KicadBoard) -> Vec<String> {
 
 /// The design rules in the file beside a board.
 #[cfg(not(target_arch = "wasm32"))]
-fn rules_beside(board: &std::path::Path) -> Option<String> {
-    let rules = std::fs::read(board.with_extension("kicad_dru")).ok()?;
-    Some(String::from_utf8_lossy(&rules).into_owned())
+fn rules_beside(board: &std::path::Path) -> Rules {
+    let rules = std::fs::read(board.with_extension("kicad_dru")).ok();
+    Rules::Known(rules.map(|text| String::from_utf8_lossy(&text).into_owned()))
 }
 
 /// Two KiCad boards with the same drill files, some of them empty, so that holes are only
@@ -788,7 +804,7 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
         files.sort_by(|a, b| opening::revision_cmp(&a.0, &b.0));
         let read = |(name, bytes): &(String, Vec<u8>)| -> anyhow::Result<LoadedSource> {
             let label = derive_label(std::path::Path::new(name));
-            let board = board_from_kicad_file(label, bytes, false, None);
+            let board = board_from_kicad_file(label, bytes, false, Rules::NotGiven);
             Ok(LoadedSource::Board(
                 board.map_err(|e| anyhow::anyhow!("{name}: {e}"))?,
             ))
@@ -874,11 +890,18 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
         (0, _) => {
             let label = loose_files_label(byte_files.iter().map(|(n, _)| n.as_str()));
             let first = byte_files.first().map_or("this", |(n, _)| n).to_owned();
-            let loaded = loader::board_from_bytes(byte_files)?;
+            let names: Vec<String> = byte_files.iter().map(|(n, _)| n.clone()).collect();
+            let has_gerbers = (byte_files.iter()).any(|(_, b)| etchy_core::looks_like_gerber(b));
+            let note = etchy_kicad::boards_note(&names);
+            if note.is_some() && !has_gerbers {
+                anyhow::bail!("drop one KiCad board for each side, without other files");
+            }
+            let mut loaded = loader::board_from_bytes(byte_files)?;
             // Compared with a board, nothing would look as if all of it was new or gone.
             if loaded.0.layers.is_empty() {
                 anyhow::bail!("{first} is nothing that etchy can compare; {CAN_COMPARE}");
             }
+            loaded.2.extend(note);
             Ok(DroppedSources::One(board_source(loaded, label)))
         }
         (1, true) => {
@@ -1135,7 +1158,7 @@ pub(crate) fn load_source_any(
                 objects,
                 is_own: false,
                 has_fills: false,
-                rules: None,
+                rules: Rules::NotGiven,
                 left_out: Vec::new(),
             })),
             label,
@@ -1168,7 +1191,8 @@ pub(crate) fn load_source_any(
         let bytes = loader::read_zip_file(path)?;
         if let Some(own) = loader::board_in_zip(&bytes)? {
             let allowed = how.allow_unfilled_zones;
-            return match board_from_kicad_file(label, &own.bytes, allowed, own.rules) {
+            return match board_from_kicad_file(label, &own.bytes, allowed, Rules::Known(own.rules))
+            {
                 Ok(board) => Ok(LoadedSource::Board(board)),
                 Err(e @ etchy_kicad::LoadError::Unfilled(_)) => {
                     Err(etchy_convert::ConvertError::UnfilledZones(e.to_string()).into())
@@ -1187,6 +1211,9 @@ pub(crate) fn load_source_any(
         return Ok(LoadedSource::Release(LoadedRelease { label, zip }));
     }
     let (board, fmt, warnings) = loader::load_source(path)?;
+    if board.layers.is_empty() {
+        anyhow::bail!("{} has nothing that etchy can compare", path.display());
+    }
     Ok(LoadedSource::Board(LoadedBoard {
         kicad: None,
         label,

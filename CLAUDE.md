@@ -13,7 +13,7 @@ ground-up in **Rust**. Successor to the Python tool gerber-diff (frozen at
 `Cimos/Gerber-Diff-Tool` v0.11). `etchy old/ new/` → crisp SVG overlay + change
 heatmap + JSON magnitudes, on any Gerber/Excellon fab pack.
 
-**Status (2026-12-30):** v0.9.4 is released: KiCad and Altium schematics
+**Status (2026-12-30):** v0.9.5 is released: KiCad and Altium schematics
 compared by parts, values and nets, through installed tools, with changes shown on the drawn
 schematic sheet, and KiCad boards with or without KiCad.
 
@@ -67,4 +67,4 @@ KiCad and Altium designs shipped in 0.5.0 (
 `docs/superpowers/specs/2026-12-23-kicad-altium-compare-design.md`). 0.6.0 shows
 changes on the schematic sheet, 0.7.0 compares release zips, 0.8.0 a single board
 with one on a panel, and 0.9.0 KiCad boards without KiCad. Open: WSLg clicks (#203).
-v0.9.4 is released (2026-12-30); the container is on ghcr and the repo is public.
+v0.9.5 is released (2026-12-30); the container is on ghcr and the repo is public.

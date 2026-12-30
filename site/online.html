@@ -153,6 +153,9 @@ button.first{font:inherit;font-size:14px;font-weight:700;border:1px solid var(--
       } });
       const whole = answer.body.pipeThrough(count).pipeThrough(new DecompressionStream('gzip'));
       const bytes = new Uint8Array(await new Response(whole).arrayBuffer());
+      // Without it the viewer stops without a word.
+      const test = document.createElement('canvas');
+      if (!(test.getContext('webgl2') || test.getContext('webgl'))) throw new Error('this browser has WebGL switched off, which the viewer needs');
       by('said').textContent = 'Starting';
       by('bar').removeAttribute('value');
       await init({ module_or_path: bytes });

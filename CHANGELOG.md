@@ -9,8 +9,18 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-30
+
 ### Added
 - Viewer: a zipped KiCad project opens, also one downloaded from GitHub. If there are Gerbers in the zip, those are compared.
+
+### Fixed
+- **If a zip or a folder has a KiCad board and Gerbers, only the Gerbers are compared, and that is said now.** Gerbers
+  from before the last change of the board could look like "no change".
+- Viewer: a zipped project with a large model opens, and dropping a KiCad board together with other files says what to do.
+- Viewer: an empty folder is refused, instead of being taken for an empty board.
+- Without KiCad, openings in the mask and paste are right for boards of the first development versions of KiCad 9.
+- Web viewer: a browser without WebGL gets a message instead of an empty page.
 
 ## [0.9.4] - 2026-12-30
 
@@ -678,7 +688,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.4...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/Cimos/etchy/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/Cimos/etchy/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/Cimos/etchy/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/Cimos/etchy/compare/v0.9.1...v0.9.2

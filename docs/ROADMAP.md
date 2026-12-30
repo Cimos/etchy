@@ -97,6 +97,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.9.2 — KiCad boards in pull requests | ✅ done | A KiCad board is compared between two git commits, the GitHub Action needs only its path, and pads and vias without unused layers are drawn; released 2026-12-30 |
 | 0.9.3 — Right commits in pull requests | ✅ done | The GitHub Action always compares the right commits or says what to do, files in Git LFS are never left out, `etchy log` lists the history of a KiCad board, and more pads and texts are drawn as KiCad does. |
 | 0.9.4 — In the browser | ✅ done | Two boards can be compared on the website, also on a phone, with nothing to install and nothing uploaded. More KiCad boards open, many of them faster, and each warning is given once. |
+| 0.9.5 — Zipped projects | ✅ done | The viewer opens a zipped KiCad project, and etchy always says so if a board beside Gerbers is not compared. |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the

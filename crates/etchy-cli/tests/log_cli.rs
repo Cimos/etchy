@@ -465,3 +465,20 @@ fn log_of_a_kicad_board_keeps_the_warnings() {
     assert!(said.contains("a dashed or dotted line"), "{said}");
     assert!(text.contains("layers left out: F.Fab"), "{text}");
 }
+
+/// The Gerbers beside a board can be from before its last change.
+#[test]
+fn a_board_beside_gerbers_is_never_left_out_without_a_word() {
+    let folder = tempfile::tempdir().unwrap();
+    for (side, size) in [("old", "1"), ("new", "2")] {
+        copy_pack(&demo("old"), &folder.path().join(side));
+        fs::write(folder.path().join(side).join("main.kicad_pcb"), size).unwrap();
+    }
+    let out = etchy(folder.path()).args(["old", "new"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.contains("old and new main.kicad_pcb: a KiCad board beside the Gerbers"),
+        "{said}"
+    );
+}

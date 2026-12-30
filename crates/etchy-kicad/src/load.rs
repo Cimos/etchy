@@ -208,6 +208,34 @@ fn has_fills(node: &Node) -> bool {
     })
 }
 
+/// Which of these are KiCad boards that the user has made, and not a copy that KiCad saves by
+/// itself or a file that macOS adds.
+pub fn boards_in(names: &[String]) -> Vec<usize> {
+    let is_own = |path: &str| {
+        let mut parts = path.split('/').rev();
+        let file = parts.next().unwrap_or_default();
+        let is_copy = |folder: &str| folder.ends_with("-backups") || folder == "__MACOSX";
+        !file.starts_with("_autosave-") && !file.starts_with("._") && !parts.any(is_copy)
+    };
+    let is_board = |path: &str| path.to_ascii_lowercase().ends_with(".kicad_pcb") && is_own(path);
+    (0..names.len()).filter(|n| is_board(&names[*n])).collect()
+}
+
+/// A warning for KiCad boards beside Gerbers. Those are often from before the last change, and
+/// then nothing seems to have changed.
+pub fn boards_note(names: &[String]) -> Option<String> {
+    let found = boards_in(names);
+    let first = &names[*found.first()?];
+    let more = match found.len() {
+        1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    Some(format!(
+        "{first}{more}: a KiCad board beside the Gerbers, not compared. The Gerbers can be older \
+         than it"
+    ))
+}
+
 /// What to say about the design rules beside two boards, which etchy's own reader does not follow.
 /// Those of KiCad 10 can change the openings in the mask and the paste.
 pub fn rules_warning(old: Option<&str>, new: Option<&str>) -> Option<String> {

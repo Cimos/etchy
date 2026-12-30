@@ -951,7 +951,7 @@ checksum = "dea2df4cf52843e0452895c455a1a2cfbb842a1e7329671acf418fdc53ed4c59"
 
 [[package]]
 name = "etchy-circuit"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "proptest",
  "serde",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "etchy-cli"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "etchy-convert"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "cfb",
  "etchy-circuit",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "etchy-core"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "gerber-types",
  "gerber_parser",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "etchy-gui"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "etchy-kicad"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "etchy-core",
  "serde",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "etchy-pdf"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "etchy-core",
  "hayro",
