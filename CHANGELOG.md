@@ -16,6 +16,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   on the computer.
 
 ### Fixed
+- Without KiCad, boards saved by the development versions before KiCad 9 and 10 are read too, with a warning. Some of the demo
+  boards of KiCad 10 are such boards.
+- Without KiCad, boards with a lot on layers like F.Fab are read up to five times as fast. Those layers are not compared.
 - Web viewer: Open also offers KiCad boards, drill files and inner layers.
 - Web viewer: it can be used on a phone. The board is visible at first, nothing overlaps, and two fingers zoom.
 - Viewer: a file or zip with nothing in it that etchy can compare is refused with a clear message, instead of being taken for an

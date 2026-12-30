@@ -176,3 +176,78 @@ fn holes_of_another_depth_are_layers_of_their_own() {
         "{regions:?}"
     );
 }
+
+/// Boards in KiCad's own demos are saved by such versions.
+#[test]
+fn a_board_of_a_development_version_is_read_as_the_release_after_it() {
+    let text = |body: &str| {
+        format!(
+            "(kicad_pcb (version 20241229) (generator \"pcbnew\") (general (thickness 1.6)) \
+             (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (25 \"Edge.Cuts\" user)) \
+             (setup {body}) (net 0 \"\") \
+             (via (at 5 5) (size 1) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (net 0)))"
+        )
+    };
+    let load = |text: String| etchy_kicad::load(text.as_bytes(), true);
+    let layers = |board: &etchy_kicad::LoadedBoard| -> Vec<(String, f64)> {
+        let layers = board.board.layers.iter();
+        layers
+            .map(|l| (l.label.clone(), l.geometry.area_mm2()))
+            .collect()
+    };
+    let plain = text("(pad_to_mask_clearance 0)");
+    let released = load(plain.clone()).unwrap();
+    for (date, saved_by) in [("20241030", 9), ("20250513", 10), ("20250907", 10)] {
+        let own = load(plain.replace("20241229", date)).unwrap();
+        assert_eq!(own.saved_by, saved_by, "{date}");
+        assert_eq!(layers(&own), layers(&released), "{date}");
+        let said = |b: &etchy_kicad::LoadedBoard| b.warnings.join(" ").contains("development");
+        assert!(said(&own) && !said(&released), "{date}");
+    }
+    // Such a board can still have the setting that KiCad 9 takes over into the board.
+    let open = text("(pad_to_mask_clearance 0) (pcbplotparams (viasonmask yes))");
+    let mask = |board: &etchy_kicad::LoadedBoard| {
+        let mask = layers(board).into_iter().find(|(name, _)| name == "F.Mask");
+        mask.map_or(0.0, |(_, area)| area)
+    };
+    assert_eq!(mask(&load(open.clone()).unwrap()), 0.0);
+    assert!(mask(&load(open.replace("20241229", "20240609")).unwrap()) > 0.7);
+    // Nobody knows what comes after KiCad 10, and before KiCad 9 there is no example to go by.
+    for date in ["20260207", "20230620", "20240107", "2025051", "202505130"] {
+        assert!(load(plain.replace("20241229", date)).is_err(), "{date}");
+    }
+}
+
+/// Leaving out the work for layers like F.Fab changes nothing in a comparison.
+#[test]
+fn layers_that_are_not_compared_are_only_named() {
+    let folder = format!("{}/../../corpus/native/kicad", env!("CARGO_MANIFEST_DIR"));
+    let boards = [
+        "mad_rp2040/old/Mad_RP2040.kicad_pcb",
+        "mad_rp2040/new/Mad_RP2040.kicad_pcb",
+        "fixtures/kicad7/texts.kicad_pcb",
+        "fixtures/kicad10/pads.kicad_pcb",
+    ];
+    let mut named = 0;
+    for path in boards {
+        let parsed = etchy_kicad::parse(&std::fs::read(format!("{folder}/{path}")).unwrap());
+        let parsed = parsed.unwrap();
+        let of = |drawn: etchy_kicad::Drawn| {
+            let mut board = as_board(&drawn);
+            let left_out = etchy_kicad::without_drawings(&mut board);
+            let layers = board.layers.into_iter().map(|l| (l.label, l.geometry));
+            (
+                layers.collect::<Vec<_>>(),
+                left_out,
+                format!("{:?}", drawn.not_drawn),
+            )
+        };
+        let (whole, fast) = (
+            of(etchy_kicad::draw(&parsed).unwrap()),
+            of(etchy_kicad::draw_compared(&parsed).unwrap()),
+        );
+        assert!(whole == fast, "{path}");
+        named += fast.1.len();
+    }
+    assert!(named > 8, "{named}");
+}

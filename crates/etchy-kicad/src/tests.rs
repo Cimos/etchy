@@ -526,10 +526,10 @@ fn many_small_shapes_in_one_pad_count_together() {
         );
         parse(text.as_bytes()).unwrap()
     };
-    assert!(crate::draw::draw_with_limit(&board(10), 10_000).is_ok());
+    assert!(crate::draw::draw_with(&board(10), 10_000, true).is_ok());
     // It stops while it draws, and not when all of it is there.
     let start = std::time::Instant::now();
-    let error = crate::draw::draw_with_limit(&board(200_000), 10_000).unwrap_err();
+    let error = crate::draw::draw_with(&board(200_000), 10_000, true).unwrap_err();
     assert!(matches!(
         error,
         Error::LimitExceeded {

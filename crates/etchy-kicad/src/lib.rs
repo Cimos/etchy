@@ -869,10 +869,21 @@ pub fn version_profile(board: &ParsedBoard) -> Result<&'static VersionProfile, E
                 .header_dates
                 .contains(&board.header.version.as_str())
         })
+        .or_else(|| released_as(&board.header.version))
         .ok_or_else(|| Error::UnsupportedBoardVersion {
             date: board.header.version.clone(),
             span: first.span,
         })
+}
+
+/// The KiCad that a development version became, if it was one on the way to KiCad 9 or 10.
+pub(crate) fn released_as(date: &str) -> Option<&'static VersionProfile> {
+    let day = |date: &str| (date.len() == 8).then(|| date.parse::<u32>().ok())?;
+    let date = day(date)?;
+    VERSION_PROFILES.windows(2).find_map(|pair| {
+        let ends = (day(pair[0].header_dates[0])?, day(pair[1].header_dates[0])?);
+        (pair[1].producer_major >= 9 && ends.0 < date && date < ends.1).then_some(&pair[1])
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -1542,7 +1553,7 @@ mod load;
 mod objects;
 mod text;
 pub use board::{as_board, match_layers, without_drawings};
-pub use draw::{draw, Drawn, DrawnLayer, Holes, NotDrawn, UNFILLED};
+pub use draw::{draw, draw_compared, Drawn, DrawnLayer, Holes, NotDrawn, UNFILLED};
 pub use load::{
     load, plot_settings, rules_warning, LoadError, LoadedBoard, FILL_NOT_CHECKED, READER,
 };

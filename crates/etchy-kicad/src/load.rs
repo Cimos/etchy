@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use etchy_core::Board;
 
 use crate::{
-    as_board, draw, draw::is_kept_free, list_name, millimetres, objects, parse, version_profile,
-    without_drawings, Error, Node, Object, UNFILLED,
+    as_board, draw::is_kept_free, draw_compared, list_name, millimetres, objects, parse,
+    version_profile, without_drawings, Error, Node, Object, UNFILLED,
 };
 
 /// What read a board, for reports. The same for both sides, whatever KiCad saved them.
@@ -72,7 +72,7 @@ impl From<Error> for LoadError {
 pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, LoadError> {
     let parsed = parse(bytes)?;
     let saved_by = version_profile(&parsed)?.producer_major;
-    let drawn = draw(&parsed)?;
+    let drawn = draw_compared(&parsed)?;
     let mut board = as_board(&drawn);
     let mut left_out = without_drawings(&mut board);
     left_out.sort();
@@ -95,6 +95,12 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
         warnings.push(format!(
             "not drawn: {} x {}{on}: {}",
             gap.count, gap.record, gap.reason
+        ));
+    }
+    if let Some(date) = development_version(&parsed.root) {
+        warnings.push(format!(
+            "saved by a development version of KiCad ({date}), and read as KiCad {saved_by} would. \
+             Save it with a released KiCad to be sure"
         ));
     }
     if let Some(at) = drawn.open_ends.first() {
@@ -167,10 +173,20 @@ fn saved_settings(root: &Node) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// The date of a board that a development version of KiCad has saved, such as 9.99.
+fn development_version(root: &Node) -> Option<&str> {
+    let own = root
+        .as_list()?
+        .iter()
+        .find(|n| list_name(n) == Some("version"))?;
+    let date = own.as_list()?.get(1)?.text()?;
+    crate::released_as(date).map(|_| date)
+}
+
 /// Whether the mask is open over all vias. Up to KiCad 8 that is a setting for plots, which KiCad 9
 /// takes over into the board.
 pub(crate) fn opens_vias(root: &Node, producer: u8) -> bool {
-    producer < 9
+    (producer < 9 || development_version(root).is_some())
         && saved_settings(root)
             .any(|(name, text)| name == "viasonmask" && matches!(text, "yes" | "true"))
 }
