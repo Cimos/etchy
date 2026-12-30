@@ -758,6 +758,9 @@ struct ViewApp {
     /// Which side panel the activity rail has expanded (Feature 1); `None` =
     /// rail-only (canvas full width). Runtime-only — not persisted.
     active_panel: Option<PanelTab>,
+    /// Whether the first frame in the browser has looked at the width of the window.
+    #[cfg(target_arch = "wasm32")]
+    is_width_seen: bool,
     /// The top-bar brand mark (#191): the real etchy icon, decoded from the
     /// embedded PNG and uploaded to a texture once — cached here, never per frame.
     brand_tex: Option<egui::TextureHandle>,
@@ -920,6 +923,8 @@ impl ViewApp {
             // The Layers panel is open by default, matching the old always-visible
             // left panel; the rail can collapse it.
             active_panel: Some(PanelTab::Layers),
+            #[cfg(target_arch = "wasm32")]
+            is_width_seen: false,
             brand_tex: None,
             rail_side: RailSide::default(),
             watch_inputs: true,
@@ -1038,6 +1043,10 @@ impl ViewApp {
             AUTO_HIDE_SECS,
         );
         let n = self.diff.report.warnings.len();
+        let label = match ui.ctx().content_rect().width() < NARROW_PX {
+            true => n.to_string(),
+            false => warning_label(n),
+        };
         // No hover/active size change, so hovering the chip can't nudge the row.
         ui.visuals_mut().widgets.hovered.expansion = 0.0;
         ui.visuals_mut().widgets.active.expansion = 0.0;
@@ -1045,7 +1054,7 @@ impl ViewApp {
         // has no warning glyph (⚠ rendered as tofu). Click expands the overlay.
         let chip = ui
             .small_button(
-                egui::RichText::new(format!("[!] {}", warning_label(n)))
+                egui::RichText::new(format!("[!] {label}"))
                     .strong()
                     .color(C_COPPER),
             )
@@ -1066,7 +1075,7 @@ impl ViewApp {
                         .inner_margin(8.0)
                         .corner_radius(4.0)
                         .show(ui, |ui| {
-                            ui.set_max_width(560.0);
+                            ui.set_max_width(560.0_f32.min(ui.ctx().content_rect().width() - 40.0));
                             for w in &self.diff.report.warnings {
                                 ui.label(egui::RichText::new("warning:").strong().color(C_COPPER));
                                 ui.label(egui::RichText::new(w).color(C_CREAM));
@@ -2327,6 +2336,14 @@ impl eframe::App for ViewApp {
             }
         }
 
+        // On a phone an open panel would hide the board.
+        #[cfg(target_arch = "wasm32")]
+        if !std::mem::replace(&mut self.is_width_seen, true)
+            && ui.ctx().content_rect().width() < NARROW_PX
+        {
+            self.active_panel = None;
+        }
+
         // Keyboard shortcuts. Suppressed while a text field has focus (the numeric
         // noise-filter / grid-spacing DragValue) so typing digits doesn't switch mode
         // or fire a shortcut (#52, fix #4).
@@ -2574,6 +2591,7 @@ impl eframe::App for ViewApp {
             // Title row: the etchy brand icon (#191, the real mark from
             // assets/brand — replaces the painter-drawn box-E monogram), the
             // revisions, and the headline totals.
+            let is_narrow = ui.ctx().content_rect().width() < NARROW_PX;
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let brand_id = self.brand_texture(ui.ctx()).id();
@@ -2597,7 +2615,17 @@ impl eframe::App for ViewApp {
                 } else {
                     format!("{}  ->  {}", self.old_label, self.new_label)
                 };
-                ui.label(egui::RichText::new(title).size(15.0).color(C_CREAM));
+                if is_narrow {
+                    // The names are cut off, so that the totals beside them can be read.
+                    let left = (ui.available_width() - NARROW_TOTALS_PX).max(0.0);
+                    let title = egui::RichText::new(title).size(13.0).color(C_CREAM);
+                    ui.scope(|ui| {
+                        ui.set_max_width(left);
+                        ui.add(egui::Label::new(title).truncate());
+                    });
+                } else {
+                    ui.label(egui::RichText::new(title).size(15.0).color(C_CREAM));
+                }
                 // Totals pushed to the right. PDF mode has no layers or mm² —
                 // headline the page tallies instead (#63).
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2641,15 +2669,17 @@ impl eframe::App for ViewApp {
                         );
                     } else {
                         let t = &self.diff.report.totals;
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "+{:.4}  −{:.4} mm²",
-                                t.added_area_mm2, t.removed_area_mm2
-                            ))
-                            .size(14.0)
-                            .color(Color32::from_gray(170)),
-                        );
-                        ui.add_space(10.0);
+                        if !is_narrow {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "+{:.4}  −{:.4} mm²",
+                                    t.added_area_mm2, t.removed_area_mm2
+                                ))
+                                .size(14.0)
+                                .color(Color32::from_gray(170)),
+                            );
+                            ui.add_space(10.0);
+                        }
                         ui.label(
                             egui::RichText::new(format!(
                                 "{}/{} layers changed",
@@ -2696,7 +2726,10 @@ impl eframe::App for ViewApp {
             let mut open_recent: Option<usize> = None;
             let mut swap = false;
             ui.horizontal(|ui| {
-                ui.spacing_mut().button_padding = egui::vec2(12.0, 8.0);
+                ui.spacing_mut().button_padding = match is_narrow {
+                    true => egui::vec2(7.0, 8.0),
+                    false => egui::vec2(12.0, 8.0),
+                };
                 ui.spacing_mut().item_spacing.x = 8.0;
                 // Mode picker — the core control, never collapses. A single set
                 // (#466) has nothing to overlay, split or swipe, so the picker
@@ -2718,17 +2751,18 @@ impl eframe::App for ViewApp {
                         .on_hover_text(SINGLE_SET_MODE_TIP);
                     });
                 } else {
-                    segmented(
-                        ui,
-                        &mut self.mode,
-                        &[
-                            (Mode::Overlay, "Overlay"),
-                            (Mode::Old, "Old"),
-                            (Mode::New, "New"),
-                            (Mode::Split, "Split"),
-                            (Mode::Swipe, "Swipe"),
-                        ],
-                    );
+                    let mut modes = vec![
+                        (Mode::Overlay, "Overlay"),
+                        (Mode::Old, "Old"),
+                        (Mode::New, "New"),
+                        (Mode::Split, "Split"),
+                        (Mode::Swipe, "Swipe"),
+                    ];
+                    // Two boards beside each other are too small to see on a phone.
+                    if is_narrow && self.mode != Mode::Split {
+                        modes.retain(|(mode, _)| *mode != Mode::Split);
+                    }
+                    segmented(ui, &mut self.mode, &modes);
                 }
                 // Right-aligned action cluster. RTL adds in reverse, so the visual
                 // order is Open · Fit · Help. Measure/Export/Settings moved to the rail

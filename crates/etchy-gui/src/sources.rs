@@ -840,10 +840,21 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
             native: None,
         })
     };
+    if let (Some((board, _)), false) = (
+        byte_files.iter().find(|(n, _)| is_board_name(n)),
+        zips.is_empty(),
+    ) {
+        anyhow::bail!("{board} is a KiCad board, which can't be compared with Gerbers");
+    }
     match (zips.len(), byte_files.is_empty()) {
         (0, _) => {
             let label = loose_files_label(byte_files.iter().map(|(n, _)| n.as_str()));
+            let first = byte_files.first().map_or("this", |(n, _)| n).to_owned();
             let loaded = loader::board_from_bytes(byte_files)?;
+            // Compared with a board, nothing would look as if all of it was new or gone.
+            if loaded.0.layers.is_empty() {
+                anyhow::bail!("{first} is nothing that etchy can compare; {CAN_COMPARE}");
+            }
             Ok(DroppedSources::One(board_source(loaded, label)))
         }
         (1, true) => {
@@ -871,6 +882,9 @@ pub(crate) fn files_to_sources(files: Vec<(String, Vec<u8>)>) -> anyhow::Result<
         ),
     }
 }
+
+const CAN_COMPARE: &str = "drop KiCad boards (.kicad_pcb), Gerber and drill files, a zip of \
+                           them, or schematic PDFs";
 
 pub(crate) fn is_board_name(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".kicad_pcb")

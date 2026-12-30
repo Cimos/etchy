@@ -1048,8 +1048,19 @@ impl ViewApp {
         // In measure mode only a PRIMARY click places a point; secondary
         // (right) and middle drags still pan the board (#52, fix #2) so the user
         // can reposition mid-measure. Outside measure mode, any drag pans.
+        let fingers = ui
+            .input(|i| i.multi_touch())
+            .filter(|t| rect.contains(t.start_pos));
         if swipe_dragging {
             // Divider drag owns the pointer this frame — no panning or measuring.
+        } else if let Some(touch) = fingers {
+            // Two fingers zoom around the point between them, and move the board.
+            let d = touch.translation_delta;
+            self.cam.center[0] -= d.x as f64 / self.cam.scale;
+            self.cam.center[1] += d.y as f64 / self.cam.scale; // y flipped
+            let at = touch.center_pos;
+            let by = f64::from(touch.zoom_delta);
+            zoom_at(&mut self.cam, at, by, input_rect(self.mode, rect, at.x));
         } else if self.measure_mode {
             if response.clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
@@ -1119,14 +1130,7 @@ impl ViewApp {
                 if let Some(ptr) = response.hover_pos() {
                     // Anchor the zoom through the sub-rect the cursor is over so the
                     // point under the pointer stays put in Split too (#242).
-                    let ir = input_rect(self.mode, rect, ptr.x);
-                    let before = screen_to_world(&self.cam, ptr, ir);
-                    // Clamp so a runaway zoom can't drive scale to 0/inf and NaN the
-                    // camera on the next screen↔world round-trip (#248).
-                    self.cam.scale = clamp_scale(self.cam.scale * f);
-                    let after = screen_to_world(&self.cam, ptr, ir);
-                    self.cam.center[0] += before[0] - after[0];
-                    self.cam.center[1] += before[1] - after[1];
+                    zoom_at(&mut self.cam, ptr, f, input_rect(self.mode, rect, ptr.x));
                 }
             }
             // Screen px → world; y is flipped (matches drag panning).

@@ -129,6 +129,17 @@ pub(crate) fn screen_to_world(cam: &Camera, s: Pos2, rect: Rect) -> [f64; 2] {
     [wx, wy]
 }
 
+/// Zoom so that the point of the board under `at` stays there.
+pub(crate) fn zoom_at(cam: &mut Camera, at: Pos2, by: f64, rect: Rect) {
+    let before = screen_to_world(cam, at, rect);
+    // Clamp so a runaway zoom can't drive scale to 0/inf and NaN the
+    // camera on the next screen↔world round-trip (#248).
+    cam.scale = clamp_scale(cam.scale * by);
+    let after = screen_to_world(cam, at, rect);
+    cam.center[0] += before[0] - after[0];
+    cam.center[1] += before[1] - after[1];
+}
+
 pub(crate) fn fit(cam: &mut Camera, bb: [i64; 4], rect: Rect) {
     let (w, h) = ((bb[2] - bb[0]) as f64, (bb[3] - bb[1]) as f64);
     cam.center = [

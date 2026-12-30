@@ -223,6 +223,34 @@ fn files_to_sources_rejects_zip_mixed_with_loose_layers() {
     assert!(err.contains("one fab pack per side"), "got: {err}");
 }
 
+/// Nothing to compare is an error, and not an empty board that makes the other one look new.
+#[test]
+fn files_with_nothing_to_compare_are_refused() {
+    let refused = |files: Vec<(String, Vec<u8>)>| match super::files_to_sources(files) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("must be refused"),
+    };
+    let text = || b"hello".to_vec();
+    let said = refused(vec![("notes.txt".into(), text())]);
+    assert!(said.starts_with("notes.txt is nothing"), "{said}");
+    let zip = |name: &str| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let how = zip::write::SimpleFileOptions::default();
+        zip.start_file(name, how).unwrap();
+        std::io::Write::write_all(&mut zip, b"hello").unwrap();
+        zip.finish().unwrap().into_inner()
+    };
+    let said = refused(vec![("a.zip".into(), zip("notes.txt"))]);
+    assert!(said.contains("no Gerber or drill files"), "{said}");
+    let said = refused(vec![("a.zip".into(), zip("hw/main.kicad_pcb"))]);
+    assert!(said.contains("Unzip it"), "{said}");
+    let said = refused(vec![
+        ("a.zip".into(), zip_pack("a-F_Cu.gtl")),
+        ("main.kicad_pcb".into(), text()),
+    ]);
+    assert!(said.contains("can't be compared with Gerbers"), "{said}");
+}
+
 // #325 native: two dropped zip paths load both sides, old = first by name.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

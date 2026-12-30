@@ -17,6 +17,9 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ### Fixed
 - Web viewer: Open also offers KiCad boards, drill files and inner layers.
+- Web viewer: it can be used on a phone. The board is visible at first, nothing overlaps, and two fingers zoom.
+- Viewer: a file or zip with nothing in it that etchy can compare is refused with a clear message, instead of being taken for an
+  empty board.
 
 ## [0.9.3] - 2026-12-30
 
