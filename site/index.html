@@ -341,7 +341,7 @@ CHECKED AGAINST THE BOARD
   <section id="get">
     <span class="label">Get it</span>
     <h2 style="font-size:28px;margin:10px 0 6px">Run it locally, gate it in CI.</h2>
-    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.9.4" style="color:var(--copper-1);font-weight:700">Download v0.9.4</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install with winget or the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
+    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.9.5" style="color:var(--copper-1);font-weight:700">Download v0.9.5</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install with winget or the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
     <div class="getgrid">
       <div class="getcard">
         <div class="label" style="margin-bottom:10px">Install &amp; run</div>
@@ -350,7 +350,7 @@ winget install Cimos.etchy
 <span class="out"># macOS (Apple Silicon)</span>
 brew install --cask cimos/etchy/etchy
 <span class="out"># container</span>
-docker pull ghcr.io/cimos/etchy:v0.9.4
+docker pull ghcr.io/cimos/etchy:v0.9.5
 
 <span class="out"># per-layer summary</span>
 etchy old/ new/
@@ -370,7 +370,7 @@ etchy old/ new/ --html diff.html</pre>
       --gate-layers copper \
       --fail-on-area 0.5</pre>
         <p style="color:var(--muted);font-size:13px;margin:12px 0 10px">Or add the Action — five lines, and every pull request that touches Gerbers gets a sticky layer-by-layer diff comment:</p>
-        <pre class="code">- uses: Cimos/etchy@v0.9.4
+        <pre class="code">- uses: Cimos/etchy@v0.9.5
   with:
     path: hardware/board.kicad_pcb
     comment: true</pre>
@@ -381,7 +381,7 @@ etchy old/ new/ --html diff.html</pre>
   <section id="roadmap">
     <span class="label">Release status &amp; roadmap</span>
     <div class="roadmap-head">
-      <h2>v0.9.4 is available.</h2>
+      <h2>v0.9.5 is available.</h2>
       <span class="sub">Released 30 December 2026.</span>
     </div>
     <div class="road">
