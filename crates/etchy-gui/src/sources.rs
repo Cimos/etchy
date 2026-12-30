@@ -462,8 +462,7 @@ pub(crate) fn layer_new_areas(diff: &BoardDiff) -> Vec<f64> {
 /// mismatch warning if the formats disagree (same as the CLI startup path).
 fn add_load_warnings(d: &mut BoardDiff, old: &LoadedBoard, new: &LoadedBoard) {
     // Load notices first, old then new, prefixed like the CLI does (#449).
-    let loaded = old.warnings.iter().map(|w| format!("old {w}"));
-    let loaded = loaded.chain(new.warnings.iter().map(|w| format!("new {w}")));
+    let loaded = etchy_core::warnings_of_both(&old.warnings, &new.warnings);
     d.report.warnings.splice(0..0, loaded);
     if let (Some(o), Some(n)) = (old.fmt.as_ref(), new.fmt.as_ref()) {
         if let Some(w) = etchy_core::coordinate_mismatch_warning(o, n) {

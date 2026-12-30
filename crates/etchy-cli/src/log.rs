@@ -300,12 +300,7 @@ fn diff_commit(
     let old = old.unwrap_or_else(|| empty.clone());
     let new = new.unwrap_or(empty);
 
-    let of_both = || -> Vec<String> {
-        [("old", &old.warnings), ("new", &new.warnings)]
-            .into_iter()
-            .flat_map(|(rev, ws)| ws.iter().map(move |w| format!("{rev} {w}")))
-            .collect()
-    };
+    let of_both = || etchy_core::warnings_of_both(&old.warnings, &new.warnings);
     let mut layers_not_compared = None;
     let mut report = if pack == PackChange::Absent {
         // No layers on either side: nothing to compare (`compare_detailed`

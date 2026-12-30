@@ -251,3 +251,25 @@ fn layers_that_are_not_compared_are_only_named() {
     }
     assert!(named > 8, "{named}");
 }
+
+/// Nobody needs a warning about a layer that is not compared, but it is named.
+#[test]
+fn what_is_not_drawn_matters_only_on_layers_that_are_compared() {
+    let load = |layer: &str| {
+        let text = format!(
+            "(kicad_pcb (version 20221018) (generator pcbnew) (general (thickness 1.6)) \
+             (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (37 \"F.SilkS\" user) \
+             (44 \"Edge.Cuts\" user) (49 \"F.Fab\" user)) (setup) \
+             (dimension (type aligned) (layer \"{layer}\") (tstamp 0)))"
+        );
+        etchy_kicad::load(text.as_bytes(), false).unwrap()
+    };
+    let (fab, silk) = (load("F.Fab"), load("F.SilkS"));
+    assert_eq!((fab.warnings, fab.left_out), (vec![], vec!["F.Fab".into()]));
+    assert!(
+        silk.warnings[0].contains("dimension on F.SilkS"),
+        "{:?}",
+        silk.warnings
+    );
+    assert!(silk.left_out.is_empty());
+}

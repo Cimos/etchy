@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use etchy_core::Board;
 
 use crate::{
-    as_board, draw::is_kept_free, draw_compared, list_name, millimetres, objects, parse,
-    version_profile, without_drawings, Error, Node, Object, UNFILLED,
+    as_board, board::is_drawing, draw::is_kept_free, draw_compared, list_name, millimetres,
+    objects, parse, version_profile, without_drawings, Error, Node, Object, UNFILLED,
 };
 
 /// What read a board, for reports. The same for both sides, whatever KiCad saved them.
@@ -75,7 +75,11 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
     let drawn = draw_compared(&parsed)?;
     let mut board = as_board(&drawn);
     let mut left_out = without_drawings(&mut board);
-    left_out.sort();
+    let is_made = |name: &String| {
+        let mut layers = drawn.layers.iter().map(|l| &l.layer);
+        let own = layers.find(|l| l.internal_name == *name);
+        own.is_none_or(|l| !is_drawing(&l.kind))
+    };
     let is_compared = |name: &String| board.layers.iter().any(|l| l.label == *name);
     let mut warnings = Vec::new();
     for gap in &drawn.not_drawn {
@@ -83,8 +87,11 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
         if gap.reason == UNFILLED && is_needed && !allow_unfilled_zones {
             return Err(LoadError::Unfilled(gap.layer.clone()));
         }
-        // What is missing on a layer that is not compared does not matter.
-        if gap.layer.as_ref().is_some_and(|l| left_out.contains(l)) {
+        // What is missing on a layer that is not compared does not matter, but there is something.
+        if let Some(name) = gap.layer.as_ref().filter(|name| !is_made(name)) {
+            if !left_out.contains(name) {
+                left_out.push(name.clone());
+            }
             continue;
         }
         let on = gap
@@ -97,6 +104,7 @@ pub fn load(bytes: &[u8], allow_unfilled_zones: bool) -> Result<LoadedBoard, Loa
             gap.count, gap.record, gap.reason
         ));
     }
+    left_out.sort();
     if let Some(date) = development_version(&parsed.root) {
         warnings.push(format!(
             "saved by a development version of KiCad ({date}), and read as KiCad {saved_by} would. \

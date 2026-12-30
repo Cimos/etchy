@@ -282,7 +282,9 @@ fn a_changed_board_exits_1() {
     assert!(ran.stdout.contains("1 of 5 layer(s) changed"), "{ran:?}");
     let line = "Read with KiCad 10.0.9. Layers left out: F.Fab.\n";
     assert!(ran.stdout.ends_with(line), "{ran:?}");
-    assert!(ran.stderr.contains("- old KiCad: Font 'X' not found"));
+    assert!(ran
+        .stderr
+        .contains("- old and new KiCad: Font 'X' not found"));
     // Two runs of KiCad for each side.
     assert_eq!(b.read("log.txt").lines().count(), 4);
 
@@ -338,7 +340,7 @@ fn json_names_the_tool_and_left_out_layers() {
     assert_eq!(json["gate"]["passed"], false);
     let warnings = json["warnings"].to_string();
     assert!(
-        warnings.contains("old KiCad: Font 'X' not found"),
+        warnings.contains("old and new KiCad: Font 'X' not found"),
         "{warnings}"
     );
 }

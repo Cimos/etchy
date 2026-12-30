@@ -90,6 +90,24 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The warnings of two revisions as one list that says whose each one is. One that both have is
+/// there once.
+pub fn warnings_of_both(old: &[String], new: &[String]) -> Vec<String> {
+    let mut only_new: Vec<&String> = new.iter().collect();
+    let mut all: Vec<String> = Vec::new();
+    for own in old {
+        all.push(match only_new.iter().position(|n| *n == own) {
+            Some(at) => {
+                only_new.remove(at);
+                format!("old and new {own}")
+            }
+            None => format!("old {own}"),
+        });
+    }
+    all.extend(only_new.into_iter().map(|own| format!("new {own}")));
+    all
+}
+
 /// Parse + resolve one Gerber layer's bytes into its filled geometry — the
 /// convenience the CLI/GUI call per file.
 pub fn polygonize_gerber(bytes: &[u8]) -> Result<PolygonSet> {
