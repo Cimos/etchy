@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-30
+
 ### Added
 - The web viewer is online: https://cimos.github.io/etchy/online.html. It compares two boards in the browser, and the files stay
   on the computer.
@@ -673,7 +675,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/Cimos/etchy/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/Cimos/etchy/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/Cimos/etchy/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Cimos/etchy/compare/v0.9.0...v0.9.1

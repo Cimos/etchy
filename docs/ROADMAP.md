@@ -96,6 +96,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.9.1 — KiCad 6 and 8 | ✅ done | Boards of KiCad 6 and 8 are read too, cut-out text and other fonts are drawn, and openings over vias in older boards are compared; released 2026-12-29 |
 | 0.9.2 — KiCad boards in pull requests | ✅ done | A KiCad board is compared between two git commits, the GitHub Action needs only its path, and pads and vias without unused layers are drawn; released 2026-12-30 |
 | 0.9.3 — Right commits in pull requests | ✅ done | The GitHub Action always compares the right commits or says what to do, files in Git LFS are never left out, `etchy log` lists the history of a KiCad board, and more pads and texts are drawn as KiCad does. |
+| 0.9.4 — In the browser | ✅ done | Two boards can be compared on the website, also on a phone, with nothing to install and nothing uploaded. More KiCad boards open, many of them faster, and each warning is given once. |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the

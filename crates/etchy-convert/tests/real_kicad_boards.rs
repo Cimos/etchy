@@ -941,7 +941,9 @@ fn every_fixture_plots() {
             continue;
         }
         let board = board.unwrap();
-        same_as_the_design(&path, &tool, &board).unwrap();
+        if let Err(e) = same_as_the_design(&path, &tool, &board) {
+            panic!("{name}: {e}");
+        }
         board_from_bytes(board.files).unwrap();
         read += 1;
     }
@@ -1407,9 +1409,17 @@ fn same_as_the_design(path: &Path, tool: &Tool, board: &NativeBoard) -> Result<(
     let mut count = 0;
     for (name, bytes) in &board.files {
         count += 1;
-        if !theirs.contains(&drawing(bytes)) {
+        let ours = drawing(bytes);
+        if !theirs.contains(&ours) {
+            // The one that starts the same way for longest is the same layer.
+            let same =
+                |own: &&Vec<String>| own.iter().zip(&ours).take_while(|(a, b)| a == b).count();
+            let near = theirs.iter().max_by_key(same).unwrap();
+            let at = same(&near);
             return Err(format!(
-                "{name} is not what KiCad makes of the design itself"
+                "{name} is not what KiCad makes of the design itself: line {at} is {:?} and not {:?}",
+                ours.get(at),
+                near.get(at)
             ));
         }
     }
