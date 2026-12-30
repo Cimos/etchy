@@ -35,6 +35,7 @@ jobs:
     name: build linux
     # 22.04 so the viewer links against an older glibc and runs on more distros.
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
 
@@ -44,6 +45,7 @@ jobs:
           targets: x86_64-unknown-linux-musl
 
       - name: System packages
+        timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y musl-tools libxkbcommon-dev libgl1-mesa-dev
 
       - name: Install cargo-packager and cargo-cyclonedx
@@ -110,6 +112,7 @@ jobs:
   linux-arm64:
     name: build linux arm64
     runs-on: ubuntu-22.04-arm
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
 
@@ -119,6 +122,7 @@ jobs:
           targets: aarch64-unknown-linux-musl
 
       - name: System packages
+        timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y musl-tools file
 
       - name: Build the CLI (static musl)
@@ -155,6 +159,7 @@ jobs:
   windows:
     name: build windows
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
 
@@ -264,6 +269,7 @@ jobs:
   macos:
     name: build macos
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
 
@@ -311,6 +317,7 @@ jobs:
     needs: [linux, linux-arm64, windows, macos]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     # Only this job creates the Release and uploads assets, so scope the write
     # token here — the build jobs above stay read-only (least privilege, #254).
     # id-token + attestations let it sign and store the provenance (#348).
