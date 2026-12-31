@@ -48,6 +48,7 @@ schematic sheet, and KiCad boards with or without KiCad.
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; uses pure-Rust `hayro`). |
 | `etchy-kicad` | reads and draws `.kicad_pcb` files without KiCad, and lists the objects that changed. |
 | `etchy-circuit` | parts and nets: model, comparison, rebuild check, reports. **Pure logic**: no files, processes or printing. |
+| `etchy-pack` | reads boards from zips and from files in memory, for the CLI and the viewer (also web). |
 | `etchy-convert` | finds and runs the user's KiCad or altium_monkey, and checks what it returns. Native only, never in the web build. |
 
 ## Conventions

@@ -64,8 +64,8 @@ impl From<Exit> for ExitCode {
                   every commit in a git range (see `etchy log --help`)."
 )]
 struct Cli {
-    /// Old revision: a directory of Gerber/Excellon files, a PDF, a KiCad board
-    /// (`.kicad_pcb`), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), an Altium
+    /// Old revision: a directory or `.zip` of Gerber/Excellon files, a PDF, a KiCad board
+    /// (`.kicad_pcb`, also in a zipped project), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), an Altium
     /// project (`.PrjPcb`), or a git ref (see `--git` / the optional [SUBDIR] argument).
     /// KiCad schematics need KiCad 9 or 10 installed, and boards don't; ETCHY_KICAD_CLI
     /// names its kicad-cli if etchy can't find it. Altium projects need the Python package altium_monkey;
@@ -740,7 +740,21 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
     // asked about (review finding). A typo stays a loud "not a directory" error.
     let git_mode = cli.git || cli.subdir.is_some();
 
-    let boards = [&cli.old, &cli.new].map(|p| board::is_board(p));
+    // A zip can have Gerbers in it or a KiCad project.
+    let zipped = match git_mode {
+        true => [None, None],
+        false => {
+            let of = |path: &PathBuf, which| {
+                board::zipped(path)
+                    .with_context(|| format!("loading {which} revision {}", path.display()))
+            };
+            [of(&cli.old, "old")?, of(&cli.new, "new")?]
+        }
+    };
+    let boards = [
+        board::is_board(&cli.old) || zipped[0].is_some(),
+        board::is_board(&cli.new) || zipped[1].is_some(),
+    ];
     if boards[0] != boards[1] && !git_mode {
         let (board, other) = if boards[0] {
             (&cli.old, &cli.new)
@@ -830,7 +844,7 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
 
     let mut native = None;
     let (old, of, ow, new, nf, nw) = if is_board {
-        let ((old, of, ow), (new, nf, nw), how) = board::load_boards(cli)?;
+        let ((old, of, ow), (new, nf, nw), how) = board::load_boards(cli, zipped)?;
         native = Some(how);
         (old, of, ow, new, nf, nw)
     } else if git_mode {
@@ -1110,8 +1124,11 @@ fn board_from_files(
 
 /// Walk a directory (one level) and load it as a revision.
 fn load_board(dir: &Path) -> Result<(Board, Option<GerberFormat>, Vec<String>)> {
+    if etchy_pack::is_zip(dir) {
+        return etchy_pack::load_zip(etchy_pack::read_zip_file(dir)?);
+    }
     if !dir.is_dir() {
-        anyhow::bail!("{} is not a directory", dir.display());
+        anyhow::bail!("{} is not a directory or a zip", dir.display());
     }
     // Every entry must list or the load fails: an entry that errors (transient
     // I/O on a network/FUSE mount) would otherwise vanish from one revision and

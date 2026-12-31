@@ -970,11 +970,13 @@ dependencies = [
  "etchy-convert",
  "etchy-core",
  "etchy-kicad",
+ "etchy-pack",
  "etchy-pdf",
  "serde",
  "serde_json",
  "tempfile",
  "toml",
+ "zip",
 ]
 
 [[package]]
@@ -1021,6 +1023,7 @@ dependencies = [
  "etchy-convert",
  "etchy-core",
  "etchy-kicad",
+ "etchy-pack",
  "etchy-pdf",
  "image",
  "include_dir",
@@ -1045,6 +1048,16 @@ dependencies = [
  "etchy-core",
  "serde",
  "sha2",
+]
+
+[[package]]
+name = "etchy-pack"
+version = "0.9.5"
+dependencies = [
+ "anyhow",
+ "etchy-core",
+ "etchy-kicad",
+ "zip",
 ]
 
 [[package]]

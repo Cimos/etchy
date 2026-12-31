@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::packsets::{left_out, Entry, PackSet, Sort};
+use etchy_pack::sets::{left_out, Entry, PackSet, Sort};
 
 /// What matching needs to know about a set.
 #[derive(Clone, Debug, Default)]
@@ -458,7 +458,7 @@ mod tests {
         let mut add = |path: String, sort: Sort| {
             entries.push(Entry {
                 index: entries.len(),
-                kind: crate::packsets::kind_of(&path),
+                kind: etchy_pack::sets::kind_of(&path),
                 path,
                 sort,
                 print: 0,

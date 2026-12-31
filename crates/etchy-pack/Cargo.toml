@@ -1,0 +1,15 @@
+[package]
+name = "etchy-pack"
+description = "Reads boards from zips and from files in memory, for etchy's command line and viewer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+etchy-core = { path = "../etchy-core" }
+etchy-kicad = { path = "../etchy-kicad" }
+anyhow.workspace = true
+zip.workspace = true

@@ -7,6 +7,7 @@ members = [
     "crates/etchy-pdf",
     "crates/etchy-kicad",
     "crates/etchy-circuit",
+    "crates/etchy-pack",
     "crates/etchy-convert",
 ]
 # The cargo-fuzz harness (#85) is its own workspace (nightly + sanitizer only).
@@ -33,6 +34,9 @@ gerber-types = "0.7"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Zip fab-pack reader (#120). default-features=false + deflate keeps it lean and
+# wasm-friendly (in-memory Cursor, no filesystem). MIT.
+zip = { version = "9.1.0", default-features = false, features = ["deflate"] }
 # cli
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
