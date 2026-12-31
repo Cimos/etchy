@@ -1,7 +1,7 @@
 //! Says what is wrong with an input, and what to give instead.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::Result;
 
@@ -36,7 +36,10 @@ pub(crate) fn nothing_in(path: &Path) -> String {
 /// that both are in, such as the one of the user.
 pub(crate) fn short_names(old: &Path, new: &Path) -> (String, String) {
     let parts = |path: &Path| -> Vec<String> {
-        let own = path.components();
+        // Not the drive and the root.
+        let own = path
+            .components()
+            .filter(|c| !matches!(c, Component::Prefix(_) | Component::RootDir));
         own.map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect()
     };
@@ -50,7 +53,8 @@ pub(crate) fn short_names(old: &Path, new: &Path) -> (String, String) {
         // The name itself always stays.
         let from = both.min(all.len().saturating_sub(1));
         // From other places altogether: the last two parts say enough.
-        let from = match path.is_absolute() {
+        // On Windows a path can start at the root and have no drive, and then it is not absolute.
+        let from = match path.has_root() {
             true => from.max(all.len().saturating_sub(2)),
             false => from,
         };
@@ -153,5 +157,15 @@ mod tests {
             is("hw/fab (old)", "hw/fab (new)")
         );
         assert_eq!(short("/home/me/fab", "/home/me/fab"), is("fab", "fab"));
+        assert_eq!(short("/old", "/new"), is("old", "new"));
+        assert_eq!(short("../a", "b"), is("../a", "b"));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                short(r"C:\Users\me\hw\old", r"C:\Users\me\hw\new"),
+                is("old", "new")
+            );
+            assert_eq!(short(r"C:\Users\me\x\fab", r"D:\fab"), is("x/fab", "fab"));
+        }
     }
 }
