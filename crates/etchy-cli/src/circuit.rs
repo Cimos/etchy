@@ -88,7 +88,9 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
     }
 
     if let Some(path) = &cli.html {
-        std::fs::write(path, report.html())
+        let mut named = report.clone();
+        (named.old.label, named.new.label) = crate::inputs::short_names(&cli.old, &cli.new);
+        std::fs::write(path, named.html())
             .with_context(|| format!("writing HTML report to {}", path.display()))?;
     }
     let format = if cli.json { Format::Json } else { cli.format };

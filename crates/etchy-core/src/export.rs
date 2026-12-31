@@ -22,9 +22,17 @@ const ADDED_FILL: &str = "#46d18a";
 
 /// nm → mm for an SVG coordinate, formatted compactly (trailing zeros trimmed).
 fn mm(nm: i64) -> String {
+    mm_to(nm, EXACT)
+}
+
+/// Decimals of a mm: all of them for a file, and a thousandth of a mm for a picture in a report,
+/// which is less than anybody can see and makes it a lot smaller.
+const EXACT: usize = 6;
+const TO_LOOK_AT: usize = 3;
+
+fn mm_to(nm: i64, decimals: usize) -> String {
     let v = nm as f64 / NM_PER_MM as f64;
-    // Up to 6 dp (1 nm precision at mm scale), trimmed.
-    let mut s = format!("{v:.6}");
+    let mut s = format!("{v:.decimals$}");
     if s.contains('.') {
         while s.ends_with('0') {
             s.pop();
@@ -39,7 +47,7 @@ fn mm(nm: i64) -> String {
 /// One `PolygonSet` → SVG `<path>` data. Each shape (outer + holes) is one
 /// subpath group; `fill-rule:evenodd` on the element cuts the holes. Y is flipped
 /// about `max_y` (the bbox top) so board-up maps to SVG-down.
-fn paths_for(set: &PolygonSet, fill: &str, max_y: i64) -> Vec<String> {
+fn paths_for(set: &PolygonSet, fill: &str, max_y: i64, decimals: usize) -> Vec<String> {
     let mut out = Vec::new();
     for shape in &set.shapes {
         let mut d = String::new();
@@ -47,9 +55,16 @@ fn paths_for(set: &PolygonSet, fill: &str, max_y: i64) -> Vec<String> {
             if ring.len() < 3 {
                 continue;
             }
-            for (i, p) in ring.iter().enumerate() {
-                let cmd = if i == 0 { 'M' } else { 'L' };
-                d.push_str(&format!("{cmd}{} {} ", mm(p.x), mm(max_y - p.y)));
+            let mut before = None;
+            for p in ring {
+                let own = (mm_to(p.x, decimals), mm_to(max_y - p.y, decimals));
+                // Rounded, points can be at the same place.
+                if before.as_ref() == Some(&own) {
+                    continue;
+                }
+                let cmd = if before.is_none() { 'M' } else { 'L' };
+                d.push_str(&format!("{cmd}{} {} ", own.0, own.1));
+                before = Some(own);
             }
             d.push('Z');
         }
@@ -99,15 +114,19 @@ pub fn layer_svg(layer: &LayerView) -> String {
 /// colour-safe preset (#155). `added_fill`/`removed_fill` are any valid SVG fill
 /// (e.g. `"#3b82f6"`); the unchanged base stays the faint grey [`BASE_FILL`].
 pub fn layer_svg_with_colors(layer: &LayerView, added_fill: &str, removed_fill: &str) -> String {
+    draw_layer(layer, added_fill, removed_fill, EXACT)
+}
+
+fn draw_layer(layer: &LayerView, added_fill: &str, removed_fill: &str, decimals: usize) -> String {
     let bb = layer_bbox(layer).unwrap_or([0, 0, NM_PER_MM, NM_PER_MM]);
     let [min_x, min_y, max_x, max_y] = bb;
     let w_nm = (max_x - min_x).max(1);
     let h_nm = (max_y - min_y).max(1);
 
     let mut body = Vec::new();
-    body.extend(paths_for(&layer.new, BASE_FILL, max_y));
-    body.extend(paths_for(&layer.removed, removed_fill, max_y));
-    body.extend(paths_for(&layer.added, added_fill, max_y));
+    body.extend(paths_for(&layer.new, BASE_FILL, max_y, decimals));
+    body.extend(paths_for(&layer.removed, removed_fill, max_y, decimals));
+    body.extend(paths_for(&layer.added, added_fill, max_y, decimals));
 
     // viewBox: min-x/min-y in mm (Y origin shifts to 0 after the flip), width/height in mm.
     let view_box = format!("{} {} {} {}", mm(min_x), mm(0), mm(w_nm), mm(h_nm));
@@ -164,16 +183,28 @@ body{margin:0;background:var(--bg);color:var(--cream);\
 font:15px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif;}\n\
 header{padding:20px 24px;border-bottom:1px solid #262c38;}\n\
 h1{margin:0;color:var(--copper);font-size:28px;letter-spacing:.5px;}\n\
-.rev{font-size:16px;margin-top:4px;}\n\
+.rev{font-size:16px;margin-top:4px;overflow-wrap:anywhere;}\n\
 .totals{margin-top:8px;color:var(--dim);}\n\
 .add{color:var(--add);} .rem{color:var(--rem);}\n\
-.warn{margin:12px 24px;padding:10px 14px;border:1px solid var(--copper);border-radius:8px;color:var(--copper);}\n\
+body>*{max-width:1000px;margin-left:auto;margin-right:auto;}\n\
+body>p,body>details{padding:4px 24px;}\n\
+.warn{margin-top:12px;margin-bottom:12px;padding:10px 14px;border:1px solid var(--copper);border-radius:8px;color:var(--copper);}\n\
+.warn ul{margin:4px 0 0;padding-left:20px;color:var(--cream);}\n\
 section{padding:16px 24px;border-bottom:1px solid #1c2320;}\n\
 h2{margin:0 0 4px;font-size:18px;}\n\
+a{color:var(--copper);}\n\
 .mag{color:var(--dim);font-size:14px;margin-bottom:10px;}\n\
-.diff svg{width:100%;height:auto;max-width:860px;background:#0e1512;\
+.diff svg{width:100%;height:auto;max-height:90vh;background:#0e1512;\
 border:1px solid #262c38;border-radius:6px;}\n\
+.wide{overflow-x:auto;}\n\
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;}\n\
+td,th{padding:3px 14px 3px 0;text-align:left;border-bottom:1px solid #1c2320;}\n\
+th{color:var(--dim);font-weight:normal;}\n\
+summary{cursor:pointer;color:var(--dim);margin-top:8px;}\n\
+.key b{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 6px 0 14px;vertical-align:-1px;}\n\
+.key b:first-child{margin-left:0;}\n\
 .none{color:#8b93a3;} footer{padding:16px 24px;color:#6b7280;font-size:13px;}\n\
+@media print{body{background:#fff;color:#000;}section{break-inside:avoid;}}\n\
 </style>\n";
 
 /// A self-contained HTML report of the whole diff: totals, any warnings, and each
@@ -226,23 +257,21 @@ pub fn board_report_html_with_waivers(
         t.added_area_mm2,
         t.removed_area_mm2,
     ));
-    for w in &diff.report.warnings {
-        s.push_str(&format!(
-            "<div class=\"warn\">[!] {}</div>\n",
-            xml_escape(w)
-        ));
+    s.push_str(&overview(diff));
+    let mut warnings = diff.report.warnings.clone();
+    warnings.extend(waivers.iter().flat_map(|w| w.warnings()));
+    if !warnings.is_empty() {
+        s.push_str("<div class=\"warn\">Warnings<ul>");
+        for w in &warnings {
+            s.push_str(&format!("<li>{}</li>", xml_escape(w)));
+        }
+        s.push_str("</ul></div>\n");
     }
     if let Some(w) = waivers {
-        for warning in w.warnings() {
-            s.push_str(&format!(
-                "<div class=\"warn\">[!] {}</div>\n",
-                xml_escape(&warning)
-            ));
-        }
         s.push_str(&w.to_html(limit));
     }
     let mut any = false;
-    for layer in &diff.layers {
+    for (at, layer) in diff.layers.iter().enumerate() {
         if !layer.is_changed() {
             continue;
         }
@@ -260,14 +289,14 @@ pub fn board_report_html_with_waivers(
         // overlay; say where the change is and show only its table.
         if report.is_some_and(LayerReport::drill_counts_only) {
             s.push_str(&format!(
-                "<section><h2>{}</h2><div class=\"mag\">geometry unchanged; \
+                "<section id=\"layer{at}\"><h2>{}</h2><div class=\"mag\">geometry unchanged; \
                  changed in the drill table only (hole or slot counts)</div>\n",
                 xml_escape(&layer.name())
             ));
         } else {
             let c = &layer.change;
             s.push_str(&format!(
-                "<section><h2>{}</h2><div class=\"mag\">\
+                "<section id=\"layer{at}\"><h2>{}</h2><div class=\"mag\">\
                  <span class=\"add\">+{:.4} mm&sup2;</span> \
                  <span class=\"rem\">&minus;{:.4} mm&sup2;</span> &middot; \
                  +{} / &minus;{} regions</div>\n<div class=\"diff\">\n",
@@ -277,7 +306,7 @@ pub fn board_report_html_with_waivers(
                 c.added_region_count,
                 c.removed_region_count,
             ));
-            s.push_str(&layer_svg(layer));
+            s.push_str(&draw_layer(layer, ADDED_FILL, REMOVED_FILL, TO_LOOK_AT));
             s.push_str("\n</div>");
         }
         if let Some(report) = report {
@@ -285,19 +314,33 @@ pub fn board_report_html_with_waivers(
                 s.push_str(&drill_table_html(table));
             }
             if !report.regions.is_empty() {
-                s.push_str(&format!("<h3>Largest changed regions (top {})</h3><table><thead><tr><th>Change</th><th>Area mm²</th><th>Bbox mm</th><th>Centroid mm</th><th>X2 labels</th></tr></thead><tbody>", limit));
-                for r in report.top_regions(limit) {
-                    let labels = r.labels_text().unwrap_or_else(|| "unavailable".into());
+                let top = report.top_regions(limit);
+                let has_labels = top.iter().any(|r| r.labels_text().is_some());
+                s.push_str(&format!(
+                    "<details><summary>Largest changed regions (top {limit})</summary>\
+                     <div class=\"wide\"><table><thead><tr><th>Change</th><th>Area mm²</th>\
+                     <th>From x, y to x, y in mm</th><th>Middle in mm</th>{}</tr></thead><tbody>",
+                    if has_labels {
+                        "<th>Belongs to</th>"
+                    } else {
+                        ""
+                    }
+                ));
+                for r in top {
                     s.push_str(&format!(
-                        "<tr><td>{}</td><td>{:.4}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                        "<tr><td>{}</td><td>{:.4}</td><td>{}</td><td>{}</td>",
                         r.change_str(),
                         r.area_mm2,
                         xml_escape(&r.bbox_mm_text()),
                         xml_escape(&r.centroid_mm_text()),
-                        xml_escape(&labels)
                     ));
+                    if has_labels {
+                        let labels = r.labels_text().unwrap_or_default();
+                        s.push_str(&format!("<td>{}</td>", xml_escape(&labels)));
+                    }
+                    s.push_str("</tr>");
                 }
-                s.push_str("</tbody></table>");
+                s.push_str("</tbody></table></div></details>");
             }
         }
         s.push_str("</section>\n");
@@ -308,16 +351,51 @@ pub fn board_report_html_with_waivers(
         );
     }
     s.push_str(
-        "<footer>Generated by etchy · added = green, removed = red, unchanged base = grey.</footer>\n",
+        "<footer>Made with etchy, which compares two revisions of a circuit board.</footer>\n",
     );
     s.push_str("</body></html>\n");
+    s
+}
+
+/// What the colours mean, and each layer that changed with a link to its picture.
+fn overview(diff: &BoardDiff) -> String {
+    let (changed, same): (Vec<_>, Vec<_>) =
+        (diff.layers.iter().enumerate()).partition(|(_, layer)| layer.is_changed());
+    if changed.is_empty() {
+        return String::new();
+    }
+    let mut s = format!(
+        "<section><div class=\"key\"><b style=\"background:{ADDED_FILL}\"></b>added\
+         <b style=\"background:{REMOVED_FILL}\"></b>removed\
+         <b style=\"background:{BASE_FILL}\"></b>as before</div>\n\
+         <div class=\"wide\"><table><thead><tr><th>Changed layer</th><th>Added</th><th>Removed</th>\
+         </tr></thead><tbody>"
+    );
+    for (at, layer) in changed {
+        s.push_str(&format!(
+            "<tr><td><a href=\"#layer{at}\">{}</a></td><td class=\"add\">{:.4} mm²</td>\
+             <td class=\"rem\">{:.4} mm²</td></tr>",
+            xml_escape(&layer.name()),
+            layer.change.added_area_mm2(),
+            layer.change.removed_area_mm2(),
+        ));
+    }
+    s.push_str("</tbody></table></div>\n");
+    if !same.is_empty() {
+        let names: Vec<String> = same.iter().map(|(_, l)| xml_escape(&l.name())).collect();
+        s.push_str(&format!(
+            "<div class=\"mag\">unchanged: {}</div>\n",
+            names.join(", ")
+        ));
+    }
+    s.push_str("</section>\n");
     s
 }
 
 /// One drill layer's tool table as an HTML table (same cells as the Markdown).
 fn drill_table_html(table: &DrillTableReport) -> String {
     let (header, rows) = table.cells();
-    let mut s = String::from("<h3>Drill table</h3><table><thead><tr>");
+    let mut s = String::from("<h3>Drill table</h3><div class=\"wide\"><table><thead><tr>");
     for h in header {
         s.push_str(&format!("<th>{}</th>", xml_escape(h)));
     }
@@ -329,7 +407,7 @@ fn drill_table_html(table: &DrillTableReport) -> String {
         }
         s.push_str("</tr>");
     }
-    s.push_str("</tbody></table>");
+    s.push_str("</tbody></table></div>");
     s
 }
 
@@ -476,7 +554,15 @@ mod tests {
         assert!(html.contains("top-copper"), "the changed layer name");
         assert!(html.trim_end().ends_with("</html>"));
         // Self-contained: no external assets to fetch (no <img src>, no <link href>).
-        assert!(!html.contains("src=") && !html.contains("href="));
+        assert!(!html.contains("src="));
+        assert!(
+            html.contains("href=\"#layer0\""),
+            "the overview leads to the layer"
+        );
+        assert_eq!(
+            html.matches("href=").count(),
+            html.matches("href=\"#").count()
+        );
     }
 
     #[test]
