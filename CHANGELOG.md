@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-31
+
 ### Added
 - The command line compares zips: `etchy old.zip new.zip`. They can have Gerbers and drill files in them, or a KiCad project. A
   zip can also be compared with a folder.
@@ -18,6 +20,11 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 - `etchy -h` fits on a screen: one line for each option, in groups, with examples and the exit codes. `--help` has the details.
   `etchy` alone shows it too.
 - The summary has a row only for layers that changed. The others are named in one line.
+
+### Fixed
+- Web viewer: a file that you open is no longer compared with the example board. The example says that it is one, with a button to
+  the start window, which has a place for each side.
+- Viewer: the buttons at the top are all on one line.
 
 ## [0.9.5] - 2026-12-30
 
@@ -698,7 +705,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.5...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.6...HEAD
+[0.9.6]: https://github.com/Cimos/etchy/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/Cimos/etchy/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/Cimos/etchy/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/Cimos/etchy/compare/v0.9.2...v0.9.3

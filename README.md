@@ -25,7 +25,7 @@ Linux packages, command-line archives and a container are on the
 [compare Altium releases](https://cimos.github.io/etchy/altium-compare.html) ·
 [docs](https://cimos.github.io/etchy/docs.html)
 
-> **Status: v0.9.5.** etchy would rather stop with an error than miss a change. What it can't do is
+> **Status: v0.9.6.** etchy would rather stop with an error than miss a change. What it can't do is
 > written down in [`docs/TRUST.md`](docs/TRUST.md). It is the successor of
 > [gerber-diff](https://github.com/Cimos/Gerber-Diff-Tool), which is frozen at v0.11.
 
@@ -33,10 +33,11 @@ Linux packages, command-line archives and a container are on the
 
 ```sh
 etchy old/ new/                       # terminal summary; exit 0 = no diff, 1 = diff, 2 = error
-etchy old.zip new.zip                 # zips of Gerbers or of a KiCad project (from v0.9.6)
+etchy old.zip new.zip                 # zips of Gerbers or of a KiCad project
 etchy old/ new/ --html diff.html      # a single self-contained HTML report
 etchy old/ new/ --svg out/            # one SVG overlay per changed layer
 etchy old/ new/ --format json         # machine-readable magnitudes (schema v1)
+etchy old/ new/ --quiet               # no text, only the exit code
 ```
 
 **Try it right now** — the repo ships two revisions of a real board (the open
@@ -90,7 +91,7 @@ only; a drill hole-count change still fails the gate.
 
 ```yaml
       - uses: actions/checkout@v4
-      - uses: Cimos/etchy@v0.9.5
+      - uses: Cimos/etchy@v0.9.6
         with:
           path: hardware/board.kicad_pcb   # or a folder with Gerbers
           comment: true
@@ -196,8 +197,8 @@ What a schematic comparison can and can't see is in [`docs/TRUST.md`](docs/TRUST
 - **Container** (headless CLI, distroless, ~11 MB):
 
   ```sh
-  docker pull ghcr.io/cimos/etchy:v0.9.5
-  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.5 --format summary /work/old /work/new
+  docker pull ghcr.io/cimos/etchy:v0.9.6
+  docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.6 --format summary /work/old /work/new
   ```
 
   Or build it yourself with `docker build -t etchy .`.

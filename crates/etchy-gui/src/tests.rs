@@ -249,6 +249,40 @@ fn files_with_nothing_to_compare_are_refused() {
     assert!(said.contains("can't be compared with Gerbers"), "{said}");
 }
 
+/// The web viewer starts with an example. A file of the user's own is never compared with it.
+#[test]
+fn the_example_makes_room_for_the_first_file() {
+    use super::{DroppedSources, LoadedSource, RevSide};
+    let own = || one(vec![("rev-A.zip".into(), zip_pack("a-F_Cu.gtl"))]).unwrap();
+    let example = || {
+        let (LoadedSource::Board(old), LoadedSource::Board(new)) = (own(), own()) else {
+            panic!("boards");
+        };
+        let diff = super::diff_from_sources(&old, &new).unwrap();
+        let mut app = super::ViewApp::new(diff, "example".into(), "example".into());
+        app.src_old = Some(LoadedSource::Board(old));
+        app.src_new = Some(LoadedSource::Board(new));
+        app.is_example = true;
+        app
+    };
+    // Chosen for one side: it is there, and the other side is empty.
+    let mut app = example();
+    app.place_sources(Some(RevSide::New), DroppedSources::One(own()));
+    assert!(app.picking() && !app.is_example);
+    assert!(app.src_old.is_none() && app.src_new.is_some());
+    // Dropped on it: the first place, and no question about sides.
+    let mut app = example();
+    app.place_sources(None, DroppedSources::One(own()));
+    assert!(app.picking() && app.pending_drop.is_none());
+    assert!(app.src_old.is_some() && app.src_new.is_none());
+    // Both at once are compared.
+    let mut app = example();
+    let (old, new) = (own(), own());
+    app.place_sources(None, DroppedSources::Pair { old, new });
+    assert!(!app.picking() && !app.is_example && app.load_error.is_none());
+    assert_eq!(app.new_label, "rev-A");
+}
+
 const KICAD: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../corpus/native/kicad/fixtures/kicad7/pads.kicad_pcb"
@@ -1150,7 +1184,7 @@ fn web_drop_hints_never_offer_a_folder() {
         );
     }
     assert!(picker_drop_hint(false).contains("a folder"));
-    assert!(open_menu_drop_hint(false).contains("drag a folder"));
+    assert!(open_menu_drop_hint(false).contains("a folder"));
     assert!(WEB_FOLDER_DROP_ERROR.contains("zip the fab pack"));
 }
 

@@ -219,10 +219,10 @@ pub(crate) const WEB_CANVAS_ID: &str = "the_canvas_id";
 /// The Open menu's drag-and-drop hint, per surface (#331).
 pub(crate) fn open_menu_drop_hint(web: bool) -> &'static str {
     if web {
-        "…or drag a .zip or Gerber files onto the page\n\
+        "…or drop a KiCad board, a .zip, Gerbers or a PDF on the page\n\
          (a folder can't be dropped in the browser)"
     } else {
-        "…or drag a folder / .zip onto the window\n\
+        "…or drop a board, a folder or a zip on the window\n\
          (if the file dialog doesn't open)"
     }
 }

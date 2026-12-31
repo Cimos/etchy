@@ -98,6 +98,7 @@ mismatched radii fail loud (#491), 13 fuzz fixes, and the Windows shortcut icon.
 | 0.9.3 — Right commits in pull requests | ✅ done | The GitHub Action always compares the right commits or says what to do, files in Git LFS are never left out, `etchy log` lists the history of a KiCad board, and more pads and texts are drawn as KiCad does. |
 | 0.9.4 — In the browser | ✅ done | Two boards can be compared on the website, also on a phone, with nothing to install and nothing uploaded. More KiCad boards open, many of them faster, and each warning is given once. |
 | 0.9.5 — Zipped projects | ✅ done | The viewer opens a zipped KiCad project, and etchy always says so if a board beside Gerbers is not compared. |
+| 0.9.6 — Easier to use | ✅ done | The command line compares zips, has a short help and `--quiet` for scripts, and the web viewer leads from its example to your own boards. |
 
 ### Phase 0 — Foundations & de-risking ✅
 The big-bang rewrite's main risk is time-to-first-value; Phase 0 buys down the
