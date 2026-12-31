@@ -546,3 +546,20 @@ fn a_design_that_expands_without_end_is_refused_in_little_memory() {
     assert!(error.contains("over 200000 symbols"), "{error}");
     assert!(started.elapsed().as_secs() < 10);
 }
+
+/// Reports and comments are passed on, so they do not name the folders of the user.
+#[test]
+fn a_report_does_not_have_the_whole_path() {
+    let b = Bench::new();
+    let [old, new] = PAIR.map(|p| b.path(p).display().to_string());
+    let ran = b.etchy(&[&old, &new, "--format", "md", "--html", "out.html"]);
+    let html = std::fs::read_to_string(b.path("out.html")).unwrap();
+    let folder = b.0.path().file_name().unwrap().to_str().unwrap();
+    for text in [&ran.stdout, &html] {
+        assert!(
+            text.contains("old/main") && text.contains("new/main"),
+            "{text}"
+        );
+        assert!(!text.contains(folder), "{text}");
+    }
+}

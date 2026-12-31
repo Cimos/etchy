@@ -14,8 +14,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   coordinates and objects are folded, it fits on a phone, and it is about a third smaller.
 
 ### Fixed
-- **The HTML report had the full path of both inputs in it,** with the name of the user, although it is made to be passed on. It
-  only has the part in which they differ now.
+- **The HTML report, and the Markdown for schematics, had the full path of both inputs in it,** with the name of the user,
+  although they are made to be passed on. They only have the part in which the inputs differ now.
 - **A folder without Gerbers is an error on the command line.** Compared with a board, it looked as if everything was removed.
   etchy also names the folder below it that has some.
 - Clearer errors: for a path that is not there, a single layer, a file that etchy can't read, a git ref that does not exist, and
