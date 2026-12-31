@@ -134,3 +134,54 @@ fn zips_that_say_nothing_clear_are_errors() {
         assert!(said.contains(why), "{own}: {said}");
     }
 }
+
+/// For scripts: the exit code says it all, and only an error has a text.
+#[test]
+fn quiet_prints_nothing_but_errors() {
+    let here = tempfile::tempdir().unwrap();
+    let here = here.path();
+    let demo = repo("crates/etchy-gui/assets/demo");
+    let side = |s: &str| demo.join(s).to_str().unwrap().to_owned();
+    let (old, new) = (side("old"), side("new"));
+    let nothing = |out: &Output| out.stdout.is_empty() && out.stderr.is_empty();
+    let same = etchy(here, &[&old, &old, "-q"]);
+    assert!(same.status.code() == Some(0) && nothing(&same), "{same:?}");
+    let changed = etchy(here, &[&old, &new, "--quiet", "--html", "diff.html"]);
+    assert!(
+        changed.status.code() == Some(1) && nothing(&changed),
+        "{changed:?}"
+    );
+    assert!(here.join("diff.html").exists());
+    let gated = etchy(here, &[&old, &new, "-q", "--gate-layers", "outline"]);
+    assert!(
+        gated.status.code() == Some(0) && nothing(&gated),
+        "{gated:?}"
+    );
+    let broken = etchy(here, &[&old, "nowhere", "-q"]);
+    assert_eq!(broken.status.code(), Some(2));
+    assert!(broken.stdout.is_empty() && text(&broken.stderr).contains("nowhere"));
+    assert_eq!(
+        etchy(here, &[&old, &new, "-q", "--json"]).status.code(),
+        Some(2)
+    );
+    // Without any arguments it says how to begin.
+    let none = etchy(here, &[]);
+    assert_eq!(none.status.code(), Some(2));
+    assert!(text(&none.stderr).contains("Examples:"));
+}
+
+#[test]
+fn the_summary_has_a_row_only_for_what_changed() {
+    let here = tempfile::tempdir().unwrap();
+    let demo = repo("crates/etchy-gui/assets/demo");
+    let side = |s: &str| demo.join(s).to_str().unwrap().to_owned();
+    let out = text(&etchy(here.path(), &[&side("old"), &side("new")]).stdout);
+    assert!(
+        out.contains("\nunchanged: top-silk, top-paste, outline\n"),
+        "{out}"
+    );
+    let rows = out.lines().filter(|l| l.contains(" changed  ")).count();
+    assert_eq!(rows, 10, "{out}");
+    let same = text(&etchy(here.path(), &[&side("old"), &side("old")]).stdout);
+    assert!(same.starts_with("unchanged: top-copper"), "{same}");
+}

@@ -17,7 +17,7 @@ use etchy_core::{
 use etchy_kicad::{compare_objects, Object, ObjectChanges};
 use serde::Serialize;
 
-use crate::terminal::say;
+use crate::terminal::{be_quiet, say, say_error};
 use crate::{
     board, git_bytes, git_stdout, git_subdir, load_board_git, report_with_load_warnings,
     status_str, write_stdout, Exit, Format,
@@ -29,30 +29,42 @@ const MOST_ROWS: usize = 10;
 /// The JSON contract version of `etchy log --format json`.
 const LOG_SCHEMA_VERSION: u32 = 1;
 
-/// List, per commit, which layers changed and by how much over a git range.
+/// What `-h` and `--help` show after the options.
+const EXAMPLES: &str = "\
+Examples:
+  etchy log v1.0..HEAD fab/                    a folder with Gerbers
+  etchy log main..HEAD hw/board.kicad_pcb      a KiCad board
+  etchy log v1.0..HEAD fab/ --format md        for a GitHub comment
+
+Exit codes: 0 no commit changed anything, 1 one did, 2 error";
+
+/// Lists what each commit in a git range changed on a board
 ///
-/// Walks `git rev-list --first-parent <RANGE> -- <SUBDIR>` (newest first) and
-/// diffs each commit against its first parent — a merge is therefore reported
-/// as everything it brought into the first-parent line. A commit where the fab
-/// pack appears or disappears is reported as an added or removed pack. Exit 0
-/// when no commit changed any layer, 1 when one did, 2 on any error (including
-/// a commit whose files don't parse).
+/// Newest first, each commit compared with its first parent. So a merge has all that it brought
+/// in. A commit that adds or deletes all the files says so. A file that can't be read is an error.
 #[derive(Parser, Debug)]
-#[command(name = "etchy log", bin_name = "etchy log", version)]
+#[command(
+    name = "etchy log",
+    bin_name = "etchy log",
+    version,
+    after_help = EXAMPLES,
+    arg_required_else_help = true
+)]
 struct LogCli {
-    /// A git revision range, as `git rev-list` takes it: `v0.1.0..HEAD`,
-    /// `main..feature`, or a single ref for its whole history.
+    /// Commits, as git takes them: `v0.1.0..HEAD`, `main..feature`, or one ref for all before it
     range: String,
-    /// The subdirectory in the repo where the fab files live (default: the repo
-    /// root), or a KiCad board (`.kicad_pcb`). Relative to the current directory,
-    /// like a git pathspec.
+    /// The folder with the Gerbers, or a `.kicad_pcb` file, from the current folder
+    ///
+    /// Without it, all Gerbers of the repository count.
+    #[arg(value_name = "PATH")]
     subdir: Option<PathBuf>,
-    /// Output format: a terminal summary, machine-readable JSON, or GitHub
-    /// Markdown (for a CI step-summary / PR comment).
-    #[arg(long, value_enum, default_value_t = Format::Summary)]
+    /// What to print: a summary to read, `json` for scripts, or `md` for GitHub
+    #[arg(long, value_enum, default_value_t = Format::Summary, hide_possible_values = true)]
     format: Format,
-    /// Fail (exit 2) when the range holds more than this many commits touching
-    /// the fab pack, rather than truncating the history silently.
+    /// Print nothing but errors, for scripts that go by the exit code
+    #[arg(long, short, conflicts_with = "format")]
+    quiet: bool,
+    /// Stop with an error if there are more commits than this
     #[arg(long, value_name = "N", default_value_t = 200, value_parser = clap::value_parser!(u32).range(1..))]
     max_commits: u32,
 }
@@ -164,6 +176,9 @@ impl Loaded {
 pub(crate) fn main() -> ExitCode {
     // Skip the binary name so clap sees `log` as its own name.
     let cli = LogCli::parse_from(std::env::args_os().skip(1));
+    if cli.quiet {
+        be_quiet();
+    }
     if std::path::Path::new("log").is_dir() {
         say(
             "etchy: note: `log` is the history subcommand; to diff a directory named log, \
@@ -173,7 +188,7 @@ pub(crate) fn main() -> ExitCode {
     match run(&cli) {
         Ok(any_changes) => Exit::from_passed(!any_changes).into(),
         Err(e) => {
-            say(format!("etchy: error: {e:#}"));
+            say_error(format!("etchy: error: {e:#}"));
             Exit::Error.into()
         }
     }
