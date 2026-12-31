@@ -12,6 +12,12 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 ### Added
 - The command line compares zips: `etchy old.zip new.zip`. They can have Gerbers and drill files in them, or a KiCad project. A
   zip can also be compared with a folder.
+- `--quiet` (or `-q`) prints nothing but errors, for scripts that go by the exit code. `etchy log` has it too.
+
+### Changed
+- `etchy -h` fits on a screen: one line for each option, in groups, with examples and the exit codes. `--help` has the details.
+  `etchy` alone shows it too.
+- The summary has a row only for layers that changed. The others are named in one line.
 
 ## [0.9.5] - 2026-12-30
 

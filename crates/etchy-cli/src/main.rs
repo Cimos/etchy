@@ -15,7 +15,7 @@ use etchy_core::{
     GerberFormat, LayerStatus, Waiver, WaiverReport,
 };
 use serde::Serialize;
-use terminal::say;
+use terminal::{say, say_error};
 
 mod board;
 mod circuit;
@@ -53,131 +53,160 @@ impl From<Exit> for ExitCode {
     }
 }
 
-/// Fast, trustworthy PCB visual + geometric diff. Point it at two revisions of a
-/// board's Gerber output and it shows — and measures — exactly what changed.
+/// What `-h` and `--help` show after the options.
+const EXAMPLES: &str = "\
+Examples:
+  etchy old/ new/                          two folders of Gerbers
+  etchy old.zip new.zip --html diff.html   two zips, with a report to look at
+  etchy old.kicad_pcb new.kicad_pcb        two KiCad boards
+  etchy v1.0 HEAD fab/                     two git commits
+  etchy log v1.0..HEAD fab/                what each commit changed
+  etchy old/ new/ --quiet                  no text, only the exit code
+
+Exit codes: 0 no difference, 1 difference, 2 error";
+
+const FOR_CI: &str = "Pass or fail (exit code 1)";
+const FOR_KICAD: &str = "KiCad boards";
+const FOR_PDF: &str = "PDFs";
+
+/// Shows what changed between two revisions of a circuit board
 #[derive(Parser, Debug)]
 #[command(
     name = "etchy",
     version,
-    about,
-    after_help = "Per-commit history: `etchy log <RANGE> [SUBDIR]` lists the layer changes of \
-                  every commit in a git range (see `etchy log --help`)."
+    after_help = EXAMPLES,
+    arg_required_else_help = true,
+    override_usage = "etchy <OLD> <NEW> [OPTIONS]\n       etchy <OLD_REF> <NEW_REF> <PATH> [OPTIONS]\n       \
+                      etchy log <RANGE> [PATH]"
 )]
 struct Cli {
-    /// Old revision: a directory or `.zip` of Gerber/Excellon files, a PDF, a KiCad board
-    /// (`.kicad_pcb`, also in a zipped project), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), an Altium
-    /// project (`.PrjPcb`), or a git ref (see `--git` / the optional [SUBDIR] argument).
-    /// KiCad schematics need KiCad 9 or 10 installed, and boards don't; ETCHY_KICAD_CLI
-    /// names its kicad-cli if etchy can't find it. Altium projects need the Python package altium_monkey;
+    /// Old revision: a folder or zip of Gerbers, a KiCad or Altium file, a PDF, or a git ref
+    ///
+    /// In full: a folder or `.zip` of Gerber and drill files, a KiCad board (`.kicad_pcb`, also in
+    /// a zipped project), a KiCad schematic (`.kicad_sch` or `.kicad_pro`), an Altium project
+    /// (`.PrjPcb`), a PDF, or a git ref together with PATH or `--git`.
+    ///
+    /// KiCad schematics need KiCad 9 or 10 installed, and boards don't. ETCHY_KICAD_CLI names its
+    /// kicad-cli if etchy can't find it. Altium projects need the Python package altium_monkey.
     /// ETCHY_ALTIUM_PYTHON names the Python that has it.
     old: PathBuf,
-    /// New revision: the same kind of input as OLD.
+    /// New revision: the same kind as OLD
     new: PathBuf,
-    /// Optional: with git refs, the subdirectory in the repo where the fab files
-    /// live (default: the repo root), or a KiCad board (`.kicad_pcb`). Its presence
-    /// implies `--git`.
+    /// With git refs: the folder with the Gerbers in the repository, or a `.kicad_pcb` file
+    ///
+    /// If it is given, OLD and NEW are git refs. Without it and with `--git`, all Gerbers of the
+    /// repository are compared.
+    #[arg(value_name = "PATH")]
     subdir: Option<PathBuf>,
-    /// Treat OLD and NEW as git refs and read the committed Gerbers at each (no
-    /// checkout). Git mode is explicit — `--git` or a [SUBDIR] — so a mistyped
-    /// directory stays a loud "not a directory" error instead of being silently
-    /// reinterpreted as a ref.
+    /// OLD and NEW are git refs. Not needed if PATH is given
+    ///
+    /// The files are read from the commits, without a checkout. A folder name that is mistyped is
+    /// never taken for a git ref by itself.
     #[arg(long)]
     git: bool,
-    /// Output format: a terminal summary, machine-readable JSON, or GitHub
-    /// Markdown (for a CI step-summary / PR comment).
-    #[arg(long, value_enum, default_value_t = Format::Summary)]
+
+    /// What to print: a summary to read, `json` for scripts, or `md` for GitHub
+    #[arg(long, value_enum, default_value_t = Format::Summary, hide_possible_values = true)]
     format: Format,
-    /// Deprecated alias for `--format json`.
+    /// The same as `--format json`
     #[arg(long, conflicts_with = "format")]
     json: bool,
-    /// Write a per-layer SVG of the diff into this directory: one `<layer>.svg`
-    /// per changed layer (base faint grey, removed red, added green). The
-    /// directory is created if it does not exist.
-    #[arg(long, value_name = "DIR")]
-    svg: Option<PathBuf>,
-    /// Write a single self-contained HTML report to this file: totals, warnings,
-    /// and each changed layer's overlay inlined (no external assets).
+    /// Print nothing but errors, for scripts that go by the exit code
+    ///
+    /// Warnings are not shown either, also those that a change can be missing. Files that `--html`,
+    /// `--svg` or `--out` ask for are still written.
+    #[arg(long, short, conflicts_with_all = ["format", "json"])]
+    quiet: bool,
+    /// Write a report with pictures to this file, to open in a browser
+    ///
+    /// One file with the totals, the warnings and a picture of each changed layer. It needs nothing
+    /// else to be shown.
     #[arg(long, value_name = "FILE")]
     html: Option<PathBuf>,
-    /// Maximum changed regions shown per layer in Markdown and HTML (default 10).
+    /// Write a picture of each changed layer to this folder
+    ///
+    /// One `<layer>.svg` for each: what is the same in grey, removed in red, added in green. The
+    /// folder is made if it is not there.
+    #[arg(long, value_name = "DIR")]
+    svg: Option<PathBuf>,
+    /// How many changes to list for each layer in `md` and HTML
     #[arg(long, value_name = "N", default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=100))]
     top_regions: u32,
 
-    /// CI gate: fail (exit 1) only when the changed area on the gated layers
-    /// exceeds this many mm². Omitted ⇒ any change on the gated layers fails.
-    /// A drill hole or slot count change on a gated layer (the drill table)
-    /// fails whatever the thresholds: it has no area to measure.
-    #[arg(long, value_name = "MM2")]
+    /// Fail only if more than this area changed, in mm²
+    ///
+    /// Without this and `--fail-on-regions`, any change fails. If the number of holes or slots
+    /// changes, that always fails, as it has no area.
+    #[arg(long, value_name = "MM2", help_heading = FOR_CI)]
     fail_on_area: Option<f64>,
-    /// CI gate: fail (exit 1) only when the changed region count on the gated
-    /// layers exceeds this. Omitted ⇒ any change fails (unless --fail-on-area is
-    /// set); if both are set, either being exceeded fails.
-    #[arg(long, value_name = "N")]
+    /// Fail only if more than this many places changed
+    ///
+    /// Together with `--fail-on-area`, either of them is enough to fail.
+    #[arg(long, value_name = "N", help_heading = FOR_CI)]
     fail_on_regions: Option<u32>,
-    /// Which layers the CI gate considers: `all` (default) or a comma list of
-    /// groups — copper, mask, silk, paste, drill, pth, npth, outline,
-    /// documentation (alias docs), placement, other. Group words match exactly
-    /// (`drill` = all drill files, `pth`/`npth` = plated/non-plated only); an
-    /// unknown word is an error. E.g. `--gate-layers copper` fails on copper
-    /// changes and ignores silkscreen.
-    #[arg(long, value_name = "SPEC", default_value = "all")]
+    /// Layers that count, such as `copper,drill`
+    ///
+    /// `all`, or any of these with commas between them: copper, mask, silk, paste, drill, pth, npth,
+    /// outline, documentation (or docs), placement, other. `drill` is all drill files, and `pth` and
+    /// `npth` those with and without plating. A word that is not known is an error.
+    #[arg(long, value_name = "LAYERS", default_value = "all", help_heading = FOR_CI)]
     gate_layers: String,
-    /// Accept known changes listed in this TOML file: `[[waiver]]` entries, each
-    /// with a `layer`, a `box = [x_min, y_min, x_max, y_max]` in board mm and a
-    /// `reason`. A changed region is waived only when it lies entirely inside a
-    /// box. Gates count only unwaived changes; waived regions are still listed
-    /// in every output, and a waiver that matched nothing is reported as stale.
-    #[arg(long, value_name = "FILE")]
+    /// Changes that are fine, listed in this TOML file
+    ///
+    /// Each `[[waiver]]` has a `layer`, a `box = [x_min, y_min, x_max, y_max]` in mm on the board
+    /// and a `reason`. A change is only waived if all of it is inside a box. It is still listed in
+    /// every output. A waiver that fits no change is named as stale.
+    #[arg(long, value_name = "FILE", help_heading = FOR_CI)]
     waivers: Option<PathBuf>,
-    /// With --waivers: fail the gate (exit 1) when any waiver matched nothing,
-    /// so stale waivers can't pile up.
-    #[arg(long, requires = "waivers")]
+    /// Fail if a waiver fits no change any more
+    #[arg(long, requires = "waivers", help_heading = FOR_CI)]
     fail_on_stale_waivers: bool,
 
-    /// KiCad boards only: fail (exit 1) when the saved copper of a zone is out of date, so
-    /// that filling it again would change the board. Exits 2 when that can't be checked.
-    #[arg(long)]
+    /// Fail only if more than this many footprints, pads, tracks, vias or zones changed
+    ///
+    /// Limits for area and places do not look at them. Locking something does not count.
+    #[arg(long, value_name = "N", conflicts_with = "no_objects", help_heading = FOR_KICAD)]
+    fail_on_objects: Option<usize>,
+    /// Fail if the zones were not filled again after a change
+    ///
+    /// The saved copper of a zone is out of date then, and filling it would change the board. Needs
+    /// KiCad 10, and exits with 2 if it can't be checked.
+    #[arg(long, help_heading = FOR_KICAD)]
     fail_on_stale_fill: bool,
-
-    /// KiCad boards only: what reads them. `auto` takes the KiCad on this computer, and etchy's
-    /// own reader if there is none.
-    #[arg(long, value_enum, default_value_t = board::Reader::Auto)]
+    /// Do not list or count changed footprints, pads, tracks, vias and zones
+    ///
+    /// Without this, a change in the list is a difference even if no layer looks different, such as
+    /// a pad on another net.
+    #[arg(long, help_heading = FOR_KICAD)]
+    no_objects: bool,
+    /// Compare although a zone was never filled
+    ///
+    /// KiCad leaves such a zone out of the plot, so etchy stops without this. The zones are named
+    /// in a warning.
+    #[arg(long, help_heading = FOR_KICAD)]
+    allow_unfilled_zones: bool,
+    /// What reads the boards: `kicad`, `built-in`, or whichever fits
+    ///
+    /// `auto` takes the KiCad on this computer, and etchy's own reader if there is none.
+    #[arg(long, value_name = "READER", value_enum, default_value_t = board::Reader::Auto, hide_possible_values = true, help_heading = FOR_KICAD)]
     board_reader: board::Reader,
 
-    /// KiCad boards only: leave out the list of changed footprints, pads, tracks, vias and zones.
-    /// Without this, a change in the list is a difference even if no layer looks different.
-    #[arg(long)]
-    no_objects: bool,
-
-    /// KiCad boards only: fail (exit 1) when more than N footprints, pads, tracks, vias or zones
-    /// changed. A gate on area or regions does not look at them. Locks don't count.
-    #[arg(long, value_name = "N", conflicts_with = "no_objects")]
-    fail_on_objects: Option<usize>,
-
-    /// KiCad boards only: compare although a zone has no saved copper. KiCad leaves
-    /// such a zone out of the plot, so etchy stops without this. The zones are named
-    /// in a warning.
-    #[arg(long)]
-    allow_unfilled_zones: bool,
-
-    /// PDF inputs only: rasterization resolution in DPI (default 150). One DPI
-    /// for all sheet sizes — larger sheets produce more pixels, text stays
-    /// equally crisp. Higher DPI = crisper diff but more memory/time (per-page
-    /// pixel area and the total across both documents are capped; see the error
-    /// if you hit it).
-    #[arg(long, value_name = "DPI")]
-    dpi: Option<f32>,
-    /// PDF inputs only: write one overlay PNG per diffed page (`page-<n>.png`)
-    /// into this directory (created if it does not exist).
-    #[arg(long, value_name = "DIR")]
+    /// Write a picture of each compared page to this folder
+    ///
+    /// One `page-<n>.png` for each. The folder is made if it is not there.
+    #[arg(long, value_name = "DIR", help_heading = FOR_PDF)]
     out: Option<PathBuf>,
-    /// PDF inputs only: hide changed regions smaller than this many connected
-    /// pixels from the overlay and tallies as likely anti-aliasing noise
-    /// (default 1 = hide nothing). Hidden regions are still reported and still
-    /// count as a difference — the floor never causes a silent "no differences".
-    /// Raise it to declutter; lower DPI can shrink a real feature to 1px, so 1
-    /// is the safe default.
-    #[arg(long, value_name = "N")]
+    /// How fine the pages are drawn, in dots per inch (150 if not given)
+    ///
+    /// More is crisper, and takes more memory and time. There is a limit for the size of a page and
+    /// of all pages together.
+    #[arg(long, value_name = "DPI", help_heading = FOR_PDF)]
+    dpi: Option<f32>,
+    /// Leave places smaller than this many pixels out of the pictures and counts
+    ///
+    /// They are mostly from smooth edges. etchy still says that they are there, and they still are a
+    /// difference. Without this nothing is left out.
+    #[arg(long, value_name = "N", help_heading = FOR_PDF)]
     min_region_px: Option<u32>,
 }
 
@@ -649,12 +678,15 @@ fn main() -> ExitCode {
         return log::main();
     }
     let cli = Cli::parse();
+    if cli.quiet {
+        terminal::be_quiet();
+    }
     // Validate the gate BEFORE the (expensive) diff, so a bad --gate-layers is a
     // loud, fast exit 2 — never a silently disarmed gate.
     let gate = match Gate::from_cli(&cli) {
         Ok(g) => g,
         Err(e) => {
-            say(format!("etchy: error: {e:#}"));
+            say_error(format!("etchy: error: {e:#}"));
             return Exit::Error.into();
         }
     };
@@ -671,7 +703,7 @@ fn main() -> ExitCode {
         Ok(RunOutcome::Circuit { any_changes }) => Exit::from_passed(!any_changes).into(),
         Err(e) => {
             // Print the full error chain to stderr; map any failure to exit 2.
-            say(format!("etchy: error: {e:#}"));
+            say_error(format!("etchy: error: {e:#}"));
             Exit::Error.into()
         }
     }
@@ -975,7 +1007,9 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         Format::Summary => {
             // Warnings go to stderr (as before); the table + result to stdout.
             if !report.warnings.is_empty() {
-                eprintln!();
+                if !terminal::is_quiet() {
+                    eprintln!();
+                }
                 say("warnings:");
                 for w in &report.warnings {
                     say(format!("  - {w}"));
@@ -1038,6 +1072,9 @@ fn report_with_load_warnings(
 /// newline `println!` would.
 fn write_stdout(s: &str, on_broken_pipe: Exit) -> Result<()> {
     use std::io::Write;
+    if terminal::is_quiet() {
+        return Ok(());
+    }
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     match lock
@@ -1257,26 +1294,37 @@ fn format_summary(
 ) -> String {
     use std::fmt::Write;
     let mut s = String::new();
-    let _ = writeln!(
-        s,
-        "{:<16} {:<13} {:>12} {:>12} {:>9} {:>9}",
-        "layer", "status", "added_mm2", "removed_mm2", "+regions", "-regions"
-    );
-    for l in &report.layers {
-        let name = match l.inner_index {
-            Some(n) => format!("{}{}", l.kind, n),
-            None => l.kind.to_string(),
-        };
+    let name = |l: &etchy_core::LayerReport| match l.inner_index {
+        Some(n) => format!("{}{}", l.kind, n),
+        None => l.kind.to_string(),
+    };
+    let is_same = |l: &&etchy_core::LayerReport| {
+        l.status == etchy_core::LayerStatus::Unchanged
+            && l.drill_table.as_ref().is_none_or(|t| !t.has_changes())
+    };
+    let (same, changed): (Vec<_>, Vec<_>) = report.layers.iter().partition(is_same);
+    if !changed.is_empty() {
+        let _ = writeln!(
+            s,
+            "{:<16} {:<13} {:>12} {:>12} {:>9} {:>9}",
+            "layer", "status", "added_mm2", "removed_mm2", "+regions", "-regions"
+        );
+    }
+    for l in changed {
         let _ = writeln!(
             s,
             "{:<16} {:<13} {:>12.5} {:>12.5} {:>9} {:>9}",
-            name,
+            name(l),
             status_str(l.status),
             l.added_area_mm2,
             l.removed_area_mm2,
             l.added_regions,
             l.removed_regions
         );
+    }
+    if !same.is_empty() {
+        let names: Vec<String> = same.into_iter().map(name).collect();
+        let _ = writeln!(s, "unchanged: {}", names.join(", "));
     }
     let t = &report.totals;
     let _ = writeln!(
@@ -1346,6 +1394,19 @@ mod tests {
     use super::*;
     use clap::error::ErrorKind;
     use etchy_core::LayerReport;
+
+    /// `-h` is for reading: one line for each option, and it fits on a screen.
+    #[test]
+    fn the_short_help_is_short() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_help().to_string();
+        assert!(help.starts_with("Shows what changed"), "{help}");
+        assert!(help.contains("Exit codes: 0") && help.contains("--quiet"));
+        assert!(help.lines().count() < 65, "{}", help.lines().count());
+        for line in help.lines() {
+            assert!(line.chars().count() <= 125, "{line}");
+        }
+    }
 
     #[test]
     fn deprecated_json_flag_conflicts_with_explicit_format() {
