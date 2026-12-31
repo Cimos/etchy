@@ -32,6 +32,38 @@ pub(crate) fn nothing_in(path: &Path) -> String {
     }
 }
 
+/// The two inputs as a report names them. It is passed on to others, so it does not have the folders
+/// that both are in, such as the one of the user.
+pub(crate) fn short_names(old: &Path, new: &Path) -> (String, String) {
+    let parts = |path: &Path| -> Vec<String> {
+        let own = path.components();
+        own.map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect()
+    };
+    let (old_parts, new_parts) = (parts(old), parts(new));
+    let both = old_parts
+        .iter()
+        .zip(&new_parts)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let own = |path: &Path, all: &[String]| {
+        // The name itself always stays.
+        let from = both.min(all.len().saturating_sub(1));
+        // From other places altogether: the last two parts say enough.
+        let from = match path.is_absolute() {
+            true => from.max(all.len().saturating_sub(2)),
+            false => from,
+        };
+        all[from..].join("/")
+    };
+    let (o, n) = (own(old, &old_parts), own(new, &new_parts));
+    match o == n && old != new {
+        // Then they only differ further up.
+        true => (format!("{o} (old)"), format!("{n} (new)")),
+        false => (o, n),
+    }
+}
+
 /// Whether a file is a Gerber or drill file, by its start.
 fn is_layer(path: &Path) -> bool {
     let mut start = Vec::new();
@@ -91,4 +123,35 @@ pub(crate) fn check_refs(refs: [&Path; 2]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_does_not_name_the_folders_of_the_user() {
+        let short = |a: &str, b: &str| short_names(Path::new(a), Path::new(b));
+        let is = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            short("/home/me/hw/old", "/home/me/hw/new"),
+            is("old", "new")
+        );
+        assert_eq!(
+            short("/home/me/a/x.kicad_pcb", "/home/me/b/x.kicad_pcb"),
+            is("a/x.kicad_pcb", "b/x.kicad_pcb")
+        );
+        assert_eq!(short("old/", "new/"), is("old", "new"));
+        assert_eq!(short("v1.0", "HEAD"), is("v1.0", "HEAD"));
+        assert_eq!(short("feature/usb", "main"), is("feature/usb", "main"));
+        assert_eq!(
+            short("/home/me/x/y/fab", "/tmp/fab"),
+            is("y/fab", "tmp/fab")
+        );
+        assert_eq!(
+            short("/home/me/1/hw/fab", "/home/me/2/hw/fab"),
+            is("hw/fab (old)", "hw/fab (new)")
+        );
+        assert_eq!(short("/home/me/fab", "/home/me/fab"), is("fab", "fab"));
+    }
 }

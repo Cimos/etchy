@@ -958,10 +958,11 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
             let count = report.warnings.len() - of_waivers;
             diff.report.warnings = report.warnings[..count].to_vec();
         }
+        let names = inputs::short_names(&cli.old, &cli.new);
         let html = etchy_core::board_report_html_with_waivers(
             &diff,
-            &cli.old.to_string_lossy(),
-            &cli.new.to_string_lossy(),
+            &names.0,
+            &names.1,
             cli.top_regions as usize,
             waived.as_ref(),
         );

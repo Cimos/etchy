@@ -116,7 +116,7 @@ impl Native {
                 .map(|r| format!("<li><code>{}</code></li>", safe(r)))
                 .collect();
             format!(
-                "<details open><summary>{}</summary><ul>{rows}</ul></details>\n",
+                "<details><summary>{}</summary><ul>{rows}</ul></details>\n",
                 safe(&title)
             )
         });
