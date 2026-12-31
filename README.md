@@ -33,6 +33,7 @@ Linux packages, command-line archives and a container are on the
 
 ```sh
 etchy old/ new/                       # terminal summary; exit 0 = no diff, 1 = diff, 2 = error
+etchy old.zip new.zip                 # zips of Gerbers or of a KiCad project (from v0.9.6)
 etchy old/ new/ --html diff.html      # a single self-contained HTML report
 etchy old/ new/ --svg out/            # one SVG overlay per changed layer
 etchy old/ new/ --format json         # machine-readable magnitudes (schema v1)
@@ -270,6 +271,7 @@ etchy sends no usage data, so the only way to know who uses it is to be told. Sa
 | `etchy-gui` | native egui viewer (separate binary; never compiled in headless builds) |
 | `etchy-pdf` | schematic-PDF pixel diff (feature-gated; keeps the pure-Rust hayro PDF stack out of the core) |
 | `etchy-circuit` | compares parts and nets |
+| `etchy-pack` | reads zips |
 | `etchy-convert` | reads schematics and boards by running the user's KiCad or altium_monkey |
 
 ## License

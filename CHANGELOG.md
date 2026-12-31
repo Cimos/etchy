@@ -9,6 +9,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Added
+- The command line compares zips: `etchy old.zip new.zip`. They can have Gerbers and drill files in them, or a KiCad project. A
+  zip can also be compared with a folder.
+
 ## [0.9.5] - 2026-12-30
 
 ### Added

@@ -10,7 +10,7 @@ use etchy_core::{classify, LayerKind};
 
 /// What a file in a zip is, by its content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sort {
+pub enum Sort {
     Gerber,
     Drill,
     Placement,
@@ -19,7 +19,7 @@ pub(crate) enum Sort {
 
 /// A file in a zip.
 #[derive(Clone, Debug)]
-pub(crate) struct Entry {
+pub struct Entry {
     /// Its place in the zip.
     pub index: usize,
     /// With `/` between folders.
@@ -33,7 +33,7 @@ pub(crate) struct Entry {
 
 /// Files that make one board.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PackSet {
+pub struct PackSet {
     /// Its folder in the zip, or [`TOP`].
     pub folder: String,
     /// Other folders with the same set in them.
@@ -102,7 +102,7 @@ impl PackSet {
 
 /// A number for what a file says, without when and by what it was made. Altium writes the
 /// same Gerbers once for each variant, and only their dates differ.
-pub(crate) fn print_of(bytes: &[u8], sort: Sort) -> u64 {
+pub fn print_of(bytes: &[u8], sort: Sort) -> u64 {
     use std::hash::{Hash, Hasher};
     let says_nothing = |line: &[u8]| match sort {
         Sort::Gerber => {
@@ -144,7 +144,7 @@ pub(crate) fn print_of(bytes: &[u8], sort: Sort) -> u64 {
 }
 
 /// The name of the set that is in no folder.
-pub(crate) const TOP: &str = "(top folder)";
+pub const TOP: &str = "(top folder)";
 
 /// Where a file or folder is.
 fn above(path: &str) -> &str {
@@ -156,14 +156,14 @@ fn name(path: &str) -> &str {
 }
 
 /// The layer that a file name stands for.
-pub(crate) fn kind_of(path: &str) -> LayerKind {
+pub fn kind_of(path: &str) -> LayerKind {
     let file = name(path);
     let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
     classify(stem, ext)
 }
 
 /// Whether a board has only one file for this layer. There can be several of any other.
-pub(crate) fn is_once(kind: &LayerKind) -> bool {
+pub fn is_once(kind: &LayerKind) -> bool {
     !matches!(
         kind,
         LayerKind::Other
@@ -189,7 +189,7 @@ impl Folder {
 
 /// The sets of a zip if it has several. Empty if all its layers can be of one board, as in a
 /// zip with a folder for copper and one for the masks.
-pub(crate) fn sets_of(entries: &[Entry]) -> Vec<PackSet> {
+pub fn sets_of(entries: &[Entry]) -> Vec<PackSet> {
     let mut folders: BTreeMap<&str, Folder> = BTreeMap::new();
     for entry in entries.iter().filter(|e| e.sort == Sort::Gerber) {
         let folder = folders.entry(above(&entry.path)).or_default();
@@ -357,14 +357,14 @@ fn by_name(entry: &Entry, near: &[usize], stems: impl Fn(usize) -> Vec<String>) 
     }
 }
 
-pub(crate) fn hash(value: &impl std::hash::Hash) -> u64 {
+pub fn hash(value: &impl std::hash::Hash) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault};
     BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(value)
 }
 
 /// Drill and placement files that are in none of the sets. They are left out, and that has to
 /// be said.
-pub(crate) fn left_out<'a>(entries: &'a [Entry], sets: &[PackSet]) -> Vec<&'a str> {
+pub fn left_out<'a>(entries: &'a [Entry], sets: &[PackSet]) -> Vec<&'a str> {
     let own = sets.iter().flat_map(|s| s.files.iter().chain(&s.same));
     let used: BTreeSet<usize> = own.copied().collect();
     let fab = |e: &&Entry| matches!(e.sort, Sort::Drill | Sort::Placement);

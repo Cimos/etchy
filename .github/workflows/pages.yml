@@ -5,14 +5,6 @@ on:
     branches: [main]
     paths:
       - "site/**"
-      # The viewer on the site is built from these.
-      - "crates/etchy-gui/**"
-      - "crates/etchy-core/**"
-      - "crates/etchy-kicad/**"
-      - "crates/etchy-pdf/**"
-      - "crates/etchy-circuit/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -35,7 +27,18 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The viewer that online.html opens. It is built from the same commit as the site.
+          fetch-depth: 0
+      # The viewer that online.html opens is the one of the latest release, as in the downloads, so
+      # that a merge does not change it. The site is updated after each release, which runs this.
+      - name: Get the source of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no release: $tag"; exit 1; }
+          echo "building the viewer of $tag"
+          git worktree add --detach "$RUNNER_TEMP/release" "refs/tags/$tag"
       - name: Install Rust (stable) + wasm target
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
@@ -72,10 +75,11 @@ jobs:
       - name: Build the viewer for online.html
         run: |
           set -euo pipefail
-          (cd crates/etchy-gui && trunk build --release --filehash false --locked)
+          viewer="$RUNNER_TEMP/release/crates/etchy-gui"
+          (cd "$viewer" && trunk build --release --filehash false --locked)
           mkdir -p site/app
-          cp crates/etchy-gui/dist/etchy-gui.js site/app/
-          wasm-opt -all -Oz --strip-debug crates/etchy-gui/dist/etchy-gui_bg.wasm -o viewer.wasm
+          cp "$viewer/dist/etchy-gui.js" site/app/
+          wasm-opt -all -Oz --strip-debug "$viewer/dist/etchy-gui_bg.wasm" -o viewer.wasm
           gzip -9 -c viewer.wasm > site/app/etchy-gui_bg.wasm.gz
           ls -l site/app
 

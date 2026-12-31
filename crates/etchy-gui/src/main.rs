@@ -32,7 +32,6 @@ mod lod;
 mod measure;
 mod objects;
 mod opening;
-mod packsets;
 mod panels;
 // Without the `pdf` feature the view model can't be constructed, so most of the
 // module is (deliberately) dead — the pure helpers stay compiled + unit-tested.

@@ -12,6 +12,8 @@ use etchy_core::{Board, GerberFormat};
 use etchy_kicad::ObjectChanges;
 use serde::Serialize;
 
+use etchy_pack::ZippedBoard;
+
 use crate::circuit::start_kicad;
 use crate::{board_from_files, both, Cli};
 
@@ -200,12 +202,14 @@ enum Source {
     File(PathBuf),
     /// A ref, and the file from the current folder.
     Git(String, PathBuf),
+    /// A zipped project, and the board in it.
+    Zip(PathBuf, ZippedBoard),
 }
 
 impl std::fmt::Display for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::File(path) => write!(f, "{}", path.display()),
+            Self::File(path) | Self::Zip(path, _) => write!(f, "{}", path.display()),
             Self::Git(gitref, path) => write!(f, "{gitref}:{}", path.display()),
         }
     }
@@ -219,6 +223,7 @@ impl Source {
         match self {
             Self::File(path) => Ok(std::fs::read(path)?),
             Self::Git(gitref, path) => git_file(&git_spec(gitref, path)?),
+            Self::Zip(_, own) => Ok(own.bytes.clone()),
         }
     }
 
@@ -230,6 +235,7 @@ impl Source {
                 let spec = git_spec(gitref, &path.with_extension("kicad_dru")).ok()?;
                 git_file(&spec).ok()?
             }
+            Self::Zip(_, own) => return own.rules.clone(),
         };
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -277,7 +283,33 @@ fn git_spec(gitref: &str, path: &Path) -> Result<String> {
 /// One side as the Gerber loader returns it.
 pub(crate) type Loaded = (Board, Option<GerberFormat>, Vec<String>);
 
-pub(crate) fn load_boards(cli: &Cli) -> Result<(Loaded, Loaded, Native)> {
+/// The KiCad board of a zipped project, if that is what this is.
+pub(crate) fn zipped(path: &Path) -> Result<Option<ZippedBoard>> {
+    match etchy_pack::is_zip(path) {
+        true => etchy_pack::board_in_zip(&etchy_pack::read_zip_file(path)?),
+        false => Ok(None),
+    }
+}
+
+/// `zipped` has the boards of the sides that are a zip.
+pub(crate) fn load_boards(
+    cli: &Cli,
+    zipped: [Option<ZippedBoard>; 2],
+) -> Result<(Loaded, Loaded, Native)> {
+    if zipped.iter().any(Option::is_some) {
+        if cli.board_reader == Reader::Kicad {
+            anyhow::bail!(
+                "KiCad can't read a board from a zip; unzip it, or leave out --board-reader to use \
+                 etchy's own reader"
+            );
+        }
+        let [old, new] = zipped;
+        let side = |path: &PathBuf, own| match own {
+            Some(own) => Source::Zip(path.clone(), own),
+            None => Source::File(path.clone()),
+        };
+        return load_built_in(cli, [side(&cli.old, old), side(&cli.new, new)], None);
+    }
     if cli.git || cli.subdir.is_some() {
         let file = cli.subdir.as_deref().filter(|p| is_board(p));
         let file = file.context(

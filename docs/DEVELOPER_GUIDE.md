@@ -28,6 +28,7 @@ etchy/
 │   ├── etchy-pdf/      # schematic-PDF pixel-diff; feature-gated pure-Rust hayro path.
 │   ├── etchy-kicad/    # bounded reader for KiCad files, used by etchy-convert and the later built-in board reader.
 │   ├── etchy-circuit/  # parts and nets: model, comparison, rebuild check, reports. No files, no processes.
+│   ├── etchy-pack/     # reads boards from zips and from files in memory, for the CLI and the viewer.
 │   └── etchy-convert/  # finds and runs the user's KiCad and checks its output. Native only.
 ├── corpus/             # golden test corpus (synthesized + real board pairs) + expected outputs.
 ├── fuzz/               # cargo-fuzz targets for the parsers.
