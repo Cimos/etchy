@@ -14,6 +14,11 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
   zip can also be compared with a folder.
 - `--quiet` (or `-q`) prints nothing but errors, for scripts that go by the exit code. `etchy log` has it too.
 
+### Fixed
+- Web viewer: a file that you open is no longer compared with the example board. The example says that it is one, with a button to
+  the start window, which has a place for each side.
+- Viewer: the buttons at the top are all on one line.
+
 ### Changed
 - `etchy -h` fits on a screen: one line for each option, in groups, with examples and the exit codes. `--help` has the details.
   `etchy` alone shows it too.

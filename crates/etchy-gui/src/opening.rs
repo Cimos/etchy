@@ -959,7 +959,7 @@ pub(crate) fn picked_input(file: &std::path::Path) -> std::path::PathBuf {
 /// browser can't deliver one (#331).
 pub(crate) fn picker_drop_hint(web: bool) -> &'static str {
     if web {
-        "Drop a .zip, a PDF or layer files. Drop two zips to fill both sides."
+        "Drop a KiCad board, a .zip, a PDF or layer files. Drop two to fill both sides."
     } else {
         "Drop a folder, a .zip, a PDF, a KiCad board or schematic, or an Altium project. Drop \
          two to fill both sides."

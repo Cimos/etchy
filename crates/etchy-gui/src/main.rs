@@ -448,6 +448,7 @@ fn main() {
                     // the user keeps (#120).
                     app.src_old = Some(LoadedSource::Board(old));
                     app.src_new = Some(LoadedSource::Board(new));
+                    app.is_example = true;
                     Ok(Box::new(app))
                 }),
             )
@@ -757,6 +758,9 @@ struct ViewApp {
     /// Which side panel the activity rail has expanded (Feature 1); `None` =
     /// rail-only (canvas full width). Runtime-only — not persisted.
     active_panel: Option<PanelTab>,
+    /// The board on screen is the one that the web viewer starts with, and not the user's.
+    #[cfg(any(target_arch = "wasm32", test))]
+    is_example: bool,
     /// Whether the first frame in the browser has looked at the width of the window.
     #[cfg(target_arch = "wasm32")]
     is_width_seen: bool,
@@ -922,6 +926,8 @@ impl ViewApp {
             // The Layers panel is open by default, matching the old always-visible
             // left panel; the rail can collapse it.
             active_panel: Some(PanelTab::Layers),
+            #[cfg(any(target_arch = "wasm32", test))]
+            is_example: false,
             #[cfg(target_arch = "wasm32")]
             is_width_seen: false,
             brand_tex: None,
@@ -1051,12 +1057,8 @@ impl ViewApp {
         ui.visuals_mut().widgets.active.expansion = 0.0;
         // Inline chip in the controls row. ASCII "[!]" marker — egui's default font
         // has no warning glyph (⚠ rendered as tofu). Click expands the overlay.
-        let chip = ui
-            .small_button(
-                egui::RichText::new(format!("[!] {label}"))
-                    .strong()
-                    .color(C_COPPER),
-            )
+        let text = egui::RichText::new(format!("[!] {label}"));
+        let chip = segmented_frame(ui, |ui| ui.button(text.strong().color(C_COPPER)))
             .on_hover_text(self.diff.report.warnings[0].as_str());
         if chip.clicked() {
             self.warning_expanded = true;
@@ -1677,9 +1679,13 @@ impl ViewApp {
 
     /// Web: put loaded sources where they belong. The picker only holds them;
     /// on a full comparison a single pack with no `side` waits to be asked about.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     fn place_sources(&mut self, side: Option<RevSide>, sources: DroppedSources) {
         self.load_error = None;
+        // A file of the user's own is never compared with the example.
+        if self.is_example && matches!(sources, DroppedSources::One(_)) {
+            self.leave_example();
+        }
         if self.picking() {
             match sources {
                 DroppedSources::One(src) => {
@@ -1697,9 +1703,50 @@ impl ViewApp {
             return;
         }
         match (side.or_else(|| self.drop_side()), sources) {
-            (None, DroppedSources::One(src)) => self.pending_drop = Some(src),
-            (side, sources) => self.adopt_sources(side.unwrap_or(RevSide::Old), sources),
+            (None, DroppedSources::One(src)) => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.pending_drop = Some(src);
+                }
+                // The desktop viewer asks before it reads the file, and only tests come here.
+                #[cfg(not(target_arch = "wasm32"))]
+                drop(src);
+            }
+            (side, sources) => {
+                self.adopt_sources(side.unwrap_or(RevSide::Old), sources);
+                self.is_example &= self.load_error.is_some();
+            }
         }
+    }
+
+    /// Web: from the example to the start window, with a place for each side.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn leave_example(&mut self) {
+        self.is_example = false;
+        self.src_old = None;
+        self.src_new = None;
+        self.adopt_diff(empty_diff(), String::new(), String::new());
+    }
+
+    /// Web: says that the board on screen is an example, and how to go on.
+    #[cfg(target_arch = "wasm32")]
+    fn example_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("example").show_inside(ui, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(C_COPPER, "This is an example.");
+                let own = egui::RichText::new("Compare your own")
+                    .color(C_CANVAS)
+                    .strong();
+                if ui.add(egui::Button::new(own).fill(C_COPPER)).clicked() {
+                    self.leave_example();
+                }
+                if ui.ctx().content_rect().width() >= NARROW_PX {
+                    ui.label("or drop both files anywhere");
+                }
+            });
+            ui.add_space(2.0);
+        });
     }
 
     /// Web: compare the picker's two sides. There are no threads here.
@@ -2766,7 +2813,11 @@ impl eframe::App for ViewApp {
                 // Right-aligned action cluster. RTL adds in reverse, so the visual
                 // order is Open · Fit · Help. Measure/Export/Settings moved to the rail
                 // (ruler toggle, Export tab, Settings cog — #57/#211).
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // At the top and as high as the picker beside it. In the middle it would sit lower,
+                // as its height is not known before it is drawn.
+                let room = egui::vec2(ui.available_width(), ui.min_rect().height());
+                let from_right = egui::Layout::right_to_left(egui::Align::Min);
+                ui.allocate_ui_with_layout(room, from_right, |ui| {
                     // The cluster shares the mode picker's segmented chrome (#200):
                     // one outlined group, flat segments inside. `segmented_frame`
                     // lays out left-to-right, so the order is written visually.
@@ -2892,6 +2943,16 @@ impl eframe::App for ViewApp {
                 self.swap_shown(ui.ctx());
             }
         });
+
+        #[cfg(target_arch = "wasm32")]
+        if self.is_example {
+            self.example_ui(ui);
+            if self.picking() {
+                // There is no board to draw any more.
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
 
         // A reopen that failed while a board is already shown: banner it (the
         // picker shows the same error under its Compare button).
