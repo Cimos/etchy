@@ -19,6 +19,7 @@ use terminal::{say, say_error};
 
 mod board;
 mod circuit;
+mod inputs;
 mod log;
 #[cfg(feature = "pdf")]
 mod pdf;
@@ -880,14 +881,15 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         native = Some(how);
         (old, of, ow, new, nf, nw)
     } else if git_mode {
+        inputs::check_refs([&cli.old, &cli.new])?;
         let subdir = git_subdir(cli.subdir.as_deref())?;
         if cli.subdir.is_none() {
             // Whole-repo scans flatten every Gerber/Excellon blob at the ref into
             // one board — fine for a single-board repo, garbage when the tree
             // holds several. Say so, loudly, rather than merging boards silently.
             say(
-                "etchy: note: no [SUBDIR] given — diffing every fab file in the whole tree \
-                 at each ref; pass a subdirectory to scope the comparison",
+                "etchy: note: no PATH given, so all Gerbers of the repository are compared. Give the \
+                 folder of one board to compare only that",
             );
         }
         let old_ref = cli.old.to_string_lossy();
@@ -910,7 +912,24 @@ fn run(cli: &Cli, gate: &Gate) -> Result<RunOutcome> {
         (old, of, ow, new, nf, nw)
     };
 
-    let mut diff = compare_detailed(&old, &new).context("comparing revisions")?;
+    // Compared with a board, nothing looks as if all of it was new or gone. Between two commits it
+    // can be, as for the first Gerbers in a folder.
+    let (mut ow, mut nw) = (ow, nw);
+    for (board, path, warnings) in [(&old, &cli.old, &mut ow), (&new, &cli.new, &mut nw)] {
+        if !board.layers.is_empty() || native.is_some() {
+            continue;
+        }
+        if !git_mode {
+            anyhow::bail!(inputs::nothing_in(path));
+        }
+        let folder = git_subdir(cli.subdir.as_deref())?;
+        warnings.push(format!(
+            "{} has no Gerber or drill files in {folder}",
+            path.display()
+        ));
+    }
+
+    let mut diff = compare_detailed(&old, &new)?;
     let mut report = report_with_load_warnings(&diff, ow, nw, of, nf);
 
     if let Some(native) = &native {
@@ -1165,7 +1184,7 @@ fn load_board(dir: &Path) -> Result<(Board, Option<GerberFormat>, Vec<String>)> 
         return etchy_pack::load_zip(etchy_pack::read_zip_file(dir)?);
     }
     if !dir.is_dir() {
-        anyhow::bail!("{} is not a directory or a zip", dir.display());
+        anyhow::bail!(inputs::why_not(dir));
     }
     // Every entry must list or the load fails: an entry that errors (transient
     // I/O on a network/FUSE mount) would otherwise vanish from one revision and

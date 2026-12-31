@@ -9,6 +9,12 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Fixed
+- **A folder without Gerbers is an error on the command line.** Compared with a board, it looked as if everything was removed.
+  etchy also names the folder below it that has some.
+- Clearer errors: for a path that is not there, a single layer, a file that etchy can't read, a git ref that does not exist, and
+  boards of different sizes, which are now given in millimetres.
+
 ## [0.9.6] - 2026-12-31
 
 ### Added

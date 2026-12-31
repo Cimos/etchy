@@ -376,6 +376,18 @@ pub fn board_extent(board: &Board) -> Option<[i64; 4]> {
 /// it exists to fail loud when handed two genuinely different boards, while
 /// tolerating legitimate revision changes (a moved/added feature). Compares the
 /// union of *all* layers (a per-layer bbox would trip on a layer that legitimately
+/// Such as `80.0 x 60.0 mm at 10.0, 20.0`, from the edges in nm.
+fn size_and_place([left, low, right, high]: [i64; 4]) -> String {
+    let mm = |nm: i64| nm as f64 / NM_PER_MM as f64;
+    format!(
+        "{:.1} x {:.1} mm at {:.1}, {:.1}",
+        mm(right - left),
+        mm(high - low),
+        mm(left),
+        mm(low)
+    )
+}
+
 /// grew). See `docs/M1_ENGINE_DESIGN.md`.
 pub fn same_board_guard(old: &Board, new: &Board) -> Result<()> {
     let (ob, nb) = match (board_extent(old), board_extent(new)) {
@@ -398,7 +410,9 @@ pub fn same_board_guard(old: &Board, new: &Board) -> Result<()> {
         if (ob[i] - nb[i]).abs() > tol {
             return Err(EngineError::BoardMismatch {
                 detail: format!(
-                    "union extents differ beyond {tol} nm tolerance: old {ob:?} vs new {nb:?} (nm)"
+                    "the old one is {}, and the new one is {}",
+                    size_and_place(ob),
+                    size_and_place(nb)
                 ),
             });
         }

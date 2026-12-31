@@ -322,6 +322,7 @@ pub(crate) fn load_boards(
                  --board-reader to use etchy's own reader"
             );
         }
+        crate::inputs::check_refs([&cli.old, &cli.new])?;
         let side = |gitref: &Path| -> Result<Source> {
             Ok(Source::Git(super::git_ref(gitref)?.into(), file.into()))
         };

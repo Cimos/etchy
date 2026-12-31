@@ -569,11 +569,11 @@ fn options_for_other_inputs_are_refused() {
         assert_eq!(ran.code, 2, "{ran:?}");
         assert!(ran.stderr.contains("PDF inputs only"), "{ran:?}");
     }
-    // Refs that git does not know, and files where refs belong.
+    // Refs where there is no repository, and files where refs belong.
     for (args, says) in [
         (
             &["a", "b", "new/main.kicad_pcb"][..],
-            "a:new/main.kicad_pcb",
+            "not in a git repository",
         ),
         (&[PAIR[0], PAIR[1], "--git"], "with git refs"),
     ] {
