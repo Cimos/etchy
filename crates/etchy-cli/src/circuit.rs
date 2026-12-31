@@ -87,16 +87,17 @@ pub(crate) fn run_circuit(cli: &Cli) -> Result<bool> {
         anyhow::bail!("cancelled");
     }
 
+    // For what is passed on.
+    let mut named = report.clone();
+    (named.old.label, named.new.label) = crate::inputs::short_names(&cli.old, &cli.new);
     if let Some(path) = &cli.html {
-        let mut named = report.clone();
-        (named.old.label, named.new.label) = crate::inputs::short_names(&cli.old, &cli.new);
         std::fs::write(path, named.html())
             .with_context(|| format!("writing HTML report to {}", path.display()))?;
     }
     let format = if cli.json { Format::Json } else { cli.format };
     let out = match format {
         Format::Json => report.json(),
-        Format::Md => report.markdown(),
+        Format::Md => named.markdown(),
         Format::Summary => report.summary(),
     };
     let changed = report.any_changes();
