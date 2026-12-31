@@ -294,17 +294,15 @@
         <tr><td>top-copper</td><td>changed</td><td class="add">80.16495</td><td class="rem">127.98536</td><td class="add">133</td><td class="rem">121</td></tr>
         <tr><td>inner-copper1</td><td>changed</td><td class="add">6.47136</td><td class="rem">67.29263</td><td class="add">46</td><td class="rem">82</td></tr>
         <tr><td>inner-copper2</td><td>changed</td><td class="add">11.24153</td><td class="rem">95.33530</td><td class="add">57</td><td class="rem">86</td></tr>
-        <tr><td>bottom-copper</td><td>changed</td><td class="add">72.85102</td><td class="rem">91.27871</td><td class="add">642</td><td class="rem">494</td></tr>
+        <tr><td>bottom-copper</td><td>changed</td><td class="add">72.85102</td><td class="rem">91.27872</td><td class="add">642</td><td class="rem">494</td></tr>
         <tr><td>top-mask</td><td>changed</td><td class="add">2.93706</td><td class="rem">28.30328</td><td class="add">6</td><td class="rem">12</td></tr>
         <tr><td>bottom-mask</td><td>changed</td><td class="add">5.45812</td><td class="rem">30.82435</td><td class="add">18</td><td class="rem">24</td></tr>
         <tr><td>bottom-silk</td><td>changed</td><td class="add">1.19345</td><td class="rem">0.80759</td><td class="add">10</td><td class="rem">9</td></tr>
         <tr><td>bottom-paste</td><td>changed</td><td class="add">4.25040</td><td class="rem">4.25040</td><td class="add">16</td><td class="rem">16</td></tr>
         <tr><td>drill-npth</td><td>changed</td><td class="add">26.05755</td><td class="rem">0.63200</td><td class="add">8</td><td class="rem">2</td></tr>
         <tr><td>drill</td><td>changed</td><td class="add">2.67094</td><td class="rem">1.99073</td><td class="add">31</td><td class="rem">17</td></tr>
-        <tr><td>top-silk</td><td>unchanged</td><td>0.00000</td><td>0.00000</td><td>0</td><td>0</td></tr>
-        <tr><td>top-paste</td><td>unchanged</td><td>0.00000</td><td>0.00000</td><td>0</td><td>0</td></tr>
-        <tr><td>outline</td><td>unchanged</td><td>0.00000</td><td>0.00000</td><td>0</td><td>0</td></tr>
       </table>
+      <div class="extotal">unchanged: top-silk, top-paste, outline</div>
       <div class="extotal">10 of 13 layer(s) changed; total <span class="add">+213.29638 mm²</span> / <span class="rem">−448.70036 mm²</span> (<span class="add">967+</span>/<span class="rem">863−</span> regions)</div>
     </div>
     <figure style="margin:16px 0 0;max-width:540px">
@@ -341,7 +339,7 @@ CHECKED AGAINST THE BOARD
   <section id="get">
     <span class="label">Get it</span>
     <h2 style="font-size:28px;margin:10px 0 6px">Run it locally, gate it in CI.</h2>
-    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.9.5" style="color:var(--copper-1);font-weight:700">Download v0.9.5</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install with winget or the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
+    <p style="color:var(--muted);font-size:14px;margin:0 0 20px;max-width:72ch"><a href="https://github.com/Cimos/etchy/releases/tag/v0.9.6" style="color:var(--copper-1);font-weight:700">Download v0.9.6</a>: choose a viewer installer (<code>.msi</code>, <code>.dmg</code>, <code>.AppImage</code>, or <code>.deb</code>), install with winget or the Apple Silicon Homebrew cask, download a CLI archive for your OS, or pull the container. Full commands are in the <a href="docs.html#install" style="color:var(--copper-1)">install docs</a>.</p>
     <div class="getgrid">
       <div class="getcard">
         <div class="label" style="margin-bottom:10px">Install &amp; run</div>
@@ -350,7 +348,7 @@ winget install Cimos.etchy
 <span class="out"># macOS (Apple Silicon)</span>
 brew install --cask cimos/etchy/etchy
 <span class="out"># container</span>
-docker pull ghcr.io/cimos/etchy:v0.9.5
+docker pull ghcr.io/cimos/etchy:v0.9.6
 
 <span class="out"># per-layer summary</span>
 etchy old/ new/
@@ -370,7 +368,7 @@ etchy old/ new/ --html diff.html</pre>
       --gate-layers copper \
       --fail-on-area 0.5</pre>
         <p style="color:var(--muted);font-size:13px;margin:12px 0 10px">Or add the Action — five lines, and every pull request that touches Gerbers gets a sticky layer-by-layer diff comment:</p>
-        <pre class="code">- uses: Cimos/etchy@v0.9.5
+        <pre class="code">- uses: Cimos/etchy@v0.9.6
   with:
     path: hardware/board.kicad_pcb
     comment: true</pre>
@@ -381,8 +379,8 @@ etchy old/ new/ --html diff.html</pre>
   <section id="roadmap">
     <span class="label">Release status &amp; roadmap</span>
     <div class="roadmap-head">
-      <h2>v0.9.5 is available.</h2>
-      <span class="sub">Released 30 December 2026.</span>
+      <h2>v0.9.6 is available.</h2>
+      <span class="sub">Released 31 December 2026.</span>
     </div>
     <div class="road">
       <div class="item"><h3>What's new in 0.9</h3><p>Compare KiCad boards without KiCad, on your computer or in a GitHub Action. etchy reads boards of KiCad 6 to 10 by itself, and lists which footprints, pads, tracks, vias and zones changed. Click one to see it on the board. The Action only needs the path of your board to check every pull request, and <code>etchy log</code> lists what each commit changed on it. <a href="docs.html#kicad-boards" style="color:var(--copper-1)">How it works</a>.</p></div>

@@ -74,7 +74,11 @@ def main():
             check(len(set(totals)) == 1, "demo totals differ between index.html, docs.html and README.md")
             if index_rows:
                 changed, count, _, _, added_regions, removed_regions = totals[0]
-                check(len(index_rows) == int(count), "index.html demo row count differs from its totals")
+                # The layers that did not change are named in one line.
+                same = [re.findall(r"^\s*unchanged: (.+)$", plain(own), re.MULTILINE) for own in (html, docs_html)]
+                check(same[0] == same[1] and len(same[0]) == 1, "the unchanged layers differ between index.html and docs.html")
+                named = len(same[0][0].split(", ")) if same[0] else 0
+                check(len(index_rows) + named == int(count), "index.html demo row count differs from its totals")
                 check(sum(row[1] == "changed" for row in index_rows) == int(changed),
                       "index.html changed-row count differs from its totals")
                 check(sum(int(row[4]) for row in index_rows) == int(added_regions),

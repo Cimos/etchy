@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>etchy documentation — install, CLI, CI, viewer and trust</title>
-<meta name="description" content="Install etchy v0.9.5, run PCB and schematic diffs, understand CLI and JSON output, configure CI gates, and review viewer and trust details.">
+<meta name="description" content="Install etchy v0.9.6, run PCB and schematic diffs, understand CLI and JSON output, configure CI gates, and review viewer and trust details.">
 <meta property="og:url" content="https://cimos.github.io/etchy/docs.html">
 <meta property="og:title" content="etchy documentation — install, CLI, CI, viewer and trust">
-<meta property="og:description" content="Install etchy v0.9.5 and learn its CLI, JSON reports, CI gates, viewer, and trust model.">
+<meta property="og:description" content="Install etchy v0.9.6 and learn its CLI, JSON reports, CI gates, viewer, and trust model.">
 <meta property="og:image" content="https://cimos.github.io/etchy/assets/brand/etchy-social-1280x640.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
@@ -135,53 +135,52 @@
         <button type="button" id="i-ctr" role="tab" aria-selected="false" aria-controls="p-ctr" tabindex="-1">Container</button>
       </div>
       <div class="i-panel p-win active" id="p-win" role="tabpanel" aria-labelledby="i-win"><pre class="code"><span class="c"># PowerShell — unpack the archive, then add the folder to your PATH</span>
-Invoke-WebRequest https://github.com/Cimos/etchy/releases/download/v0.9.5/etchy-cli-v0.9.5-windows-x86_64.zip -OutFile etchy.zip
+Invoke-WebRequest https://github.com/Cimos/etchy/releases/download/v0.9.6/etchy-cli-v0.9.6-windows-x86_64.zip -OutFile etchy.zip
 Expand-Archive etchy.zip -DestinationPath .
-.\etchy-cli-v0.9.5-windows-x86_64\etchy.exe --version</pre></div>
+.\etchy-cli-v0.9.6-windows-x86_64\etchy.exe --version</pre></div>
       <div class="i-panel p-lin" id="p-lin" role="tabpanel" aria-labelledby="i-lin" hidden><pre class="code"><span class="c"># static musl binary — no runtime to install
 # ARM64 / Raspberry Pi (64-bit OS): use …-linux-aarch64.tar.gz</span>
-curl -LO https://github.com/Cimos/etchy/releases/download/v0.9.5/etchy-cli-v0.9.5-linux-x86_64.tar.gz
-tar xzf etchy-cli-v0.9.5-linux-x86_64.tar.gz
-sudo mv etchy-cli-v0.9.5-linux-x86_64/etchy /usr/local/bin/</pre></div>
+curl -LO https://github.com/Cimos/etchy/releases/download/v0.9.6/etchy-cli-v0.9.6-linux-x86_64.tar.gz
+tar xzf etchy-cli-v0.9.6-linux-x86_64.tar.gz
+sudo mv etchy-cli-v0.9.6-linux-x86_64/etchy /usr/local/bin/</pre></div>
       <div class="i-panel p-mac" id="p-mac" role="tabpanel" aria-labelledby="i-mac" hidden><pre class="code"><span class="c"># Apple Silicon — use …-macos-x86_64.tar.gz on Intel</span>
-curl -LO https://github.com/Cimos/etchy/releases/download/v0.9.5/etchy-cli-v0.9.5-macos-aarch64.tar.gz
-tar xzf etchy-cli-v0.9.5-macos-aarch64.tar.gz
-sudo mv etchy-cli-v0.9.5-macos-aarch64/etchy /usr/local/bin/</pre></div>
+curl -LO https://github.com/Cimos/etchy/releases/download/v0.9.6/etchy-cli-v0.9.6-macos-aarch64.tar.gz
+tar xzf etchy-cli-v0.9.6-macos-aarch64.tar.gz
+sudo mv etchy-cli-v0.9.6-macos-aarch64/etchy /usr/local/bin/</pre></div>
       <div class="i-panel p-cargo" id="p-cargo" role="tabpanel" aria-labelledby="i-cargo" hidden><pre class="code"><span class="c"># from a clone — etchy is not on crates.io yet</span>
 git clone https://github.com/Cimos/etchy &amp;&amp; cd etchy
 cargo install --path crates/etchy-cli --features pdf</pre></div>
       <div class="i-panel p-ctr" id="p-ctr" role="tabpanel" aria-labelledby="i-ctr" hidden><pre class="code"><span class="c"># distroless, no shell or libc inside</span>
-docker pull ghcr.io/cimos/etchy:v0.9.5
-docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.5 --format summary -- /work/old /work/new</pre></div>
+docker pull ghcr.io/cimos/etchy:v0.9.6
+docker run --rm -v "$PWD:/work" ghcr.io/cimos/etchy:v0.9.6 --format summary -- /work/old /work/new</pre></div>
     </div>
 
-    <p>Download v0.9.5 from the <a href="https://github.com/Cimos/etchy/releases/tag/v0.9.5">release page</a>.</p>
+    <p>Download v0.9.6 from the <a href="https://github.com/Cimos/etchy/releases/tag/v0.9.6">release page</a>.</p>
     <p><strong>Check what you downloaded.</strong> Every release carries a <code class="inline">SHA256SUMS</code> file: download it next to the archive and run <code class="inline">sha256sum -c SHA256SUMS --ignore-missing</code> (<code class="inline">shasum -a 256 -c</code> on macOS). That only shows the download arrived intact, because the same release job wrote the checksums. From v0.3.0, releases also carry a signed build provenance attestation for every file and the container image, which shows it was built by etchy's release workflow from the tagged commit. Check it with the GitHub CLI: <code class="inline">gh attestation verify &lt;file&gt; --repo Cimos/etchy</code>, or <code class="inline">gh attestation verify oci://ghcr.io/cimos/etchy:&lt;tag&gt; --repo Cimos/etchy</code> for the image. They also have CycloneDX SBOMs, <code class="inline">etchy-cli-&lt;tag&gt;.cdx.json</code> and <code class="inline">etchy-viewer-&lt;tag&gt;.cdx.json</code>, listing the crates built into each binary.</p>
-    <p>The <strong>desktop viewer</strong> has its own installers on the <a href="https://github.com/Cimos/etchy/releases">Releases</a> page: <code class="inline">etchy-viewer-v0.9.5-windows-x86_64.msi</code> (or <code class="inline">winget install Cimos.etchy</code>), <code class="inline">etchy-viewer-v0.9.5-macos-aarch64.dmg</code> (Apple Silicon), <code class="inline">etchy-viewer-v0.9.5-linux-x86_64.AppImage</code>, and <code class="inline">etchy-viewer-v0.9.5-linux-x86_64.deb</code>. The MSI and DEB add the <code class="inline">etchy</code> CLI to PATH; Homebrew links it on macOS with <code class="inline">brew install --cask cimos/etchy/etchy</code>. The AppImage and a DMG opened directly do not put the CLI on PATH. The installers are not code-signed yet: Windows shows a SmartScreen prompt (More info, then Run anyway) and macOS asks you to allow the app once in System Settings, Privacy &amp; Security. A browser build exists, but no hosted viewer is offered yet.</p>
+    <p>The <strong>desktop viewer</strong> has its own installers on the <a href="https://github.com/Cimos/etchy/releases">Releases</a> page: <code class="inline">etchy-viewer-v0.9.6-windows-x86_64.msi</code> (or <code class="inline">winget install Cimos.etchy</code>), <code class="inline">etchy-viewer-v0.9.6-macos-aarch64.dmg</code> (Apple Silicon), <code class="inline">etchy-viewer-v0.9.6-linux-x86_64.AppImage</code>, and <code class="inline">etchy-viewer-v0.9.6-linux-x86_64.deb</code>. The MSI and DEB add the <code class="inline">etchy</code> CLI to PATH; Homebrew links it on macOS with <code class="inline">brew install --cask cimos/etchy/etchy</code>. The AppImage and a DMG opened directly do not put the CLI on PATH. The installers are not code-signed yet: Windows shows a SmartScreen prompt (More info, then Run anyway) and macOS asks you to allow the app once in System Settings, Privacy &amp; Security. A browser build exists, but no hosted viewer is offered yet.</p>
   </section>
 
   <section id="cli">
     <span class="eyebrow">CLI usage</span>
     <h2>Run a diff</h2>
-    <p>Point etchy at two directories of fab output. Layers are paired by kind, such as top copper or inner copper 1, so filenames may differ between revisions. When several files have the same kind, exact filename matches come first; remaining files pair in stack order only when their board extents plausibly overlap.</p>
+    <p>Point etchy at two folders or zips of fab output. Layers are paired by kind, such as top copper or inner copper 1, so filenames may differ between revisions. When several files have the same kind, exact filename matches come first; remaining files pair in stack order only when their board extents plausibly overlap.</p>
     <pre class="code"><span class="k">etchy</span> &lt;old&gt; &lt;new&gt;                  <span class="c"># human-readable per-layer summary</span>
+<span class="k">etchy</span> old.zip new.zip              <span class="c"># zips of Gerbers, or of a KiCad project</span>
 <span class="k">etchy</span> &lt;old&gt; &lt;new&gt; --format json    <span class="c"># machine-readable report on stdout</span></pre>
-    <p>The summary lists each layer with changed area (mm²) and region counts. This is the current CLI output on the two board revisions bundled in the repo:</p>
+    <p>The summary has a row for each layer that changed, with the area (mm²) and region counts. This is the current CLI output on the two board revisions bundled in the repo:</p>
     <pre class="code"><span class="k">$</span> etchy crates/etchy-gui/assets/demo/old crates/etchy-gui/assets/demo/new
 layer            status           added_mm2  removed_mm2  +regions  -regions
 top-copper       changed           <span class="add">80.16495</span>    <span class="rem">127.98536</span>       133       121
 inner-copper1    changed            <span class="add">6.47136</span>     <span class="rem">67.29263</span>        46        82
 inner-copper2    changed           <span class="add">11.24153</span>     <span class="rem">95.33530</span>        57        86
-bottom-copper    changed           <span class="add">72.85102</span>     <span class="rem">91.27871</span>       642       494
+bottom-copper    changed           <span class="add">72.85102</span>     <span class="rem">91.27872</span>       642       494
 top-mask         changed            <span class="add">2.93706</span>     <span class="rem">28.30328</span>         6        12
 bottom-mask      changed            <span class="add">5.45812</span>     <span class="rem">30.82435</span>        18        24
 bottom-silk      changed            <span class="add">1.19345</span>      <span class="rem">0.80759</span>        10         9
 bottom-paste     changed            <span class="add">4.25040</span>      <span class="rem">4.25040</span>        16        16
 drill-npth       changed           <span class="add">26.05755</span>      <span class="rem">0.63200</span>         8         2
 drill            changed            <span class="add">2.67094</span>      <span class="rem">1.99073</span>        31        17
-top-silk         unchanged          0.00000      0.00000         0         0
-top-paste        unchanged          0.00000      0.00000         0         0
-outline          unchanged          0.00000      0.00000         0         0
+unchanged: top-silk, top-paste, outline
 
 10 of 13 layer(s) changed; total <span class="add">+213.29638</span> mm² / <span class="rem">-448.70036</span> mm² (967+/863- regions)
 drill-npth 2.200 mm: 6 -&gt; 0 holes (removed)
@@ -194,11 +193,12 @@ result: differences found — hole counts changed on drill-npth, drill (drill ta
     <h3 id="flags" style="font-size:17px;margin:22px 0 4px">Every flag</h3>
     <table>
       <tr><th>Flag</th><th>What it does</th></tr>
-      <tr><td><code>&lt;OLD&gt; &lt;NEW&gt;</code></td><td>The two revisions. Either two directories of Gerber / Excellon / centroid files, two <code>.pdf</code> files, two KiCad schematics or boards, two Altium projects, or two git refs.</td></tr>
-      <tr><td><code>[SUBDIR]</code></td><td>With git refs, the subdirectory in the repo where the fab files live (default: the repo root). Its presence implies <code>--git</code>.</td></tr>
+      <tr><td><code>&lt;OLD&gt; &lt;NEW&gt;</code></td><td>The two revisions. Either two folders or <code>.zip</code> files of Gerber / Excellon / centroid files (a zip can be compared with a folder), two zipped KiCad projects, two <code>.pdf</code> files, two KiCad schematics or boards, two Altium projects, or two git refs.</td></tr>
+      <tr><td><code>[PATH]</code></td><td>With git refs, the folder in the repo where the fab files live (default: the repo root), or a <code>.kicad_pcb</code> file. Its presence implies <code>--git</code>.</td></tr>
       <tr><td><code>--git</code></td><td>Read the committed files at each ref instead of the working tree — no checkout. Git mode is always explicit, so a mistyped directory stays a loud “not a directory” error instead of being read as a ref.</td></tr>
       <tr><td><code>--format &lt;FORMAT&gt;</code></td><td><code>summary</code> (default) for the terminal, <code>json</code> for the versioned report, <code>md</code> for GitHub Markdown — a CI step summary or a PR comment.</td></tr>
       <tr><td><code>--json</code></td><td>Deprecated alias for <code>--format json</code>. Still works.</td></tr>
+      <tr><td><code>--quiet</code>, <code>-q</code></td><td>Print nothing but errors, and go by the exit code. Files that <code>--html</code> or <code>--svg</code> ask for are still written. Warnings are hidden too.</td></tr>
       <tr><td><code>--svg &lt;DIR&gt;</code></td><td>Write one SVG overlay per changed layer into this directory (<code>00-top-copper.svg</code>, <code>01-inner-copper1.svg</code>, …). Created if missing.</td></tr>
       <tr><td><code>--html &lt;FILE&gt;</code></td><td>Write a single self-contained HTML report: totals, warnings, and every changed layer's overlay inlined. No external assets, so it travels as one file.</td></tr>
       <tr><td><code>--fail-on-area &lt;MM2&gt;</code></td><td>CI gate: exit 1 only when the changed area on the gated layers exceeds this many mm². With neither threshold set, any change on the gated layers fails. A drill hole or slot count change on a gated layer fails whatever the thresholds — it has no area to measure.</td></tr>
@@ -212,6 +212,17 @@ result: differences found — hole counts changed on drill-npth, drill (drill ta
       <tr><td><code>--out &lt;DIR&gt;</code></td><td>PDF inputs only: write one overlay PNG per diffed page (<code>page-&lt;n&gt;.png</code>) into this directory.</td></tr>
       <tr><td><code>--min-region-px &lt;N&gt;</code></td><td>PDF inputs only: keep changed regions under N connected pixels out of the overlay as likely anti-aliasing noise. Default 1, which hides nothing. Anything hidden is still counted and still reported — the floor can never produce a silent “no differences”.</td></tr>
     </table>
+
+    <h3 id="scripts" style="font-size:17px;margin:22px 0 4px">In a script</h3>
+    <p>The exit code says it all: 0 no difference, 1 a difference, 2 an error. Keep 1 and 2 apart, so that an error is never taken for a change:</p>
+    <pre class="code">etchy old.zip new.zip --quiet
+case $? in
+  0) echo "same" ;;
+  1) echo "changed" ;;
+  *) echo "etchy could not compare them" &gt;&amp;2; exit 2 ;;
+esac</pre>
+    <p>For the numbers, take the JSON. The layers that changed, with <a href="https://jqlang.org">jq</a>:</p>
+    <pre class="code">etchy old/ new/ --format json | jq -r '.layers[] | select(.status != "unchanged") | .kind'</pre>
 
     <h3 id="waivers" style="font-size:17px;margin:22px 0 4px">Waivers</h3>
     <p>A board revision that only bumps the date code still trips <code class="inline">--fail-on-area</code>. A waiver file accepts that known change so the gate still passes. Each waiver is a box on one layer, in millimetres in the board's own coordinates (the same numbers etchy prints as a region's bbox), with a required reason:</p>
@@ -316,10 +327,10 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
     <span class="eyebrow">JSON output</span>
     <h2>Machine-readable report</h2>
     <p><code class="inline">--format json</code> emits a versioned report to stdout — totals, a per-layer array, any warnings, and the CI gate's verdict. <code class="inline">schema_version</code> is the integration contract: it only changes when the shape does.</p>
-    <p>The shortened excerpt below is from v0.9.5 running on the bundled Mad_RP2040 revisions. It omits the list of regions of this layer and the remaining 12 layer objects; the CLI emits those in full.</p>
+    <p>The shortened excerpt below is from v0.9.6 running on the bundled Mad_RP2040 revisions. It omits the list of regions of this layer and the remaining 12 layer objects; the CLI emits those in full.</p>
     <pre class="code">{
   <span class="k">"schema_version"</span>: 1,
-  <span class="k">"tool_version"</span>: "0.9.5",
+  <span class="k">"tool_version"</span>: "0.9.6",
   <span class="k">"any_changes"</span>: true,
   <span class="k">"totals"</span>: {
     <span class="k">"added_area_mm2"</span>: 213.29638164531306,
@@ -378,7 +389,7 @@ export ETCHY_ALTIUM_PYTHON=~/altium-monkey/bin/python
     <p>The gate names its verdict on stderr — <code class="inline">etchy: gate FAIL — copper: changed 552.6209 mm², 1661 regions</code> — and repeats it in the JSON, so why a build passed or failed is on the record. When a gate is configured and the change comes in under it, etchy exits 0 even though it found differences. That is the point of the gate.</p>
     <p><strong>Or add the Action.</strong> The five-line Action block below needs the trigger and permissions from the <a href="https://github.com/Cimos/etchy/blob/main/docs/ci-recipes/etchy-pr-diff.yml">full pull-request recipe</a>. It posts a layer-by-layer table as a sticky comment for that input pair (edited in place on each push, not re-posted):</p>
     <pre class="code">- uses: actions/checkout@v4
-- uses: Cimos/etchy@v0.9.5
+- uses: Cimos/etchy@v0.9.6
   with:
     path: hardware/board.kicad_pcb   <span class="c"># or a folder with Gerbers</span>
     comment: true</pre>
