@@ -9,6 +9,8 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+## [0.9.7] - 2027-01-01
+
 ### Changed
 - The HTML report starts with an overview: what the colours mean, and each changed layer with a link to its picture. Lists of
   coordinates and objects are folded, it fits on a phone, and it is about a third smaller.
@@ -717,7 +719,8 @@ production fab packs, with the release pipeline proven across four platforms.
   toolchain; the verified real dependencies (clap, i_overlay, eframe,
   pdfium-render, askama, …) are added per-module starting in Milestone 1.
 
-[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.6...HEAD
+[Unreleased]: https://github.com/Cimos/etchy/compare/v0.9.7...HEAD
+[0.9.7]: https://github.com/Cimos/etchy/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/Cimos/etchy/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/Cimos/etchy/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/Cimos/etchy/compare/v0.9.3...v0.9.4
