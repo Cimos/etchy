@@ -86,7 +86,10 @@ pub enum EngineError {
 
     /// The same-board guard: the two inputs are not plausibly the same board.
     /// etchy diffs same-board revisions only and will not auto-align.
-    #[error("not the same board (etchy will not auto-align): {detail}")]
+    #[error(
+        "not the same board, or not at the same place: {detail}. etchy compares two revisions of one \
+         board and does not move them"
+    )]
     BoardMismatch { detail: String },
 
     /// Two raster pages (e.g. schematic-PDF pages) that must line up pixel-for-pixel

@@ -126,7 +126,7 @@ fn zips_that_say_nothing_clear_are_errors() {
         ("board.zip", "only be compared with another KiCad board"),
         ("broken.zip", "reading zip archive"),
         ("sets.zip", "2 sets of Gerbers"),
-        ("missing.zip", "is not a directory or a zip"),
+        ("missing.zip", "there is no missing.zip"),
     ] {
         let out = etchy(here, &["fab.zip", own]);
         let said = text(&out.stderr);
@@ -184,4 +184,93 @@ fn the_summary_has_a_row_only_for_what_changed() {
     assert_eq!(rows, 10, "{out}");
     let same = text(&etchy(here.path(), &[&side("old"), &side("old")]).stdout);
     assert!(same.starts_with("unchanged: top-copper"), "{same}");
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let own = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let out = Command::new("git")
+        .current_dir(folder)
+        .args(own)
+        .args(args)
+        .output();
+    assert!(out.unwrap().status.success(), "{args:?}");
+}
+
+/// Each says what is wrong and what to give instead, and none is taken for a difference.
+#[test]
+fn a_wrong_input_says_what_to_do() {
+    let here = tempfile::tempdir().unwrap();
+    let here = here.path();
+    let demo = repo("crates/etchy-gui/assets/demo/old");
+    let old = demo.to_str().unwrap();
+    fs::create_dir_all(here.join("board/out/gerbers")).unwrap();
+    fs::create_dir_all(here.join("docs")).unwrap();
+    fs::write(here.join("docs/readme.txt"), "hello").unwrap();
+    fs::write(here.join("board.brd"), "x").unwrap();
+    for (name, bytes) in pack("old", "board/out/gerbers") {
+        fs::write(here.join(name), bytes).unwrap();
+    }
+    let layer = fs::read_dir(&demo).unwrap().map(|e| e.unwrap().path());
+    let layer = layer
+        .into_iter()
+        .find(|p| p.extension().unwrap() == "gtl")
+        .unwrap();
+    for (own, why) in [
+        ("nowhere", "there is no nowhere"),
+        ("docs", "docs has no Gerber or drill files"),
+        ("board", "but board/out/gerbers has. Give that one"),
+        (
+            "board.brd",
+            "can't read board.brd. It takes folders and zips",
+        ),
+        (layer.to_str().unwrap(), "is only one layer"),
+    ] {
+        for sides in [[old, own], [own, old], [own, own]] {
+            let out = etchy(here, &sides);
+            let said = text(&out.stderr).replace('\\', "/");
+            assert_eq!(out.status.code(), Some(2), "{sides:?}: {said}");
+            assert!(said.contains(why), "{sides:?}: {said}");
+        }
+    }
+    // With git refs.
+    let bare = tempfile::tempdir().unwrap();
+    let said = |folder: &Path, args: &[&str]| {
+        let out = etchy(folder, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        text(&out.stderr)
+    };
+    assert!(said(bare.path(), &["v1", "v2", "docs"]).contains("not in a git repository"));
+    git(here, &["init", "-q"]);
+    git(here, &["add", "docs"]);
+    git(here, &["commit", "-qm", "one"]);
+    git(here, &["tag", "v1"]);
+    assert!(said(here, &["v1", "v9", "docs"]).contains("no commit, branch or tag v9"));
+    // The first Gerbers of a folder are a difference, and that there were none is said.
+    fs::copy(&layer, here.join("docs/top.gtl")).unwrap();
+    git(here, &["add", "docs"]);
+    git(here, &["commit", "-qm", "two"]);
+    let first = etchy(here, &["v1", "HEAD", "docs"]);
+    assert_eq!(first.status.code(), Some(1));
+    assert!(text(&first.stderr).contains("old v1 has no Gerber or drill files in docs"));
+}
+
+#[test]
+fn boards_of_another_size_are_named_in_millimetres() {
+    let here = tempfile::tempdir().unwrap();
+    let boards = repo("corpus/native/kicad");
+    let one = boards.join("mad_rp2040/old/Mad_RP2040.kicad_pcb");
+    let two = boards.join("fixtures/kicad7/texts.kicad_pcb");
+    let args = [
+        one.to_str().unwrap(),
+        two.to_str().unwrap(),
+        "--board-reader",
+        "built-in",
+    ];
+    let out = etchy(here.path(), &args);
+    assert_eq!(out.status.code(), Some(2));
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("the old one is 77.4 x 86.6 mm at 121.8, -128.9"),
+        "{said}"
+    );
 }
