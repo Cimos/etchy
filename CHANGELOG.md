@@ -9,6 +9,10 @@ Cut a new section here as part of tagging a release — see "Cutting a release" 
 
 ## [Unreleased]
 
+### Changed
+- Viewer: less clutter. Export says how many files it writes, and names them when you point at it. The board says "419 tiny changes
+  hidden", and that there are no X2 labels is only said when you point at the list of changes.
+
 ## [0.9.7] - 2027-01-01
 
 ### Changed

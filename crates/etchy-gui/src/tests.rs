@@ -940,16 +940,21 @@ fn a_failed_pair_drop_restores_the_old_side() {
 fn hidden_note_only_when_something_is_hidden() {
     // TRUST (#178): the noise-filter's hidden count must never be dropped
     // silently. When nothing is hidden there is no chip; when regions are
-    // hidden it names the count and the threshold that hid them.
+    // hidden it names the count, and a threshold that hides more than specks.
     assert_eq!(hidden_note(0, 0.0004), None);
     assert_eq!(hidden_note(0, 0.0), None);
     assert_eq!(
         hidden_note(3, 0.0004).as_deref(),
-        Some("3 hidden < 0.0004 mm²")
+        Some("3 tiny changes hidden")
     );
     assert_eq!(
         hidden_note(1, 0.01).as_deref(),
-        Some("1 hidden < 0.0100 mm²")
+        Some("1 tiny change hidden")
+    );
+    // Larger ones are not called tiny.
+    assert_eq!(
+        hidden_note(2, 0.5).as_deref(),
+        Some("2 changes under 0.5 mm² hidden")
     );
 }
 

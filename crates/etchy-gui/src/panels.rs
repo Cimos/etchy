@@ -261,12 +261,9 @@ impl ViewApp {
             } else if let Some(layer) = self.diff.report.layers.get(self.selected) {
                 ui.separator();
                 let total = layer.regions.len();
-                egui::CollapsingHeader::new(format!("Changes ({total})"))
+                let list = egui::CollapsingHeader::new(format!("Changes ({total})"))
                     .default_open(true)
                     .show(ui, |ui| {
-                        if total > 0 && !layer.labels_available {
-                            ui.label(egui::RichText::new("X2 labels unavailable").weak().small());
-                        }
                         for (i, region) in layer.top_regions(200).into_iter().enumerate() {
                             let marker = match region.change {
                                 etchy_core::report::RegionChange::Added => ("+", self.col_added),
@@ -296,6 +293,12 @@ impl ViewApp {
                             ui.label(format!("+{} more (use N/P to navigate)", total - 200));
                         }
                     });
+                if total > 0 && !layer.labels_available {
+                    list.header_response.on_hover_text(
+                        "These files do not say which part or net a change belongs to \
+                         (no X2 labels).",
+                    );
+                }
             }
         });
         // Apply deferred actions.
@@ -358,6 +361,10 @@ impl ViewApp {
         let include_notes = self.min_area_mm2 > 0.0;
         let current_files = export_file_names(&current_names, include_notes);
         let all_files = export_file_names(&changed_names, include_notes);
+        let count = |files: &[String]| match files.len() {
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        };
         let status = self.export_msg.clone();
 
         let mut exp_current = false;
@@ -401,11 +408,11 @@ impl ViewApp {
             match current_names.first() {
                 Some(name) => {
                     ui.label(
-                        egui::RichText::new(format!("{name} — {} file(s)", current_files.len()))
+                        egui::RichText::new(format!("{name}: {}", count(&current_files)))
                             .weak()
                             .small(),
-                    );
-                    Self::export_file_list(ui, &current_files);
+                    )
+                    .on_hover_text(current_files.join("\n"));
                 }
                 None => {
                     ui.label(egui::RichText::new("No layer selected.").weak().small());
@@ -428,12 +435,8 @@ impl ViewApp {
                     .strong(),
             );
             ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new(format!("{} file(s)", all_files.len()))
-                    .weak()
-                    .small(),
-            );
-            Self::export_file_list(ui, &all_files);
+            ui.label(egui::RichText::new(count(&all_files)).weak().small())
+                .on_hover_text(all_files.join("\n"));
             if diff_only(ui.add_enabled(can_export, egui::Button::new("Export all changed layers")))
                 .on_hover_text("Write an SVG for every changed layer plus areas.csv.")
                 .clicked()
@@ -454,14 +457,6 @@ impl ViewApp {
         }
         if exp_all {
             self.do_export(true);
-        }
-    }
-
-    /// Render an export file-name preview list at full height; the tab's
-    /// panel-level ScrollArea handles overflow (#196).
-    pub(crate) fn export_file_list(ui: &mut egui::Ui, files: &[String]) {
-        for f in files {
-            ui.label(egui::RichText::new(f).monospace().small().weak());
         }
     }
 
@@ -2070,7 +2065,8 @@ impl ViewApp {
                 egui::RichText::new(format!("Changed pages ({})", names.len()))
                     .color(C_COPPER)
                     .strong(),
-            );
+            )
+            .on_hover_text(names.join("\n"));
             ui.add_space(2.0);
             if names.is_empty() {
                 ui.label(
@@ -2079,7 +2075,6 @@ impl ViewApp {
                         .small(),
                 );
             }
-            Self::export_file_list(ui, &names);
             if !no_overlay.is_empty() {
                 ui.add_space(4.0);
                 ui.label(
