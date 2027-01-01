@@ -411,13 +411,19 @@ pub(crate) fn pick_outline_index(
 }
 
 /// The noise-filter's hidden-region trust line (#178): when the min-area filter
-/// dropped `hidden` regions, name the count and the threshold that hid them, so
-/// the suppression is never silent (see `MIN_AREA_MM2`). Nothing hidden → no line.
+/// dropped `hidden` regions, name the count, so the suppression is never silent
+/// (see `MIN_AREA_MM2`). A threshold that hides more than specks is named too.
+/// Nothing hidden → no line.
 pub(crate) fn hidden_note(hidden: usize, min_area_mm2: f64) -> Option<String> {
-    if hidden == 0 {
-        None
-    } else {
-        Some(format!("{hidden} hidden < {min_area_mm2:.4} mm²"))
+    /// A square with sides of 0.1 mm.
+    const SPECK_MM2: f64 = 0.01;
+    let s = if hidden == 1 { "" } else { "s" };
+    match hidden {
+        0 => None,
+        _ if min_area_mm2 <= SPECK_MM2 => Some(format!("{hidden} tiny change{s} hidden")),
+        _ => Some(format!(
+            "{hidden} change{s} under {min_area_mm2} mm² hidden"
+        )),
     }
 }
 

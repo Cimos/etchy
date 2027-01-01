@@ -73,8 +73,8 @@ As of writing, the shell described here lives in **PR #202** (stacked on
 - Selecting a row highlights it and **never moves the camera** (VIEW-1).
 - A collapsible **Changes (N)** section below the layer rows lists the selected
   layer's regions largest first (VIEW-17). Each row has an added/removed colour
-  marker, area in mm² and any X2 labels. When attributes are absent it says
-  "X2 labels unavailable" once. The first 200 rows are shown, followed by a
+  marker, area in mm² and any X2 labels. When attributes are absent, the
+  header says so on hover. The first 200 rows are shown, followed by a
   `+N more` note; N/P can navigate all regions. A row click frames the region.
   Selection resets the change cursor without moving the camera. PDF pages have
   no Changes section.
@@ -99,7 +99,8 @@ As of writing, the shell described here lives in **PR #202** (stacked on
 ### Export
 - Surfaces the existing exporter — one code path with the CLI. Two actions:
   **Export current layer** and **Export all changed layers**, each preceded by
-  the exact file list it writes (index-prefixed SVG per layer + `areas.csv`).
+  how many files it writes, with their names on hover (index-prefixed SVG per
+  layer + `areas.csv`).
   No format prose, no nested scroll box (#196). In PDF mode the tab offers the
   changed pages' **diff-overlay PNGs** instead (`page-N.png`; unpaired pages
   are named as having nothing to diff against).
@@ -171,7 +172,8 @@ never re-sizes it (#212):
   snapping so displayed precision is honest.
 - **Bottom-left chip stack** (VIEW-10), bottom-up: coordinate readout → hidden
   count → layer hint → change position → measure hint. Chips appear only when meaningful:
-  - `N hidden < X mm²` — the noise filter's suppression count (Overlay mode;
+  - `N tiny changes hidden` — the noise filter's suppression count, or `N changes
+    under X mm² hidden` if it hides more than 0.01 mm² (Overlay mode;
     TRUST-3). Nothing hidden → no chip.
   - `1 / N layers` — only when exactly one of several layers is visible (the
     board-edge outline doesn't count toward the tally).
